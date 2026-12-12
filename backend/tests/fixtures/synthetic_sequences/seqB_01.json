@@ -1,0 +1,57 @@
+{
+  "id": "seqB_01",
+  "synthetic": true,
+  "sequence": {
+    "layout": "B",
+    "customer": "B_CONST",
+    "index": 1
+  },
+  "document_type": "فاتورة مبيعات",
+  "header": {
+    "invoice_number": "SI-2026-00417",
+    "invoice_date": "2026-11-20",
+    "buyer_name": "مستشفى الشفاء الأهلي (تجريبي)",
+    "customer_code": "C-2290",
+    "employee_name": "محمود سمير",
+    "currency": "EGP",
+    "subtotal": "1620.00",
+    "tax_amount": "226.80",
+    "total_amount": "1846.80"
+  },
+  "lines": [
+    {
+      "line_number": 1,
+      "description": "فيتامين د٣ ٥٠٠٠ وحدة",
+      "quantity": "10",
+      "unit_price": "75.00",
+      "discount_amount": "50.00",
+      "tax_amount": "98.00",
+      "line_total": "798.00"
+    },
+    {
+      "line_number": 2,
+      "description": "مسكن ألم ٥٠٠ مجم شريط",
+      "quantity": "40",
+      "unit_price": "12.50",
+      "discount_amount": "0.00",
+      "tax_amount": "70.00",
+      "line_total": "570.00"
+    },
+    {
+      "line_number": 3,
+      "description": "محلول ملح ٠٫٩٪ ٥٠٠ مل",
+      "quantity": "24",
+      "unit_price": "18.00",
+      "discount_amount": "12.00",
+      "tax_amount": "58.80",
+      "line_total": "478.80"
+    }
+  ],
+  "degradation": {
+    "long_side": 1280,
+    "quality": 70,
+    "blur": 0.31,
+    "noise": 2.7,
+    "rotate": -0.94
+  }
+}

@@ -1,0 +1,51 @@
+{
+  "sample_count": 2,
+  "results": [
+    {
+      "id": "sanitized_arabic_01",
+      "variant_a": {
+        "time_s": 55.31,
+        "header_matches": {
+          "order_number": true,
+          "supply_date": true,
+          "customer_name": true,
+          "total_amount": true
+        },
+        "lines_extracted": 1,
+        "lines_expected": 1
+      },
+      "variant_b": {
+        "time_s": 86.03,
+        "region_times": {
+          "header": 28.7,
+          "table": 28.38,
+          "totals": 28.95
+        },
+        "table_text_len": 56
+      }
+    },
+    {
+      "id": "sanitized_english_01",
+      "variant_a": {
+        "time_s": 48.05,
+        "header_matches": {
+          "order_number": true,
+          "supply_date": true,
+          "customer_name": true,
+          "total_amount": true
+        },
+        "lines_extracted": 2,
+        "lines_expected": 2
+      },
+      "variant_b": {
+        "time_s": 83.04,
+        "region_times": {
+          "header": 32.21,
+          "table": 32.87,
+          "totals": 17.96
+        },
+        "table_text_len": 124
+      }
+    }
+  ]
+}

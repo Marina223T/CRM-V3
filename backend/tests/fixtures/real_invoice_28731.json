@@ -1,0 +1,52 @@
+{
+  "id": "real_28731_navigen_grand",
+  "source_image": "WhatsApp_Image_2026-11-09_at_10.20.06_PM.jpeg",
+  "document_type": "فاتورة شراء",
+  "layout_notes": [
+    "Discount column is a PERCENT: 40 x 360 = 14400; 25% off = 10800",
+    "Amounts mix Arabic-Indic digits with comma decimal (٣٥٩٧٣,٧٥) and Latin digits with thousands comma (46,773.75)",
+    "Stray token 'CR' printed beside the supplier name: not part of the name",
+    "Barcode under the table encodes the invoice number 28731 (a free independent second read)",
+    "Header carries commercial-register / license numbers that must not be mistaken for the invoice number",
+    "Dates are DD/MM/YYYY (08/11/2026 = 8 Nov 2026)",
+    "Combined column 'التشغيلة والصلاحية' holds batch 2602 and expiry 01/09/2028"
+  ],
+  "header": {
+    "invoice_number": "28731",
+    "supplier_name": "شركة نافيجين",
+    "supplier_code": "7782",
+    "employee_name": "د/شيرين على",
+    "invoice_date": "2026-11-08",
+    "print_date": "2026-11-08",
+    "print_time": "16:24:59",
+    "buyer_name": "مخزن جراند هاجر وشروق لتجارة وتوزيع الأدوية",
+    "currency": "EGP",
+    "total_amount": "10800.00",
+    "tax_amount": "0.00",
+    "previous_account_balance": "35973.75",
+    "previous_account_balance_side": "دائن",
+    "current_account_balance": "46773.75"
+  },
+  "lines": [
+    {
+      "line_number": 1,
+      "description": "بيفاتو مكمل غذائي ٣٠ قرص",
+      "location": "D-34-3",
+      "quantity": "40",
+      "batch_number": "2602",
+      "expiry_date": "2028-09-01",
+      "unit_price": "360",
+      "discount_percent": "25",
+      "line_total": "10800"
+    }
+  ],
+  "number_parsing_cases": [
+    ["٣٥٩٧٣,٧٥", "35973.75"],
+    ["46,773.75", "46773.75"],
+    ["10,800.00", "10800.00"],
+    ["10800", "10800"],
+    ["٣٦٠", "360"],
+    ["1.234,50", "1234.50"],
+    ["1,234", "1234"]
+  ]
+}

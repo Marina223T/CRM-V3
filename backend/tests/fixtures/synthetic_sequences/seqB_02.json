@@ -1,0 +1,57 @@
+{
+  "id": "seqB_02",
+  "synthetic": true,
+  "sequence": {
+    "layout": "B",
+    "customer": "B_CONST",
+    "index": 2
+  },
+  "document_type": "فاتورة مبيعات",
+  "header": {
+    "invoice_number": "SI-2026-00431",
+    "invoice_date": "2026-11-27",
+    "buyer_name": "مستشفى الشفاء الأهلي (تجريبي)",
+    "customer_code": "C-2290",
+    "employee_name": "محمود سمير",
+    "currency": "EGP",
+    "subtotal": "2014.00",
+    "tax_amount": "281.96",
+    "total_amount": "2295.96"
+  },
+  "lines": [
+    {
+      "line_number": 1,
+      "description": "مضاد حيوي ٥٠٠ مجم كبسولات",
+      "quantity": "20",
+      "unit_price": "46.00",
+      "discount_amount": "40.00",
+      "tax_amount": "123.20",
+      "line_total": "1003.20"
+    },
+    {
+      "line_number": 2,
+      "description": "مسكن ألم ٥٠٠ مجم شريط",
+      "quantity": "60",
+      "unit_price": "12.50",
+      "discount_amount": "0.00",
+      "tax_amount": "105.00",
+      "line_total": "855.00"
+    },
+    {
+      "line_number": 3,
+      "description": "كريم مرطب ١٠٠ جم",
+      "quantity": "12",
+      "unit_price": "33.50",
+      "discount_amount": "18.00",
+      "tax_amount": "53.76",
+      "line_total": "437.76"
+    }
+  ],
+  "degradation": {
+    "long_side": 1280,
+    "quality": 60,
+    "blur": 0.72,
+    "noise": 2.2,
+    "rotate": 1.1
+  }
+}

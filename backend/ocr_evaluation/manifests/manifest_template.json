@@ -1,0 +1,22 @@
+[
+  {
+    "id": "invoice_sample_001",
+    "image_path": "uploads/invoices/example.png",
+    "mime_type": "image/png",
+    "verified_by": "human_annotator",
+    "header": {
+      "order_number": "INV-2026-0001",
+      "supply_date": "2026-12-01",
+      "customer_name": "Al-Ahram Pharmacy",
+      "total_amount": "1140.00"
+    },
+    "lines": [
+      {
+        "product_name": "Panadol Advance 500mg",
+        "quantity": "10",
+        "unit_price": "100.00",
+        "line_total": "1000.00"
+      }
+    ]
+  }
+]

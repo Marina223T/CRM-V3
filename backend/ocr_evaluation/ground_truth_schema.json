@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NavigenOcrGroundTruthSample",
+  "type": "object",
+  "required": ["id", "image_path", "mime_type", "verified_by", "header", "lines"],
+  "properties": {
+    "id": { "type": "string" },
+    "image_path": { "type": "string" },
+    "mime_type": { "type": "string" },
+    "verified_by": { "type": "string" },
+    "header": { "type": "object" },
+    "lines": { "type": "array", "items": { "type": "object" } },
+    "ambiguity_notes": { "type": "string" }
+  }
+}

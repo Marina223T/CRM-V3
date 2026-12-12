@@ -1,0 +1,497 @@
+{
+  "synthetic": true,
+  "baseline": {
+    "label": "BASELINE",
+    "n_invoices": 22,
+    "header_exact_match": {
+      "order_number": 40.9,
+      "supply_date": 86.4,
+      "customer_name": 54.5,
+      "total_amount": 59.1
+    },
+    "grand_total_pct": 59.1,
+    "lines_correct_pct": 2.3,
+    "numeric_cer_pct": 68.52,
+    "time_median_s": 34.92,
+    "time_p95_s": 65.6,
+    "fast_pass_pct": 100.0,
+    "fast_median_s": 34.92,
+    "fast_p95_s": 65.6,
+    "heavy_median_s": 0.0,
+    "heavy_p95_s": 0.0,
+    "flagged_pct": 45.5,
+    "wrong_total_unflagged": 4,
+    "wrong_total_count": 9,
+    "correct_flagged_pct": 0.0,
+    "correct_num_count": 0,
+    "per_sample": [
+      {
+        "id": "syn_ar_clean_01_lowres_1280_4",
+        "time_s": 49.85,
+        "ocr_pass": "fast",
+        "tot_ok": true,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": true,
+        "conf": 51.08
+      },
+      {
+        "id": "syn_ar_rot_02_lowres_1280_5",
+        "time_s": 42.76,
+        "ocr_pass": "fast",
+        "tot_ok": false,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": true,
+        "conf": 0.0
+      },
+      {
+        "id": "syn_eng_clean_01_rot_2deg_6",
+        "time_s": 35.35,
+        "ocr_pass": "fast",
+        "tot_ok": true,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": false,
+        "conf": 73.69
+      },
+      {
+        "id": "syn_eng_clean_02_rot_2deg_7",
+        "time_s": 38.0,
+        "ocr_pass": "fast",
+        "tot_ok": true,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": false,
+        "conf": 76.78
+      },
+      {
+        "id": "syn_eng_rot_noisy_01_rot_2deg_8",
+        "time_s": 38.41,
+        "ocr_pass": "fast",
+        "tot_ok": true,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": false,
+        "conf": 74.58
+      },
+      {
+        "id": "syn_eng_rot_blur_02_rot_2deg_9",
+        "time_s": 39.58,
+        "ocr_pass": "fast",
+        "tot_ok": true,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": true,
+        "conf": 69.85
+      },
+      {
+        "id": "syn_ar_clean_01_rot_2deg_10",
+        "time_s": 34.5,
+        "ocr_pass": "fast",
+        "tot_ok": false,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": true,
+        "conf": 68.36
+      },
+      {
+        "id": "syn_ar_rot_02_rot_2deg_11",
+        "time_s": 36.04,
+        "ocr_pass": "fast",
+        "tot_ok": false,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": true,
+        "conf": 66.66
+      },
+      {
+        "id": "syn_eng_clean_01_blur_rot_12",
+        "time_s": 37.5,
+        "ocr_pass": "fast",
+        "tot_ok": true,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": false,
+        "conf": 80.54
+      },
+      {
+        "id": "syn_eng_clean_02_blur_rot_13",
+        "time_s": 40.48,
+        "ocr_pass": "fast",
+        "tot_ok": true,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": false,
+        "conf": 77.57
+      },
+      {
+        "id": "syn_eng_rot_noisy_01_blur_rot_14",
+        "time_s": 33.98,
+        "ocr_pass": "fast",
+        "tot_ok": true,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": true,
+        "conf": 69.87
+      },
+      {
+        "id": "syn_eng_rot_blur_02_blur_rot_15",
+        "time_s": 33.95,
+        "ocr_pass": "fast",
+        "tot_ok": true,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": false,
+        "conf": 74.79
+      },
+      {
+        "id": "syn_ar_clean_01_blur_rot_16",
+        "time_s": 29.77,
+        "ocr_pass": "fast",
+        "tot_ok": false,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": false,
+        "conf": 70.92
+      },
+      {
+        "id": "syn_ar_rot_02_blur_rot_17",
+        "time_s": 27.94,
+        "ocr_pass": "fast",
+        "tot_ok": false,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": false,
+        "conf": 73.61
+      },
+      {
+        "id": "syn_eng_clean_01_noisy_jpeg_18",
+        "time_s": 31.91,
+        "ocr_pass": "fast",
+        "tot_ok": true,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": true,
+        "conf": 65.98
+      },
+      {
+        "id": "syn_eng_clean_02_noisy_jpeg_19",
+        "time_s": 34.45,
+        "ocr_pass": "fast",
+        "tot_ok": true,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": true,
+        "conf": 69.95
+      },
+      {
+        "id": "syn_eng_rot_noisy_01_noisy_jpeg_20",
+        "time_s": 33.73,
+        "ocr_pass": "fast",
+        "tot_ok": true,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": false,
+        "conf": 79.71
+      },
+      {
+        "id": "syn_eng_rot_blur_02_noisy_jpeg_21",
+        "time_s": 30.33,
+        "ocr_pass": "fast",
+        "tot_ok": true,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": false,
+        "conf": 75.69
+      },
+      {
+        "id": "syn_ar_clean_01_noisy_jpeg_22",
+        "time_s": 27.72,
+        "ocr_pass": "fast",
+        "tot_ok": false,
+        "lines_num_ok": true,
+        "is_wrong_num": true,
+        "needs_review": false,
+        "conf": 82.63
+      },
+      {
+        "id": "syn_ar_rot_02_noisy_jpeg_23",
+        "time_s": 30.14,
+        "ocr_pass": "fast",
+        "tot_ok": false,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": false,
+        "conf": 73.38
+      },
+      {
+        "id": "syn_eng_clean_01_lowres_1280_24",
+        "time_s": 66.43,
+        "ocr_pass": "fast",
+        "tot_ok": false,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": true,
+        "conf": 30.24
+      },
+      {
+        "id": "syn_eng_clean_02_lowres_1280_25",
+        "time_s": 71.47,
+        "ocr_pass": "fast",
+        "tot_ok": false,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": true,
+        "conf": 41.3
+      }
+    ]
+  },
+  "new": {
+    "label": "NEW",
+    "n_invoices": 22,
+    "header_exact_match": {
+      "order_number": 45.5,
+      "supply_date": 90.9,
+      "customer_name": 68.2,
+      "total_amount": 77.3
+    },
+    "grand_total_pct": 77.3,
+    "lines_correct_pct": 4.5,
+    "numeric_cer_pct": 59.35,
+    "time_median_s": 49.34,
+    "time_p95_s": 63.98,
+    "fast_pass_pct": 0.0,
+    "fast_median_s": 0.0,
+    "fast_p95_s": 0.0,
+    "heavy_median_s": 49.34,
+    "heavy_p95_s": 63.98,
+    "flagged_pct": 100.0,
+    "wrong_total_unflagged": 0,
+    "wrong_total_count": 5,
+    "correct_flagged_pct": 0.0,
+    "correct_num_count": 0,
+    "per_sample": [
+      {
+        "id": "syn_ar_clean_01_lowres_1280_4",
+        "time_s": 36.54,
+        "ocr_pass": "heavy",
+        "tot_ok": false,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": true,
+        "conf": 0.0
+      },
+      {
+        "id": "syn_ar_rot_02_lowres_1280_5",
+        "time_s": 45.88,
+        "ocr_pass": "heavy",
+        "tot_ok": false,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": true,
+        "conf": 34.72
+      },
+      {
+        "id": "syn_eng_clean_01_rot_2deg_6",
+        "time_s": 46.72,
+        "ocr_pass": "heavy",
+        "tot_ok": true,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": true,
+        "conf": 30.0
+      },
+      {
+        "id": "syn_eng_clean_02_rot_2deg_7",
+        "time_s": 53.41,
+        "ocr_pass": "heavy",
+        "tot_ok": true,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": true,
+        "conf": 30.0
+      },
+      {
+        "id": "syn_eng_rot_noisy_01_rot_2deg_8",
+        "time_s": 48.77,
+        "ocr_pass": "heavy",
+        "tot_ok": true,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": true,
+        "conf": 30.0
+      },
+      {
+        "id": "syn_eng_rot_blur_02_rot_2deg_9",
+        "time_s": 58.03,
+        "ocr_pass": "heavy",
+        "tot_ok": true,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": true,
+        "conf": 30.0
+      },
+      {
+        "id": "syn_ar_clean_01_rot_2deg_10",
+        "time_s": 52.04,
+        "ocr_pass": "heavy",
+        "tot_ok": true,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": true,
+        "conf": 30.0
+      },
+      {
+        "id": "syn_ar_rot_02_rot_2deg_11",
+        "time_s": 47.06,
+        "ocr_pass": "heavy",
+        "tot_ok": true,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": true,
+        "conf": 30.0
+      },
+      {
+        "id": "syn_eng_clean_01_blur_rot_12",
+        "time_s": 51.77,
+        "ocr_pass": "heavy",
+        "tot_ok": true,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": true,
+        "conf": 30.0
+      },
+      {
+        "id": "syn_eng_clean_02_blur_rot_13",
+        "time_s": 50.1,
+        "ocr_pass": "heavy",
+        "tot_ok": true,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": true,
+        "conf": 30.0
+      },
+      {
+        "id": "syn_eng_rot_noisy_01_blur_rot_14",
+        "time_s": 50.88,
+        "ocr_pass": "heavy",
+        "tot_ok": true,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": true,
+        "conf": 30.0
+      },
+      {
+        "id": "syn_eng_rot_blur_02_blur_rot_15",
+        "time_s": 48.84,
+        "ocr_pass": "heavy",
+        "tot_ok": true,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": true,
+        "conf": 30.0
+      },
+      {
+        "id": "syn_ar_clean_01_blur_rot_16",
+        "time_s": 45.82,
+        "ocr_pass": "heavy",
+        "tot_ok": false,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": true,
+        "conf": 30.0
+      },
+      {
+        "id": "syn_ar_rot_02_blur_rot_17",
+        "time_s": 49.41,
+        "ocr_pass": "heavy",
+        "tot_ok": true,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": true,
+        "conf": 30.0
+      },
+      {
+        "id": "syn_eng_clean_01_noisy_jpeg_18",
+        "time_s": 51.59,
+        "ocr_pass": "heavy",
+        "tot_ok": true,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": true,
+        "conf": 30.0
+      },
+      {
+        "id": "syn_eng_clean_02_noisy_jpeg_19",
+        "time_s": 47.32,
+        "ocr_pass": "heavy",
+        "tot_ok": true,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": true,
+        "conf": 30.0
+      },
+      {
+        "id": "syn_eng_rot_noisy_01_noisy_jpeg_20",
+        "time_s": 46.72,
+        "ocr_pass": "heavy",
+        "tot_ok": true,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": true,
+        "conf": 30.0
+      },
+      {
+        "id": "syn_eng_rot_blur_02_noisy_jpeg_21",
+        "time_s": 48.32,
+        "ocr_pass": "heavy",
+        "tot_ok": true,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": true,
+        "conf": 30.0
+      },
+      {
+        "id": "syn_ar_clean_01_noisy_jpeg_22",
+        "time_s": 53.88,
+        "ocr_pass": "heavy",
+        "tot_ok": true,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": true,
+        "conf": 30.0
+      },
+      {
+        "id": "syn_ar_rot_02_noisy_jpeg_23",
+        "time_s": 49.27,
+        "ocr_pass": "heavy",
+        "tot_ok": true,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": true,
+        "conf": 30.0
+      },
+      {
+        "id": "syn_eng_clean_01_lowres_1280_24",
+        "time_s": 64.29,
+        "ocr_pass": "heavy",
+        "tot_ok": false,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": true,
+        "conf": 22.34
+      },
+      {
+        "id": "syn_eng_clean_02_lowres_1280_25",
+        "time_s": 71.17,
+        "ocr_pass": "heavy",
+        "tot_ok": false,
+        "lines_num_ok": false,
+        "is_wrong_num": true,
+        "needs_review": true,
+        "conf": 21.38
+      }
+    ]
+  }
+}

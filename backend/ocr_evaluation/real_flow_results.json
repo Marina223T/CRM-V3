@@ -1,0 +1,1915 @@
+[
+  {
+    "name": "A_L0_clean_2000px.jpg",
+    "doc_id": "b7b1e9ac-6ddc-4a1b-a127-c09e7b9d2f6c",
+    "status": "needs_review",
+    "ocr_engine": null,
+    "customer_name": "مخزن العينة لتوزيع الأدوية ت",
+    "lines": [
+      {
+        "id": "109eb529-790c-4646-af25-0dab95ff5a7e",
+        "line_number": 1,
+        "description": "أوميجا فيت كبسولت كبسو لة",
+        "product_name": "أوميجا فيت كبسولت كبسو لة",
+        "product_code": null,
+        "matched_product_id": null,
+        "matched_product_name": null,
+        "match_confidence": null,
+        "batch_number": "2611",
+        "expiry_date": "2028-05-01",
+        "location": "B-12-4",
+        "quantity": "25.0000",
+        "unit_of_measure": null,
+        "unit_price": "180.0000",
+        "discount": "20.00",
+        "discount_value": "20.00",
+        "discount_type": "fixed",
+        "tax_rate": null,
+        "tax_amount": null,
+        "line_subtotal": null,
+        "line_total": "3600.00",
+        "line_confidence": "85.79",
+        "discount_percent": null,
+        "extra_fields": {
+          "needs_review": true,
+          "table_parser": "new",
+          "cell_warnings": {
+            "batch_expiry": "Type mismatch in batch_expiry: '2611 01/05/2028'"
+          },
+          "table_warnings": [
+            "row 1: Type mismatch in batch_expiry: '2611 01/05/2028'",
+            "row 2: Type mismatch in batch_expiry: '3305 01/03/2028'"
+          ],
+          "cell_assignments": {
+            "qty": [
+              {
+                "bbox": [
+                  1060.0,
+                  414.0,
+                  1096.0,
+                  443.0
+                ],
+                "text": "25",
+                "confidence": 80.55,
+                "assigned_by": "geometry",
+                "header_text": "الكمية",
+                "band_interval": [
+                  991.0,
+                  1152.0
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "item": [
+              {
+                "bbox": [
+                  1719.0,
+                  410.0,
+                  1798.0,
+                  447.0
+                ],
+                "text": "أوميجا",
+                "confidence": 99.99,
+                "assigned_by": "geometry",
+                "header_text": "الصنف",
+                "band_interval": [
+                  1417.5,
+                  1000000000.0
+                ],
+                "validation_status": "extracted"
+              },
+              {
+                "bbox": [
+                  1396.0,
+                  414.0,
+                  1492.0,
+                  445.0
+                ],
+                "text": "كبسو لة",
+                "confidence": 87.02,
+                "assigned_by": "geometry",
+                "header_text": "الصنف",
+                "band_interval": [
+                  1417.5,
+                  1000000000.0
+                ],
+                "validation_status": "extracted"
+              },
+              {
+                "bbox": [
+                  1538.0,
+                  412.0,
+                  1650.0,
+                  447.0
+                ],
+                "text": "كبسولت",
+                "confidence": 90.59,
+                "assigned_by": "geometry",
+                "header_text": "الصنف",
+                "band_interval": [
+                  1417.5,
+                  1000000000.0
+                ],
+                "validation_status": "extracted"
+              },
+              {
+                "bbox": [
+                  1658.0,
+                  414.0,
+                  1715.0,
+                  445.0
+                ],
+                "text": "فيت",
+                "confidence": 86.56,
+                "assigned_by": "geometry",
+                "header_text": "الصنف",
+                "band_interval": [
+                  1417.5,
+                  1000000000.0
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "total": [
+              {
+                "bbox": [
+                  140.0,
+                  412.0,
+                  215.0,
+                  443.0
+                ],
+                "text": "3600",
+                "confidence": 91.18,
+                "assigned_by": "geometry",
+                "header_text": "الاجمالي",
+                "band_interval": [
+                  0.0,
+                  290.5
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "discount": [
+              {
+                "bbox": [
+                  352.0,
+                  412.0,
+                  394.0,
+                  445.0
+                ],
+                "text": "20",
+                "confidence": 55.3,
+                "assigned_by": "geometry",
+                "header_text": "خصم",
+                "band_interval": [
+                  290.5,
+                  444.0
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "location": [
+              {
+                "bbox": [
+                  1181.0,
+                  408.0,
+                  1288.0,
+                  447.0
+                ],
+                "text": "B-12-4",
+                "confidence": 99.34,
+                "assigned_by": "geometry",
+                "header_text": "الموقع",
+                "band_interval": [
+                  1152.0,
+                  1417.5
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "unit_price": [
+              {
+                "bbox": [
+                  498.0,
+                  412.0,
+                  558.0,
+                  443.0
+                ],
+                "text": "180",
+                "confidence": 78.7,
+                "assigned_by": "geometry",
+                "header_text": "السمر",
+                "band_interval": [
+                  444.0,
+                  623.0
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "batch_expiry": [
+              {
+                "bbox": [
+                  700.0,
+                  412.0,
+                  765.0,
+                  441.0
+                ],
+                "text": "2611",
+                "confidence": 88.74,
+                "assigned_by": "geometry",
+                "header_text": "والصلاحية",
+                "band_interval": [
+                  623.0,
+                  824.0
+                ],
+                "validation_status": "type_mismatch"
+              },
+              {
+                "bbox": [
+                  788.0,
+                  416.0,
+                  925.0,
+                  439.0
+                ],
+                "text": "01/05/2028",
+                "confidence": 85.7,
+                "assigned_by": "geometry",
+                "header_text": "التشغيلة",
+                "band_interval": [
+                  824.0,
+                  991.0
+                ],
+                "validation_status": "type_mismatch"
+              }
+            ]
+          },
+          "discount_interpreted_as": "percent"
+        },
+        "is_manually_corrected": false
+      },
+      {
+        "id": "2cae8581-7842-4e8c-b5b5-6f8b98a64978",
+        "line_number": 2,
+        "description": "كالسيفيت شراب 1 مل",
+        "product_name": "كالسيفيت شراب 1 مل",
+        "product_code": null,
+        "matched_product_id": null,
+        "matched_product_name": null,
+        "match_confidence": null,
+        "batch_number": "3305",
+        "expiry_date": "2028-03-01",
+        "location": "C-07-1",
+        "quantity": "2.0000",
+        "unit_of_measure": null,
+        "unit_price": "95.5000",
+        "discount": "10.00",
+        "discount_value": "10.00",
+        "discount_type": "fixed",
+        "tax_rate": null,
+        "tax_amount": null,
+        "line_subtotal": null,
+        "line_total": "1031.40",
+        "line_confidence": "81.27",
+        "discount_percent": null,
+        "extra_fields": {
+          "needs_review": true,
+          "table_parser": "new",
+          "cell_warnings": {
+            "batch_expiry": "Type mismatch in batch_expiry: '3305 01/03/2028'"
+          },
+          "table_warnings": [
+            "row 1: Type mismatch in batch_expiry: '2611 01/05/2028'",
+            "row 2: Type mismatch in batch_expiry: '3305 01/03/2028'"
+          ],
+          "cell_assignments": {
+            "qty": [
+              {
+                "bbox": [
+                  1060.0,
+                  477.0,
+                  1096.0,
+                  506.0
+                ],
+                "text": "2",
+                "confidence": 76.84,
+                "assigned_by": "geometry",
+                "header_text": "الكمية",
+                "band_interval": [
+                  991.0,
+                  1152.0
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "item": [
+              {
+                "bbox": [
+                  1628.0,
+                  471.0,
+                  1759.0,
+                  513.0
+                ],
+                "text": "كالسيفيت",
+                "confidence": 72.95,
+                "assigned_by": "geometry",
+                "header_text": "الصنف",
+                "band_interval": [
+                  1417.5,
+                  1000000000.0
+                ],
+                "validation_status": "extracted"
+              },
+              {
+                "bbox": [
+                  1490.0,
+                  479.0,
+                  1529.0,
+                  506.0
+                ],
+                "text": "١",
+                "confidence": 80.21,
+                "assigned_by": "geometry",
+                "header_text": "الصنف",
+                "band_interval": [
+                  1417.5,
+                  1000000000.0
+                ],
+                "validation_status": "extracted"
+              },
+              {
+                "bbox": [
+                  1440.0,
+                  477.0,
+                  1481.0,
+                  510.0
+                ],
+                "text": "مل",
+                "confidence": 55.68,
+                "assigned_by": "geometry",
+                "header_text": "الصنف",
+                "band_interval": [
+                  1417.5,
+                  1000000000.0
+                ],
+                "validation_status": "extracted"
+              },
+              {
+                "bbox": [
+                  1544.0,
+                  475.0,
+                  1625.0,
+                  512.0
+                ],
+                "text": "شراب",
+                "confidence": 85.04,
+                "assigned_by": "geometry",
+                "header_text": "الصنف",
+                "band_interval": [
+                  1417.5,
+                  1000000000.0
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "total": [
+              {
+                "bbox": [
+                  115.0,
+                  475.0,
+                  240.0,
+                  504.0
+                ],
+                "text": "1031.40",
+                "confidence": 95.68,
+                "assigned_by": "geometry",
+                "header_text": "الاجمالي",
+                "band_interval": [
+                  0.0,
+                  290.5
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "discount": [
+              {
+                "bbox": [
+                  356.0,
+                  477.0,
+                  392.0,
+                  504.0
+                ],
+                "text": "10",
+                "confidence": 67.41,
+                "assigned_by": "geometry",
+                "header_text": "خصم",
+                "band_interval": [
+                  290.5,
+                  444.0
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "location": [
+              {
+                "bbox": [
+                  1185.0,
+                  475.0,
+                  1283.0,
+                  506.0
+                ],
+                "text": "C-07-1",
+                "confidence": 84.71,
+                "assigned_by": "geometry",
+                "header_text": "الموقع",
+                "band_interval": [
+                  1152.0,
+                  1417.5
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "unit_price": [
+              {
+                "bbox": [
+                  485.0,
+                  475.0,
+                  573.0,
+                  506.0
+                ],
+                "text": "95.50",
+                "confidence": 95.88,
+                "assigned_by": "geometry",
+                "header_text": "السمر",
+                "band_interval": [
+                  444.0,
+                  623.0
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "batch_expiry": [
+              {
+                "bbox": [
+                  700.0,
+                  475.0,
+                  765.0,
+                  504.0
+                ],
+                "text": "3305",
+                "confidence": 94.06,
+                "assigned_by": "geometry",
+                "header_text": "والصلاحية",
+                "band_interval": [
+                  623.0,
+                  824.0
+                ],
+                "validation_status": "type_mismatch"
+              },
+              {
+                "bbox": [
+                  785.0,
+                  475.0,
+                  927.0,
+                  504.0
+                ],
+                "text": "01/03/2028",
+                "confidence": 85.46,
+                "assigned_by": "geometry",
+                "header_text": "التشغيلة",
+                "band_interval": [
+                  824.0,
+                  991.0
+                ],
+                "validation_status": "type_mismatch"
+              }
+            ]
+          }
+        },
+        "is_manually_corrected": false
+      }
+    ]
+  },
+  {
+    "name": "A_L1_1600px_q85.jpg",
+    "doc_id": "7e9e11d3-6a5a-424a-b4d6-399ad812e162",
+    "status": "needs_review",
+    "ocr_engine": null,
+    "customer_name": null,
+    "lines": [
+      {
+        "id": "26f42466-8935-4307-8378-316eb130f1af",
+        "line_number": 1,
+        "description": "أوميجا فيت كبسو لات كبسولة",
+        "product_name": "أوميجا فيت كبسو لات كبسولة",
+        "product_code": null,
+        "matched_product_id": null,
+        "matched_product_name": null,
+        "match_confidence": null,
+        "batch_number": "2611",
+        "expiry_date": null,
+        "location": "B-12-4",
+        "quantity": "25.0000",
+        "unit_of_measure": null,
+        "unit_price": "180.0000",
+        "discount": "0.00",
+        "discount_value": null,
+        "discount_type": null,
+        "tax_rate": null,
+        "tax_amount": null,
+        "line_subtotal": null,
+        "line_total": "3600.00",
+        "line_confidence": "87.01",
+        "discount_percent": null,
+        "extra_fields": {
+          "needs_review": true,
+          "table_parser": "new",
+          "cell_warnings": {
+            "batch_expiry": "expiry unreadable"
+          },
+          "missing_cells": [
+            "discount"
+          ],
+          "table_warnings": [
+            "row 1: Type mismatch in batch_expiry: '2611 01/05/202'",
+            "row 2: Type mismatch in batch_expiry: '3305 01/03/202'"
+          ],
+          "raw_expiry_text": "01/05/202",
+          "cell_assignments": {
+            "qty": [
+              {
+                "bbox": [
+                  848.0,
+                  332.0,
+                  877.0,
+                  354.0
+                ],
+                "text": "25",
+                "confidence": 72.52,
+                "assigned_by": "geometry",
+                "header_text": "الكمية",
+                "band_interval": [
+                  793.0,
+                  921.5
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "item": [
+              {
+                "bbox": [
+                  1117.0,
+                  332.0,
+                  1193.0,
+                  356.0
+                ],
+                "text": "كبسولة",
+                "confidence": 99.2,
+                "assigned_by": "geometry",
+                "header_text": "الصنف",
+                "band_interval": [
+                  1134.5,
+                  1000000000.0
+                ],
+                "validation_status": "extracted"
+              },
+              {
+                "bbox": [
+                  1230.0,
+                  330.0,
+                  1320.0,
+                  359.0
+                ],
+                "text": "كبسو لات",
+                "confidence": 85.21,
+                "assigned_by": "geometry",
+                "header_text": "الصنف",
+                "band_interval": [
+                  1134.5,
+                  1000000000.0
+                ],
+                "validation_status": "extracted"
+              },
+              {
+                "bbox": [
+                  1324.0,
+                  329.0,
+                  1372.0,
+                  360.0
+                ],
+                "text": "فيت",
+                "confidence": 86.77,
+                "assigned_by": "geometry",
+                "header_text": "الصنف",
+                "band_interval": [
+                  1134.5,
+                  1000000000.0
+                ],
+                "validation_status": "extracted"
+              },
+              {
+                "bbox": [
+                  1375.0,
+                  330.0,
+                  1438.0,
+                  359.0
+                ],
+                "text": "أوميجا",
+                "confidence": 99.77,
+                "assigned_by": "geometry",
+                "header_text": "الصنف",
+                "band_interval": [
+                  1134.5,
+                  1000000000.0
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "total": [
+              {
+                "bbox": [
+                  112.0,
+                  330.0,
+                  172.0,
+                  354.0
+                ],
+                "text": "3600",
+                "confidence": 87.15,
+                "assigned_by": "geometry",
+                "header_text": "الاجمالي",
+                "band_interval": [
+                  0.0,
+                  232.5
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "location": [
+              {
+                "bbox": [
+                  948.0,
+                  330.0,
+                  1028.0,
+                  354.0
+                ],
+                "text": "B-12-4",
+                "confidence": 98.39,
+                "assigned_by": "geometry",
+                "header_text": "الموقع",
+                "band_interval": [
+                  921.5,
+                  1134.5
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "unit_price": [
+              {
+                "bbox": [
+                  398.0,
+                  330.0,
+                  447.0,
+                  354.0
+                ],
+                "text": "180",
+                "confidence": 85.01,
+                "assigned_by": "geometry",
+                "header_text": "السسعر",
+                "band_interval": [
+                  355.5,
+                  498.0
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "batch_expiry": [
+              {
+                "bbox": [
+                  560.0,
+                  330.0,
+                  612.0,
+                  353.0
+                ],
+                "text": "2611",
+                "confidence": 75.8,
+                "assigned_by": "geometry",
+                "header_text": "والصلاحية",
+                "band_interval": [
+                  498.0,
+                  659.0
+                ],
+                "validation_status": "type_mismatch"
+              },
+              {
+                "bbox": [
+                  627.0,
+                  330.0,
+                  740.0,
+                  353.0
+                ],
+                "text": "01/05/202",
+                "confidence": 80.32,
+                "assigned_by": "geometry",
+                "header_text": "التشغيلة",
+                "band_interval": [
+                  659.0,
+                  793.0
+                ],
+                "validation_status": "type_mismatch"
+              }
+            ]
+          }
+        },
+        "is_manually_corrected": false
+      },
+      {
+        "id": "3c8ce2eb-c22a-4740-a518-24bda13e3820",
+        "line_number": 2,
+        "description": "كالسيفيت شراب 12 مل",
+        "product_name": "كالسيفيت شراب 12 مل",
+        "product_code": null,
+        "matched_product_id": null,
+        "matched_product_name": null,
+        "match_confidence": null,
+        "batch_number": "3305",
+        "expiry_date": null,
+        "location": "C-07-1",
+        "quantity": "1.0000",
+        "unit_of_measure": null,
+        "unit_price": "95.5000",
+        "discount": "10.00",
+        "discount_value": "10.00",
+        "discount_type": "fixed",
+        "tax_rate": null,
+        "tax_amount": null,
+        "line_subtotal": null,
+        "line_total": "1031.40",
+        "line_confidence": "81.07",
+        "discount_percent": null,
+        "extra_fields": {
+          "needs_review": true,
+          "table_parser": "new",
+          "cell_warnings": {
+            "batch_expiry": "expiry unreadable"
+          },
+          "table_warnings": [
+            "row 1: Type mismatch in batch_expiry: '2611 01/05/202'",
+            "row 2: Type mismatch in batch_expiry: '3305 01/03/202'"
+          ],
+          "raw_expiry_text": "01/03/202",
+          "cell_assignments": {
+            "qty": [
+              {
+                "bbox": [
+                  848.0,
+                  382.0,
+                  877.0,
+                  405.0
+                ],
+                "text": "1",
+                "confidence": 59.35,
+                "assigned_by": "geometry",
+                "header_text": "الكمية",
+                "band_interval": [
+                  793.0,
+                  921.5
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "item": [
+              {
+                "bbox": [
+                  1303.0,
+                  376.0,
+                  1407.0,
+                  410.0
+                ],
+                "text": "كالسيفيت",
+                "confidence": 88.6,
+                "assigned_by": "geometry",
+                "header_text": "الصنف",
+                "band_interval": [
+                  1134.5,
+                  1000000000.0
+                ],
+                "validation_status": "extracted"
+              },
+              {
+                "bbox": [
+                  1192.0,
+                  384.0,
+                  1223.0,
+                  405.0
+                ],
+                "text": "١٢",
+                "confidence": 59.96,
+                "assigned_by": "geometry",
+                "header_text": "الصنف",
+                "band_interval": [
+                  1134.5,
+                  1000000000.0
+                ],
+                "validation_status": "extracted"
+              },
+              {
+                "bbox": [
+                  1152.0,
+                  382.0,
+                  1185.0,
+                  408.0
+                ],
+                "text": "مل",
+                "confidence": 99.25,
+                "assigned_by": "geometry",
+                "header_text": "الصنف",
+                "band_interval": [
+                  1134.5,
+                  1000000000.0
+                ],
+                "validation_status": "extracted"
+              },
+              {
+                "bbox": [
+                  1235.0,
+                  380.0,
+                  1300.0,
+                  410.0
+                ],
+                "text": "شراب",
+                "confidence": 80.73,
+                "assigned_by": "geometry",
+                "header_text": "الصنف",
+                "band_interval": [
+                  1134.5,
+                  1000000000.0
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "total": [
+              {
+                "bbox": [
+                  92.0,
+                  380.0,
+                  192.0,
+                  403.0
+                ],
+                "text": "1031.40",
+                "confidence": 86.12,
+                "assigned_by": "geometry",
+                "header_text": "الاجمالي",
+                "band_interval": [
+                  0.0,
+                  232.5
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "discount": [
+              {
+                "bbox": [
+                  285.0,
+                  382.0,
+                  313.0,
+                  403.0
+                ],
+                "text": "10",
+                "confidence": 74.48,
+                "assigned_by": "geometry",
+                "header_text": " خصم",
+                "band_interval": [
+                  232.5,
+                  355.5
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "location": [
+              {
+                "bbox": [
+                  948.0,
+                  380.0,
+                  1027.0,
+                  405.0
+                ],
+                "text": "C-07-1",
+                "confidence": 93.69,
+                "assigned_by": "geometry",
+                "header_text": "الموقع",
+                "band_interval": [
+                  921.5,
+                  1134.5
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "unit_price": [
+              {
+                "bbox": [
+                  388.0,
+                  380.0,
+                  458.0,
+                  405.0
+                ],
+                "text": "95.50",
+                "confidence": 89.72,
+                "assigned_by": "geometry",
+                "header_text": "السسعر",
+                "band_interval": [
+                  355.5,
+                  498.0
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "batch_expiry": [
+              {
+                "bbox": [
+                  560.0,
+                  380.0,
+                  612.0,
+                  403.0
+                ],
+                "text": "3305",
+                "confidence": 80.93,
+                "assigned_by": "geometry",
+                "header_text": "والصلاحية",
+                "band_interval": [
+                  498.0,
+                  659.0
+                ],
+                "validation_status": "type_mismatch"
+              },
+              {
+                "bbox": [
+                  627.0,
+                  380.0,
+                  740.0,
+                  403.0
+                ],
+                "text": "01/03/202",
+                "confidence": 78.94,
+                "assigned_by": "geometry",
+                "header_text": "التشغيلة",
+                "band_interval": [
+                  659.0,
+                  793.0
+                ],
+                "validation_status": "type_mismatch"
+              }
+            ]
+          }
+        },
+        "is_manually_corrected": false
+      }
+    ]
+  },
+  {
+    "name": "A_L2_1280px_q75.jpg",
+    "doc_id": "cc7eefee-4004-4d56-b862-e4d7b25e520f",
+    "status": "needs_review",
+    "ocr_engine": null,
+    "customer_name": null,
+    "lines": [
+      {
+        "id": "abd98475-e1d6-4d7c-b1a0-651d500a7db4",
+        "line_number": 1,
+        "description": "أوميجا فيت كبسولات كبسولة",
+        "product_name": "أوميجا فيت كبسولات كبسولة",
+        "product_code": null,
+        "matched_product_id": null,
+        "matched_product_name": null,
+        "match_confidence": null,
+        "batch_number": "611",
+        "expiry_date": null,
+        "location": "-12-4",
+        "quantity": "25.0000",
+        "unit_of_measure": null,
+        "unit_price": "10.0000",
+        "discount": "0.00",
+        "discount_value": null,
+        "discount_type": null,
+        "tax_rate": null,
+        "tax_amount": null,
+        "line_subtotal": null,
+        "line_total": "3600.00",
+        "line_confidence": "82.96",
+        "discount_percent": null,
+        "extra_fields": {
+          "needs_review": true,
+          "table_parser": "new",
+          "cell_warnings": {
+            "location": "Type mismatch in location: '-12-4'",
+            "batch_expiry": "expiry unreadable"
+          },
+          "missing_cells": [
+            "discount"
+          ],
+          "table_warnings": [
+            "unfamiliar layout: low-confidence columns location, total",
+            "row 1: Type mismatch in batch_expiry: '611 01/05/202'",
+            "row 1: Type mismatch in location: '-12-4'",
+            "row 2: Type mismatch in total: '1031 40'",
+            "row 2: Type mismatch in batch_expiry: '3305 01/03/202'"
+          ],
+          "raw_expiry_text": "01/05/202",
+          "cell_assignments": {
+            "qty": [
+              {
+                "bbox": [
+                  676.0,
+                  264.0,
+                  703.0,
+                  285.0
+                ],
+                "text": "25",
+                "confidence": 68.53,
+                "assigned_by": "geometry",
+                "header_text": "الكمية",
+                "band_interval": [
+                  635.0,
+                  737.5
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "item": [
+              {
+                "bbox": [
+                  1100.0,
+                  263.0,
+                  1151.0,
+                  286.0
+                ],
+                "text": "أوميجا",
+                "confidence": 90.39,
+                "assigned_by": "geometry",
+                "header_text": "الصنف",
+                "band_interval": [
+                  906.5,
+                  1000000000.0
+                ],
+                "validation_status": "extracted"
+              },
+              {
+                "bbox": [
+                  893.0,
+                  265.0,
+                  956.0,
+                  285.0
+                ],
+                "text": "كبسولة",
+                "confidence": 92.4,
+                "assigned_by": "geometry",
+                "header_text": "الصنف",
+                "band_interval": [
+                  906.5,
+                  1000000000.0
+                ],
+                "validation_status": "extracted"
+              },
+              {
+                "bbox": [
+                  984.0,
+                  264.0,
+                  1056.0,
+                  286.0
+                ],
+                "text": "كبسولات",
+                "confidence": 91.54,
+                "assigned_by": "geometry",
+                "header_text": "الصنف",
+                "band_interval": [
+                  906.5,
+                  1000000000.0
+                ],
+                "validation_status": "extracted"
+              },
+              {
+                "bbox": [
+                  1061.0,
+                  265.0,
+                  1097.0,
+                  285.0
+                ],
+                "text": "فيت",
+                "confidence": 78.64,
+                "assigned_by": "geometry",
+                "header_text": "الصنف",
+                "band_interval": [
+                  906.5,
+                  1000000000.0
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "total": [
+              {
+                "bbox": [
+                  89.0,
+                  264.0,
+                  137.0,
+                  284.0
+                ],
+                "text": "3600",
+                "confidence": 79.1,
+                "assigned_by": "geometry",
+                "header_text": "الاجمالي",
+                "band_interval": [
+                  0.0,
+                  186.0
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "location": [
+              {
+                "bbox": [
+                  759.0,
+                  264.0,
+                  824.0,
+                  284.0
+                ],
+                "text": "-12-4",
+                "confidence": 85.97,
+                "assigned_by": "geometry",
+                "header_text": "الموقع",
+                "band_interval": [
+                  737.5,
+                  906.5
+                ],
+                "validation_status": "type_mismatch"
+              }
+            ],
+            "unit_price": [
+              {
+                "bbox": [
+                  319.0,
+                  264.0,
+                  357.0,
+                  284.0
+                ],
+                "text": "10",
+                "confidence": 92.42,
+                "assigned_by": "geometry",
+                "header_text": "السعر",
+                "band_interval": [
+                  284.0,
+                  399.5
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "batch_expiry": [
+              {
+                "bbox": [
+                  448.0,
+                  264.0,
+                  489.0,
+                  282.0
+                ],
+                "text": "611",
+                "confidence": 68.75,
+                "assigned_by": "geometry",
+                "header_text": "والصلاحية",
+                "band_interval": [
+                  399.5,
+                  527.0
+                ],
+                "validation_status": "type_mismatch"
+              },
+              {
+                "bbox": [
+                  501.0,
+                  264.0,
+                  591.0,
+                  282.0
+                ],
+                "text": "01/05/202",
+                "confidence": 81.82,
+                "assigned_by": "geometry",
+                "header_text": "التشغيلة",
+                "band_interval": [
+                  527.0,
+                  635.0
+                ],
+                "validation_status": "type_mismatch"
+              }
+            ]
+          }
+        },
+        "is_manually_corrected": false
+      },
+      {
+        "id": "68b93d1f-ac52-4d5e-a0b1-c48b5031ea89",
+        "line_number": 2,
+        "description": "كلالسيفيت شراب مل",
+        "product_name": "كلالسيفيت شراب مل",
+        "product_code": null,
+        "matched_product_id": null,
+        "matched_product_name": null,
+        "match_confidence": null,
+        "batch_number": "3305",
+        "expiry_date": null,
+        "location": "C-07-1",
+        "quantity": null,
+        "unit_of_measure": null,
+        "unit_price": "95.5000",
+        "discount": "0.00",
+        "discount_value": null,
+        "discount_type": null,
+        "tax_rate": null,
+        "tax_amount": null,
+        "line_subtotal": null,
+        "line_total": "1031.00",
+        "line_confidence": "85.48",
+        "discount_percent": null,
+        "extra_fields": {
+          "needs_review": true,
+          "table_parser": "new",
+          "cell_warnings": {
+            "total": "Split numeric tokens ['1031', '40'] do not reconcile",
+            "batch_expiry": "expiry unreadable"
+          },
+          "missing_cells": [
+            "discount",
+            "qty"
+          ],
+          "table_warnings": [
+            "unfamiliar layout: low-confidence columns location, total",
+            "row 1: Type mismatch in batch_expiry: '611 01/05/202'",
+            "row 1: Type mismatch in location: '-12-4'",
+            "row 2: Type mismatch in total: '1031 40'",
+            "row 2: Type mismatch in batch_expiry: '3305 01/03/202'"
+          ],
+          "raw_expiry_text": "01/03/202",
+          "cell_assignments": {
+            "item": [
+              {
+                "bbox": [
+                  1042.0,
+                  301.0,
+                  1126.0,
+                  328.0
+                ],
+                "text": "كلالسيفيت",
+                "confidence": 78.83,
+                "assigned_by": "geometry",
+                "header_text": "الصنف",
+                "band_interval": [
+                  906.5,
+                  1000000000.0
+                ],
+                "validation_status": "extracted"
+              },
+              {
+                "bbox": [
+                  921.0,
+                  307.0,
+                  947.0,
+                  324.0
+                ],
+                "text": "مل",
+                "confidence": 93.49,
+                "assigned_by": "geometry",
+                "header_text": "الصنف",
+                "band_interval": [
+                  906.5,
+                  1000000000.0
+                ],
+                "validation_status": "extracted"
+              },
+              {
+                "bbox": [
+                  987.0,
+                  304.0,
+                  1040.0,
+                  328.0
+                ],
+                "text": "شراب",
+                "confidence": 81.1,
+                "assigned_by": "geometry",
+                "header_text": "الصنف",
+                "band_interval": [
+                  906.5,
+                  1000000000.0
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "total": [
+              {
+                "bbox": [
+                  73.0,
+                  304.0,
+                  125.0,
+                  323.0
+                ],
+                "text": "1031",
+                "confidence": 84.92,
+                "assigned_by": "geometry",
+                "header_text": "الاجمالي",
+                "band_interval": [
+                  0.0,
+                  186.0
+                ],
+                "validation_status": "type_mismatch"
+              },
+              {
+                "bbox": [
+                  119.0,
+                  306.0,
+                  152.0,
+                  321.0
+                ],
+                "text": "40",
+                "confidence": 87.12,
+                "assigned_by": "geometry",
+                "header_text": "الاجمالي",
+                "band_interval": [
+                  0.0,
+                  186.0
+                ],
+                "validation_status": "type_mismatch"
+              }
+            ],
+            "location": [
+              {
+                "bbox": [
+                  759.0,
+                  304.0,
+                  821.0,
+                  324.0
+                ],
+                "text": "C-07-1",
+                "confidence": 76.29,
+                "assigned_by": "geometry",
+                "header_text": "الموقع",
+                "band_interval": [
+                  737.5,
+                  906.5
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "unit_price": [
+              {
+                "bbox": [
+                  311.0,
+                  304.0,
+                  367.0,
+                  324.0
+                ],
+                "text": "95.50",
+                "confidence": 94.16,
+                "assigned_by": "geometry",
+                "header_text": "السعر",
+                "band_interval": [
+                  284.0,
+                  399.5
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "batch_expiry": [
+              {
+                "bbox": [
+                  448.0,
+                  304.0,
+                  489.0,
+                  323.0
+                ],
+                "text": "3305",
+                "confidence": 92.63,
+                "assigned_by": "geometry",
+                "header_text": "والصلاحية",
+                "band_interval": [
+                  399.5,
+                  527.0
+                ],
+                "validation_status": "type_mismatch"
+              },
+              {
+                "bbox": [
+                  501.0,
+                  303.0,
+                  594.0,
+                  324.0
+                ],
+                "text": "01/03/202",
+                "confidence": 80.81,
+                "assigned_by": "geometry",
+                "header_text": "التشغيلة",
+                "band_interval": [
+                  527.0,
+                  635.0
+                ],
+                "validation_status": "type_mismatch"
+              }
+            ]
+          },
+          "raw_numeric_pieces": {
+            "total": [
+              "1031",
+              "40"
+            ]
+          }
+        },
+        "is_manually_corrected": false
+      }
+    ]
+  },
+  {
+    "name": "A_similar_layout.jpg",
+    "doc_id": "e28a40fa-2e15-413b-8579-fe0be32b99cd",
+    "status": "needs_review",
+    "ocr_engine": null,
+    "customer_name": "مخزن",
+    "lines": [
+      {
+        "id": "28a4c5f7-0fe0-4e94-ac3e-087f053510cc",
+        "line_number": 1,
+        "description": "أوميجا فيت كبسولات كبسولة",
+        "product_name": "أوميجا فيت كبسولات كبسولة",
+        "product_code": null,
+        "matched_product_id": null,
+        "matched_product_name": null,
+        "match_confidence": null,
+        "batch_number": "611",
+        "expiry_date": null,
+        "location": "-12-4",
+        "quantity": "25.0000",
+        "unit_of_measure": null,
+        "unit_price": "10.0000",
+        "discount": "0.00",
+        "discount_value": null,
+        "discount_type": null,
+        "tax_rate": null,
+        "tax_amount": null,
+        "line_subtotal": null,
+        "line_total": "3600.00",
+        "line_confidence": "85.80",
+        "discount_percent": null,
+        "extra_fields": {
+          "needs_review": true,
+          "table_parser": "new",
+          "cell_warnings": {
+            "location": "Type mismatch in location: '-12-4'",
+            "batch_expiry": "expiry unreadable"
+          },
+          "missing_cells": [
+            "discount"
+          ],
+          "table_warnings": [
+            "unfamiliar layout: low-confidence columns location, total",
+            "row 1: Type mismatch in batch_expiry: '611 1/05/202'",
+            "row 1: Type mismatch in location: '-12-4'",
+            "row 2: Type mismatch in total: '1031 40'",
+            "row 2: Type mismatch in batch_expiry: '3305 01/03/202'",
+            "row 2: Type mismatch in location: '-07-1'"
+          ],
+          "raw_expiry_text": "1/05/202",
+          "cell_assignments": {
+            "qty": [
+              {
+                "bbox": [
+                  676.0,
+                  264.0,
+                  703.0,
+                  285.0
+                ],
+                "text": "25",
+                "confidence": 63.68,
+                "assigned_by": "geometry",
+                "header_text": "الكمية",
+                "band_interval": [
+                  635.0,
+                  737.5
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "item": [
+              {
+                "bbox": [
+                  1100.0,
+                  263.0,
+                  1151.0,
+                  286.0
+                ],
+                "text": "أوميجا",
+                "confidence": 98.59,
+                "assigned_by": "geometry",
+                "header_text": "الصنف",
+                "band_interval": [
+                  906.5,
+                  1000000000.0
+                ],
+                "validation_status": "extracted"
+              },
+              {
+                "bbox": [
+                  893.0,
+                  265.0,
+                  955.0,
+                  285.0
+                ],
+                "text": "كبسولة",
+                "confidence": 95.18,
+                "assigned_by": "geometry",
+                "header_text": "الصنف",
+                "band_interval": [
+                  906.5,
+                  1000000000.0
+                ],
+                "validation_status": "extracted"
+              },
+              {
+                "bbox": [
+                  1061.0,
+                  265.0,
+                  1097.0,
+                  285.0
+                ],
+                "text": "فيت",
+                "confidence": 95.51,
+                "assigned_by": "geometry",
+                "header_text": "الصنف",
+                "band_interval": [
+                  906.5,
+                  1000000000.0
+                ],
+                "validation_status": "extracted"
+              },
+              {
+                "bbox": [
+                  984.0,
+                  264.0,
+                  1056.0,
+                  287.0
+                ],
+                "text": "كبسولات",
+                "confidence": 89.23,
+                "assigned_by": "geometry",
+                "header_text": "الصنف",
+                "band_interval": [
+                  906.5,
+                  1000000000.0
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "total": [
+              {
+                "bbox": [
+                  89.0,
+                  264.0,
+                  137.0,
+                  284.0
+                ],
+                "text": "3600",
+                "confidence": 83.33,
+                "assigned_by": "geometry",
+                "header_text": "الاجمالي",
+                "band_interval": [
+                  0.0,
+                  186.0
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "location": [
+              {
+                "bbox": [
+                  759.0,
+                  264.0,
+                  823.0,
+                  284.0
+                ],
+                "text": "-12-4",
+                "confidence": 80.23,
+                "assigned_by": "geometry",
+                "header_text": "الموقع",
+                "band_interval": [
+                  737.5,
+                  906.5
+                ],
+                "validation_status": "type_mismatch"
+              }
+            ],
+            "unit_price": [
+              {
+                "bbox": [
+                  319.0,
+                  264.0,
+                  357.0,
+                  284.0
+                ],
+                "text": "10",
+                "confidence": 94.43,
+                "assigned_by": "geometry",
+                "header_text": "السعر",
+                "band_interval": [
+                  284.0,
+                  399.5
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "batch_expiry": [
+              {
+                "bbox": [
+                  448.0,
+                  264.0,
+                  489.0,
+                  282.0
+                ],
+                "text": "611",
+                "confidence": 70.41,
+                "assigned_by": "geometry",
+                "header_text": "والصلاحية",
+                "band_interval": [
+                  399.5,
+                  527.5
+                ],
+                "validation_status": "type_mismatch"
+              },
+              {
+                "bbox": [
+                  501.0,
+                  264.0,
+                  591.0,
+                  282.0
+                ],
+                "text": "1/05/202",
+                "confidence": 87.38,
+                "assigned_by": "geometry",
+                "header_text": "التشغيلة",
+                "band_interval": [
+                  527.5,
+                  635.0
+                ],
+                "validation_status": "type_mismatch"
+              }
+            ]
+          }
+        },
+        "is_manually_corrected": false
+      },
+      {
+        "id": "ce0e8d99-7c5a-4885-a861-e446e128c144",
+        "line_number": 2,
+        "description": "كالسيفيت شراب 12 مل",
+        "product_name": "كالسيفيت شراب 12 مل",
+        "product_code": null,
+        "matched_product_id": null,
+        "matched_product_name": null,
+        "match_confidence": null,
+        "batch_number": "3305",
+        "expiry_date": null,
+        "location": "-07-1",
+        "quantity": null,
+        "unit_of_measure": null,
+        "unit_price": "95.5000",
+        "discount": "10.00",
+        "discount_value": "10.00",
+        "discount_type": "fixed",
+        "tax_rate": null,
+        "tax_amount": null,
+        "line_subtotal": null,
+        "line_total": "1031.00",
+        "line_confidence": "82.96",
+        "discount_percent": null,
+        "extra_fields": {
+          "needs_review": true,
+          "table_parser": "new",
+          "cell_warnings": {
+            "total": "Split numeric tokens ['1031', '40'] do not reconcile",
+            "location": "Type mismatch in location: '-07-1'",
+            "batch_expiry": "expiry unreadable"
+          },
+          "missing_cells": [
+            "qty"
+          ],
+          "table_warnings": [
+            "unfamiliar layout: low-confidence columns location, total",
+            "row 1: Type mismatch in batch_expiry: '611 1/05/202'",
+            "row 1: Type mismatch in location: '-12-4'",
+            "row 2: Type mismatch in total: '1031 40'",
+            "row 2: Type mismatch in batch_expiry: '3305 01/03/202'",
+            "row 2: Type mismatch in location: '-07-1'"
+          ],
+          "raw_expiry_text": "01/03/202",
+          "cell_assignments": {
+            "item": [
+              {
+                "bbox": [
+                  920.0,
+                  304.0,
+                  948.0,
+                  325.0
+                ],
+                "text": "مل",
+                "confidence": 63.25,
+                "assigned_by": "geometry",
+                "header_text": "الصنف",
+                "band_interval": [
+                  906.5,
+                  1000000000.0
+                ],
+                "validation_status": "extracted"
+              },
+              {
+                "bbox": [
+                  1042.0,
+                  301.0,
+                  1126.0,
+                  328.0
+                ],
+                "text": "كالسيفيت",
+                "confidence": 84.91,
+                "assigned_by": "geometry",
+                "header_text": "الصنف",
+                "band_interval": [
+                  906.5,
+                  1000000000.0
+                ],
+                "validation_status": "extracted"
+              },
+              {
+                "bbox": [
+                  953.0,
+                  307.0,
+                  977.0,
+                  324.0
+                ],
+                "text": "١٢",
+                "confidence": 69.38,
+                "assigned_by": "geometry",
+                "header_text": "الصنف",
+                "band_interval": [
+                  906.5,
+                  1000000000.0
+                ],
+                "validation_status": "extracted"
+              },
+              {
+                "bbox": [
+                  987.0,
+                  304.0,
+                  1040.0,
+                  328.0
+                ],
+                "text": "شراب",
+                "confidence": 86.21,
+                "assigned_by": "geometry",
+                "header_text": "الصنف",
+                "band_interval": [
+                  906.5,
+                  1000000000.0
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "total": [
+              {
+                "bbox": [
+                  73.0,
+                  304.0,
+                  125.0,
+                  323.0
+                ],
+                "text": "1031",
+                "confidence": 87.25,
+                "assigned_by": "geometry",
+                "header_text": "الاجمالي",
+                "band_interval": [
+                  0.0,
+                  186.0
+                ],
+                "validation_status": "type_mismatch"
+              },
+              {
+                "bbox": [
+                  119.0,
+                  306.0,
+                  152.0,
+                  321.0
+                ],
+                "text": "40",
+                "confidence": 89.95,
+                "assigned_by": "geometry",
+                "header_text": "الاجمالي",
+                "band_interval": [
+                  0.0,
+                  186.0
+                ],
+                "validation_status": "type_mismatch"
+              }
+            ],
+            "discount": [
+              {
+                "bbox": [
+                  227.0,
+                  306.0,
+                  251.0,
+                  323.0
+                ],
+                "text": "10",
+                "confidence": 79.5,
+                "assigned_by": "geometry",
+                "header_text": " خصم",
+                "band_interval": [
+                  186.0,
+                  284.0
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "location": [
+              {
+                "bbox": [
+                  759.0,
+                  304.0,
+                  821.0,
+                  324.0
+                ],
+                "text": "-07-1",
+                "confidence": 79.18,
+                "assigned_by": "geometry",
+                "header_text": "الموقع",
+                "band_interval": [
+                  737.5,
+                  906.5
+                ],
+                "validation_status": "type_mismatch"
+              }
+            ],
+            "unit_price": [
+              {
+                "bbox": [
+                  311.0,
+                  304.0,
+                  367.0,
+                  324.0
+                ],
+                "text": "95.50",
+                "confidence": 93.94,
+                "assigned_by": "geometry",
+                "header_text": "السعر",
+                "band_interval": [
+                  284.0,
+                  399.5
+                ],
+                "validation_status": "extracted"
+              }
+            ],
+            "batch_expiry": [
+              {
+                "bbox": [
+                  448.0,
+                  304.0,
+                  489.0,
+                  323.0
+                ],
+                "text": "3305",
+                "confidence": 96.48,
+                "assigned_by": "geometry",
+                "header_text": "والصلاحية",
+                "band_interval": [
+                  399.5,
+                  527.5
+                ],
+                "validation_status": "type_mismatch"
+              },
+              {
+                "bbox": [
+                  501.0,
+                  303.0,
+                  594.0,
+                  324.0
+                ],
+                "text": "01/03/202",
+                "confidence": 82.51,
+                "assigned_by": "geometry",
+                "header_text": "التشغيلة",
+                "band_interval": [
+                  527.5,
+                  635.0
+                ],
+                "validation_status": "type_mismatch"
+              }
+            ]
+          },
+          "raw_numeric_pieces": {
+            "total": [
+              "1031",
+              "40"
+            ]
+          }
+        },
+        "is_manually_corrected": false
+      }
+    ]
+  }
+]

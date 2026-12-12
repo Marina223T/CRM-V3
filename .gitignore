@@ -1,0 +1,51 @@
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Dependencies
+node_modules/
+
+# Next.js build output
+.next/
+out/
+build/
+
+# Deployment
+.vercel/
+
+# TypeScript cache
+*.tsbuildinfo
+
+# IDE
+.vscode/
+
+# Operating system
+.DS_Store
+Thumbs.db
+
+# v0 sandbox internal files
+__v0_runtime_loader.js
+__v0_devtools.tsx
+__v0_jsx-dev-runtime.ts
+.snowflake/
+.design-cache/
+.v0-trash/
+# OCR / runtime (added Phase 0.1)
+backend/uploads/
+backend/debug/
+backend/.venv/
+.venv/
+*.db
+*.sqlite3
+__pycache__/
+*.pyc
+.pytest_cache/
+ocr-lab/python312/
+ocr-lab/**/.venv/
+ocr-lab/.venv/
+ocr-lab/*.exe
+ocr-lab/**/*.log
+.env
+.env.*
+!.env.example

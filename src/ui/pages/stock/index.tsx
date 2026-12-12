@@ -1,0 +1,548 @@
+import { useState, useMemo, useEffect, useCallback } from 'react'
+import {
+  Package,
+  ArrowDownLeft,
+  Sliders,
+  Send,
+  RefreshCw,
+  AlertCircle,
+  Boxes,
+  AlertTriangle,
+  ShieldCheck,
+  Clock,
+  Layers,
+  Plus,
+  ShoppingBag,
+} from 'lucide-react'
+import { Button } from '@/ui/design-system/components/Button'
+import { EmptyState } from '@/ui/design-system/components/EmptyState'
+import { StatusPill } from '@/ui/design-system/components/StatusPill'
+import { Toast } from '@/ui/design-system/components/Toast'
+import { StockToolbar, type StockFiltersState } from './components/StockToolbar'
+import { StockActionModal, type StockActionType } from './components/StockActionModal'
+import { StockListItem } from './components/StockListItem'
+import { inventoryClient, type StockBalanceItem } from '@/lib/inventory/inventory-service'
+import { useT } from '@/lib/i18n'
+import type { UserRole } from '@/lib/auth/types'
+import type { StockProductRecord } from './mock-data'
+
+export interface StockPageProps {
+  onAdd?: () => void
+  onItem?: () => void
+  onSelectProduct?: (name: string) => void
+  onRecordSellOut?: () => void
+  filter?: string | null
+  onClearFilter?: () => void
+  role?: UserRole | string
+  currentUserName?: string
+}
+
+export default function StockPage({
+  onAdd,
+  onItem,
+  onSelectProduct,
+  onRecordSellOut,
+  filter,
+  onClearFilter,
+  role = 'admin',
+  currentUserName = 'Alex Morgan',
+}: StockPageProps) {
+  const { t } = useT()
+
+  const [balances, setBalances] = useState<StockBalanceItem[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [viewMode, setViewMode] = useState<'list' | 'cards'>('cards')
+
+  const [searchQuery, setSearchQuery] = useState('')
+  const [activeFilters, setActiveFilters] = useState<StockFiltersState>({
+    product: 'All products',
+    expiryStatus: 'All expiry statuses',
+    location: 'All locations',
+  })
+
+  // Action modal
+  const [activeAction, setActiveAction] = useState<StockActionType | null>(null)
+  const [toastMessage, setToastMessage] = useState<string | null>(null)
+
+  const showToast = (msg: string) => {
+    setToastMessage(msg)
+    window.setTimeout(() => setToastMessage(null), 5000)
+  }
+
+  const fetchBalances = useCallback(async () => {
+    try {
+      setLoading(true)
+      setError(null)
+      const res = await inventoryClient.listBalances({
+        search: searchQuery || undefined,
+        stockStatus: activeFilters.expiryStatus !== 'All expiry statuses' ? activeFilters.expiryStatus : undefined,
+        pageSize: 100,
+      })
+      setBalances(res.items)
+    } catch (err: any) {
+      setError(err.message || 'Failed to load stock balances')
+    } finally {
+      setLoading(false)
+    }
+  }, [searchQuery, activeFilters.expiryStatus])
+
+  useEffect(() => {
+    fetchBalances()
+  }, [fetchBalances])
+
+  // Summary KPIs across current inventory balances
+  const kpis = useMemo(() => {
+    const totalAvailable = balances.reduce((sum, b) => sum + Number(b.available_quantity || 0), 0)
+    const totalReserved = balances.reduce((sum, b) => sum + Number(b.reserved_quantity || 0), 0)
+    const expiringSoon = balances
+      .filter((b) => b.stock_status === 'expiring_soon')
+      .reduce((sum, b) => sum + Number(b.available_quantity || 0), 0)
+    const expired = balances
+      .filter((b) => b.stock_status === 'expired')
+      .reduce((sum, b) => sum + Number(b.available_quantity || 0), 0)
+    const healthyBatches = balances.filter((b) => b.stock_status === 'healthy').length
+    const totalBatches = balances.length
+
+    return {
+      totalAvailable,
+      totalReserved,
+      expiringSoon,
+      expired,
+      healthyBatches,
+      totalBatches,
+    }
+  }, [balances])
+
+  // Filtered stock based on location and product
+  const displayedStock = useMemo(() => {
+    return balances.filter((item) => {
+      if (activeFilters.product !== 'All products' && item.product_name !== activeFilters.product) {
+        return false
+      }
+      if (activeFilters.location !== 'All locations' && item.warehouse_name !== activeFilters.location) {
+        return false
+      }
+      return true
+    })
+  }, [balances, activeFilters])
+
+  // Grouped products for Cards view mode
+  const groupedProducts = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        product_name: string
+        product_code: string
+        product_category: string
+        available: number
+        reserved: number
+        expiring: number
+        expired: number
+      }
+    >()
+
+    displayedStock.forEach((item) => {
+      const key = item.product_name
+      if (!map.has(key)) {
+        map.set(key, {
+          product_name: item.product_name,
+          product_code: item.product_code,
+          product_category: item.product_category || 'Pharmaceutical',
+          available: 0,
+          reserved: 0,
+          expiring: 0,
+          expired: 0,
+        })
+      }
+      const entry = map.get(key)!
+      entry.available += Number(item.available_quantity || 0)
+      entry.reserved += Number(item.reserved_quantity || 0)
+      if (item.stock_status === 'expiring_soon') {
+        entry.expiring += Number(item.available_quantity || 0)
+      } else if (item.stock_status === 'expired') {
+        entry.expired += Number(item.available_quantity || 0)
+      }
+    })
+
+    return Array.from(map.values()).map((p) => {
+      const status = p.expired > 0 ? 'Expired' : p.expiring > 0 ? 'Low stock' : 'Healthy'
+      const totalUnits = p.available + p.reserved
+      const stockRecord: StockProductRecord = {
+        name: p.product_name,
+        category: p.product_category,
+        meta: `${p.available.toLocaleString()} units in warehouse`,
+        status,
+        left: p.available.toLocaleString(),
+        qty: totalUnits.toLocaleString(),
+      }
+      const derived = {
+        product_name: p.product_name,
+        received: totalUnits,
+        sell_in: 0,
+        sell_out: 0,
+        in_warehouse: p.available,
+        in_market: 0,
+        sell_through_pct: 0,
+        expiring_90d_qty: p.expiring,
+        expired_qty: p.expired,
+      }
+      return { stockRecord, derived, product_name: p.product_name }
+    })
+  }, [displayedStock])
+
+  const canMutate = role === 'admin' || role === 'business_unit_manager' || role === 'first_line_manager'
+
+  return (
+    <section className="content">
+      <div className="page-intro" style={{ marginBottom: '32px', flexWrap: 'wrap' }}>
+        <div style={{ flex: '1 1 360px', minWidth: 0 }}>
+          <span className="eyebrow">
+            <Package /> {t('stock.eyebrow')}
+          </span>
+          <h1>{t('stock.title')}</h1>
+          <p className="story">{t('stock.story')}</p>
+        </div>
+
+        {/* Action Buttons */}
+        <div
+          style={{
+            display: 'flex',
+            columnGap: '28px',
+            rowGap: '24px',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            flex: '0 1 560px',
+            maxWidth: '100%',
+          }}
+        >
+          <Button variant="secondary" onClick={() => fetchBalances()} disabled={loading} title="Refresh balances">
+            <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+          </Button>
+          <Button variant="secondary" onClick={() => setActiveAction('receive')}>
+            <ArrowDownLeft size={15} /> Receive stock
+          </Button>
+          <Button variant="secondary" onClick={() => setActiveAction('transfer')}>
+            <Send size={15} /> Transfer to rep
+          </Button>
+          <Button
+            variant="secondary"
+            onClick={() => {
+              if (onRecordSellOut) onRecordSellOut()
+              else showToast('Navigate to Sell-out to record transactions')
+            }}
+          >
+            <ShoppingBag size={15} /> Record sell-out
+          </Button>
+          <Button variant="secondary" onClick={() => setActiveAction('adjustment')}>
+            <Sliders size={15} /> Adjustment
+          </Button>
+          {canMutate && (
+            <Button variant="primary" onClick={() => onAdd?.()}>
+              <Plus size={16} /> Add product
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* KPI Summary Strip */}
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
+          gap: '16px',
+          marginBottom: '20px',
+        }}
+      >
+        <div className="panel" style={{ padding: '20px' }}>
+          <div className="panel-head" style={{ marginBottom: '8px' }}>
+            <div>
+              <span className="eyebrow" style={{ fontSize: '11px' }}>
+                Total Available Units
+              </span>
+              <h3 style={{ fontSize: '24px', margin: '4px 0 0', color: 'var(--heading-text)' }}>
+                {kpis.totalAvailable.toLocaleString()}
+              </h3>
+            </div>
+            <div
+              style={{
+                width: '38px',
+                height: '38px',
+                borderRadius: '10px',
+                background: 'rgba(37, 99, 235, 0.10)',
+                color: 'var(--ocean, #2563eb)',
+                display: 'grid',
+                placeItems: 'center',
+              }}
+            >
+              <Boxes size={20} />
+            </div>
+          </div>
+          <div style={{ fontSize: '12px', color: 'var(--muted-text)' }}>
+            Across all active warehouses
+          </div>
+        </div>
+
+        <div className="panel" style={{ padding: '20px' }}>
+          <div className="panel-head" style={{ marginBottom: '8px' }}>
+            <div>
+              <span className="eyebrow" style={{ fontSize: '11px' }}>
+                Reserved in Orders
+              </span>
+              <h3 style={{ fontSize: '24px', margin: '4px 0 0', color: 'var(--heading-text)' }}>
+                {kpis.totalReserved.toLocaleString()}
+              </h3>
+            </div>
+            <div
+              style={{
+                width: '38px',
+                height: '38px',
+                borderRadius: '10px',
+                background: 'rgba(13, 148, 136, 0.10)',
+                color: '#0d9488',
+                display: 'grid',
+                placeItems: 'center',
+              }}
+            >
+              <Layers size={20} />
+            </div>
+          </div>
+          <div style={{ fontSize: '12px', color: 'var(--muted-text)' }}>
+            Committed to approved orders
+          </div>
+        </div>
+
+        <div className="panel" style={{ padding: '20px' }}>
+          <div className="panel-head" style={{ marginBottom: '8px' }}>
+            <div>
+              <span className="eyebrow" style={{ fontSize: '11px' }}>
+                Expiring Soon (&lt;90d)
+              </span>
+              <h3
+                style={{
+                  fontSize: '24px',
+                  margin: '4px 0 0',
+                  color: kpis.expiringSoon > 0 ? 'var(--amber-text, #d97706)' : 'var(--heading-text)',
+                }}
+              >
+                {kpis.expiringSoon.toLocaleString()}
+              </h3>
+            </div>
+            <div
+              style={{
+                width: '38px',
+                height: '38px',
+                borderRadius: '10px',
+                background: 'rgba(217, 119, 6, 0.12)',
+                color: 'var(--amber-text, #d97706)',
+                display: 'grid',
+                placeItems: 'center',
+              }}
+            >
+              <Clock size={20} />
+            </div>
+          </div>
+          <div style={{ fontSize: '12px', color: 'var(--muted-text)' }}>
+            Requires FEFO priority dispatch
+          </div>
+        </div>
+
+        <div className="panel" style={{ padding: '20px' }}>
+          <div className="panel-head" style={{ marginBottom: '8px' }}>
+            <div>
+              <span className="eyebrow" style={{ fontSize: '11px' }}>
+                Expired Quarantine
+              </span>
+              <h3
+                style={{
+                  fontSize: '24px',
+                  margin: '4px 0 0',
+                  color: kpis.expired > 0 ? 'var(--rose-text, #ef4444)' : 'var(--heading-text)',
+                }}
+              >
+                {kpis.expired.toLocaleString()}
+              </h3>
+            </div>
+            <div
+              style={{
+                width: '38px',
+                height: '38px',
+                borderRadius: '10px',
+                background: 'rgba(239, 68, 68, 0.12)',
+                color: 'var(--rose-text, #ef4444)',
+                display: 'grid',
+                placeItems: 'center',
+              }}
+            >
+              <AlertTriangle size={20} />
+            </div>
+          </div>
+          <div style={{ fontSize: '12px', color: 'var(--muted-text)' }}>
+            Restricted from commercial sale
+          </div>
+        </div>
+      </div>
+
+      {/* Search & Filters */}
+      <StockToolbar
+        searchQuery={searchQuery}
+        onSearchChange={setSearchQuery}
+        viewMode={viewMode}
+        onToggleView={() => setViewMode(viewMode === 'list' ? 'cards' : 'list')}
+        activeFilters={activeFilters}
+        onApplyFilters={setActiveFilters}
+        onClearFilters={() =>
+          setActiveFilters({
+            product: 'All products',
+            expiryStatus: 'All expiry statuses',
+            location: 'All locations',
+          })
+        }
+      />
+
+      {/* Dual Content View: Cards vs Table */}
+      {loading ? (
+        <div style={{ padding: '60px', textAlign: 'center', color: 'var(--muted-text)' }}>
+          <RefreshCw size={24} className="animate-spin" style={{ margin: '0 auto 12px' }} />
+          Loading stock balances from PostgreSQL...
+        </div>
+      ) : error ? (
+        <EmptyState icon={AlertCircle} message={`Error: ${error}`} />
+      ) : displayedStock.length === 0 ? (
+        <EmptyState icon={Package} message="No stock items found in current inventory balances." />
+      ) : viewMode === 'cards' ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          {groupedProducts.map((p) => (
+            <StockListItem
+              key={p.product_name}
+              item={p.stockRecord}
+              derived={p.derived}
+              onClick={() => {
+                onSelectProduct?.(p.product_name)
+                onItem?.()
+              }}
+            />
+          ))}
+        </div>
+      ) : (
+        <div className="table-wrap">
+          <table className="table" style={{ minWidth: '820px' }}>
+            <thead>
+              <tr>
+                <th style={{ minWidth: '210px' }}>Product</th>
+                <th style={{ minWidth: '185px' }}>Warehouse</th>
+                <th style={{ whiteSpace: 'nowrap' }}>Batch</th>
+                <th style={{ whiteSpace: 'nowrap' }}>Expiry</th>
+                <th style={{ textAlign: 'end', whiteSpace: 'nowrap' }}>Available Quantity</th>
+                <th style={{ whiteSpace: 'nowrap' }}>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {displayedStock.map((item) => {
+                const statusLabel =
+                  item.stock_status === 'expired'
+                    ? 'Expired'
+                    : item.stock_status === 'expiring_soon'
+                    ? 'Expiring Soon'
+                    : item.stock_status === 'low_stock'
+                    ? 'Low Stock'
+                    : 'Healthy'
+
+                return (
+                  <tr
+                    key={item.id}
+                    onClick={() => {
+                      onSelectProduct?.(item.product_name)
+                      onItem?.()
+                    }}
+                    style={{ cursor: 'pointer' }}
+                  >
+                    <td>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                        <span style={{ fontWeight: 600, fontSize: '13.5px', color: 'var(--heading-text)' }}>
+                          {item.product_name}
+                        </span>
+                        <span className="mono" style={{ fontSize: '11.5px', color: 'var(--muted-text)' }}>
+                          {item.product_code} {item.product_category ? `· ${item.product_category}` : ''}
+                        </span>
+                      </div>
+                    </td>
+                    <td>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                        <span style={{ fontWeight: 500, fontSize: '13px', color: 'var(--heading-text)' }}>
+                          {item.warehouse_name}
+                        </span>
+                        <span className="mono" style={{ fontSize: '11.5px', color: 'var(--muted-text)' }}>
+                          {item.warehouse_code}
+                        </span>
+                      </div>
+                    </td>
+                    <td style={{ whiteSpace: 'nowrap' }}>
+                      <span
+                        className="mono"
+                        style={{
+                          display: 'inline-block',
+                          padding: '3px 8px',
+                          borderRadius: '6px',
+                          fontSize: '12px',
+                          fontWeight: 500,
+                          background: 'var(--input-bg)',
+                          border: '1px solid var(--border-subtle)',
+                          color: 'var(--heading-text)',
+                        }}
+                      >
+                        {item.batch_number || 'Standard'}
+                      </span>
+                    </td>
+                    <td style={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+                      <span
+                        style={{
+                          fontSize: '13px',
+                          color: item.expiry_date ? 'var(--heading-text)' : 'var(--muted-text)',
+                        }}
+                      >
+                        {item.expiry_date || 'N/A'}
+                      </span>
+                    </td>
+                    <td style={{ textAlign: 'end', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+                      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '2px' }}>
+                        <strong style={{ fontSize: '13.5px', color: 'var(--heading-text)' }}>
+                          {Number(item.available_quantity).toLocaleString()} {item.base_unit}s
+                        </strong>
+                        {item.reserved_quantity > 0 && (
+                          <span style={{ fontSize: '11.5px', color: 'var(--muted-text)' }}>
+                            ({Number(item.reserved_quantity).toLocaleString()} reserved)
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td style={{ whiteSpace: 'nowrap' }}>
+                      <StatusPill status={statusLabel} />
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* Stock Action Modal */}
+      <StockActionModal
+        actionType={activeAction}
+        onClose={() => setActiveAction(null)}
+        onSuccess={(msg) => {
+          showToast(msg)
+          fetchBalances()
+        }}
+        role={role as any}
+        currentUserName={currentUserName}
+      />
+
+      {/* Toast Notification */}
+      {toastMessage && (
+        <Toast message={toastMessage} onUndo={() => setToastMessage(null)} />
+      )}
+    </section>
+  )
+}

@@ -1,0 +1,26 @@
+{
+  "id": "real_14294_navigen_andalus",
+  "source_image": "WhatsApp_Image_2026-11-09_at_10.20.05_PM__1_.jpeg",
+  "document_type": "طلب شراء",
+  "header": {
+    "invoice_number": "14294",
+    "supplier_name": "نافيجين فارم",
+    "supplier_code": "3855",
+    "employee_name": "محمود الزفتاوى",
+    "whatsapp": "01221895965",
+    "invoice_date": "2026-11-08",
+    "buyer_name": "مخزن الاندلس",
+    "currency": "EGP",
+    "total_amount": "8100.00"
+  },
+  "lines": [
+    {
+      "line_number": 1,
+      "description": "بيفاتو ٣٠ قرص",
+      "quantity": "30",
+      "unit_price": "360",
+      "discount_percent": "25",
+      "line_total": "8100"
+    }
+  ]
+}

@@ -1,0 +1,1102 @@
+import uuid
+from datetime import datetime, timezone
+from decimal import Decimal
+from typing import Optional
+
+from fastapi import HTTPException, status
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.orm import Session, joinedload
+
+from app.models.affiliation import HcpHcoAffiliation
+from app.models.hco import HCO
+from app.models.hcp import HCP
+from app.models.specialty import Specialty
+from app.models.territory import Territory, UserTerritoryAssignment
+from app.models.user import User
+from app.schemas.crm import (
+    AffiliationCreate,
+    HCOCreate,
+    HCOUpdate,
+    HCPCreate,
+    HCPUpdate,
+    SpecialtyCreate,
+    SpecialtyUpdate,
+    TerritoryCreate,
+    TerritoryUpdate,
+)
+from app.services.audit_service import log_action
+
+# Standard specialty seeds
+STANDARD_SPECIALTIES = [
+    {"name": "Cardiology", "name_ar": "أمراض القلب", "description": "Heart and cardiovascular system"},
+    {"name": "Pediatrics", "name_ar": "طب الأطفال", "description": "Medical care of infants, children, and adolescents"},
+    {"name": "General Medicine", "name_ar": "طب عام", "description": "Primary healthcare and general adult medicine"},
+    {"name": "Pharmacy", "name_ar": "صيدلية", "description": "Pharmaceutical care and dispensing"},
+    {"name": "Orthopedics", "name_ar": "طب وجراحة العظام", "description": "Musculoskeletal system care"},
+    {"name": "Dermatology", "name_ar": "الأمراض الجلدية", "description": "Skin, hair, and nail health"},
+    {"name": "Internal Medicine", "name_ar": "الباطنة العامة", "description": "Prevention and treatment of internal diseases"},
+    {"name": "Neurology", "name_ar": "المخ والأعصاب", "description": "Nervous system disorders"},
+    {"name": "ENT", "name_ar": "الأنف والأذن والحنجرة", "description": "Ear, nose, and throat medicine"},
+    {"name": "Oncology", "name_ar": "علاج الأورام", "description": "Cancer treatment and therapies"},
+    {"name": "Pulmonology", "name_ar": "الأمراض الصدرية", "description": "Respiratory and lung care"},
+    {"name": "Gynecology & Obstetrics", "name_ar": "النساء والتوليد", "description": "Women's reproductive health and childbirth"},
+    {"name": "Ophthalmology", "name_ar": "طب وجراحة العيون", "description": "Eye care and vision treatment"},
+]
+
+
+def _get_utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+# ─── Data Scoping Helpers ────────────────────────────────────────────────────
+
+def get_authorized_rep_ids(db: Session, user: User) -> Optional[set[uuid.UUID]]:
+    """
+    Returns the set of User UUIDs whose assigned records the caller is authorized to view/mutate:
+    - Admin: None (unrestricted, company-wide access)
+    - Business Unit Manager: Users in the same business unit + managed subordinates
+    - First Line Manager: Self + direct subordinate Reps
+    - Medical Representative: Self only
+    - Marketing Manager: Empty set for commercial mutations (read-only marketing access)
+    """
+    if user.role == "admin":
+        return None
+
+    if user.role == "marketing_manager":
+        return set()
+
+    if user.role == "rep":
+        return {user.id}
+
+    if user.role == "first_line_manager":
+        # Subordinates who directly report to this manager
+        sub_query = select(User.id).where(User.manager_id == user.id, User.is_active.is_(True))
+        sub_ids = set(db.scalars(sub_query).all())
+        sub_ids.add(user.id)
+        return sub_ids
+
+    if user.role == "business_unit_manager":
+        # All users sharing the same business unit, plus direct/indirect reports
+        sub_query = select(User.id).where(
+            or_(
+                User.business_unit == user.business_unit,
+                User.manager_id == user.id,
+            ),
+            User.is_active.is_(True),
+        )
+        sub_ids = set(db.scalars(sub_query).all())
+        sub_ids.add(user.id)
+        return sub_ids
+
+    return {user.id}
+
+
+def check_commercial_write_access(user: User):
+    """Marketing managers and inactive users cannot perform commercial customer mutations."""
+    if user.role == "marketing_manager":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Marketing Managers are restricted from modifying commercial customer data.",
+        )
+
+
+def enforce_record_ownership(db: Session, user: User, assigned_rep_id: Optional[uuid.UUID], operation: str = "modify"):
+    """Validates that a non-admin user is allowed to access/mutate a record assigned to assigned_rep_id."""
+    check_commercial_write_access(user)
+    allowed_ids = get_authorized_rep_ids(db, user)
+    if allowed_ids is None:
+        return  # Admin unrestricted
+
+    if assigned_rep_id is not None and assigned_rep_id not in allowed_ids:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"You do not have permission to {operation} records outside your authorized territory/organizational scope.",
+        )
+
+
+# ─── Territory Service ───────────────────────────────────────────────────────
+
+def seed_default_specialties_if_empty(db: Session):
+    count = db.scalar(select(func.count(Specialty.id)))
+    if count == 0:
+        for item in STANDARD_SPECIALTIES:
+            spec = Specialty(
+                name=item["name"],
+                name_ar=item["name_ar"],
+                description=item["description"],
+                is_active=True,
+            )
+            db.add(spec)
+        db.commit()
+
+
+def create_territory(db: Session, payload: TerritoryCreate, user: User) -> Territory:
+    if user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Administrator access required to create territories.",
+        )
+
+    clean_name = payload.name.strip()
+    existing = db.execute(select(Territory).where(func.lower(Territory.name) == clean_name.lower())).scalar_one_or_none()
+    if existing:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Territory with name '{clean_name}' already exists.",
+        )
+
+    terr = Territory(
+        name=clean_name,
+        name_ar=payload.name_ar.strip() if payload.name_ar else None,
+        region=payload.region.strip() if payload.region else None,
+        target=payload.target,
+        target_currency=payload.target_currency.strip().upper(),
+        is_active=True,
+    )
+    db.add(terr)
+    db.flush()
+
+    log_action(
+        db=db,
+        action="territory_created",
+        actor_id=user.id,
+        target_type="Territory",
+        target_id=str(terr.id),
+        new_value={"name": terr.name, "target": str(terr.target), "region": terr.region},
+    )
+    return terr
+
+
+def update_territory(db: Session, territory_id: uuid.UUID, payload: TerritoryUpdate, user: User) -> Territory:
+    if user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Administrator access required to update territories.",
+        )
+
+    terr = db.get(Territory, territory_id)
+    if not terr:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Territory not found.")
+
+    old_vals = {"name": terr.name, "target": str(terr.target), "is_active": terr.is_active}
+
+    if payload.name is not None:
+        clean_name = payload.name.strip()
+        existing = db.execute(
+            select(Territory).where(func.lower(Territory.name) == clean_name.lower(), Territory.id != territory_id)
+        ).scalar_one_or_none()
+        if existing:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Another territory already has the name '{clean_name}'.",
+            )
+        terr.name = clean_name
+
+    if payload.name_ar is not None:
+        terr.name_ar = payload.name_ar.strip() if payload.name_ar else None
+    if payload.region is not None:
+        terr.region = payload.region.strip() if payload.region else None
+    if payload.target is not None:
+        terr.target = payload.target
+    if payload.target_currency is not None:
+        terr.target_currency = payload.target_currency.strip().upper()
+    if payload.is_active is not None:
+        terr.is_active = payload.is_active
+
+    terr.updated_at = _get_utc_now()
+    db.flush()
+
+    log_action(
+        db=db,
+        action="territory_updated",
+        actor_id=user.id,
+        target_type="Territory",
+        target_id=str(terr.id),
+        old_value=old_vals,
+        new_value={"name": terr.name, "target": str(terr.target), "is_active": terr.is_active},
+    )
+    return terr
+
+
+def archive_territory(db: Session, territory_id: uuid.UUID, user: User) -> Territory:
+    if user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Administrator access required to archive territories.",
+        )
+
+    terr = db.get(Territory, territory_id)
+    if not terr:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Territory not found.")
+
+    terr.is_active = False
+    terr.updated_at = _get_utc_now()
+    db.flush()
+
+    log_action(
+        db=db,
+        action="territory_archived",
+        actor_id=user.id,
+        target_type="Territory",
+        target_id=str(terr.id),
+        old_value={"is_active": True},
+        new_value={"is_active": False},
+    )
+    return terr
+
+
+def list_territories(db: Session, active_only: bool = False) -> list[dict]:
+    query = select(Territory).order_by(Territory.name.asc())
+    if active_only:
+        query = query.where(Territory.is_active.is_(True))
+
+    territories = db.scalars(query).all()
+    results = []
+
+    for t in territories:
+        # Count assigned reps and find lead rep
+        assignments = db.scalars(
+            select(UserTerritoryAssignment)
+            .options(joinedload(UserTerritoryAssignment.user))
+            .where(UserTerritoryAssignment.territory_id == t.id, UserTerritoryAssignment.is_active.is_(True))
+        ).all()
+
+        lead = next((a.user.full_name for a in assignments if a.role_in_territory == "lead_rep"), None)
+        if not lead and assignments:
+            lead = assignments[0].user.full_name
+
+        # Count active accounts in territory (HCOs + HCPs)
+        hco_cnt = db.scalar(select(func.count(HCO.id)).where(HCO.territory_id == t.id, HCO.is_active.is_(True))) or 0
+        hcp_cnt = db.scalar(select(func.count(HCP.id)).where(HCP.territory_id == t.id, HCP.is_active.is_(True))) or 0
+
+        results.append({
+            "id": str(t.id),
+            "name": t.name,
+            "name_ar": t.name_ar,
+            "region": t.region,
+            "target": t.target,
+            "target_currency": t.target_currency,
+            "is_active": t.is_active,
+            "lead_rep": lead,
+            "assigned_reps_count": len(assignments),
+            "accounts_count": hco_cnt + hcp_cnt,
+            "created_at": t.created_at,
+            "updated_at": t.updated_at,
+        })
+
+    return results
+
+
+def assign_user_to_territory(
+    db: Session,
+    territory_id: uuid.UUID,
+    user_id: uuid.UUID,
+    role_in_territory: str,
+    admin_user: User,
+) -> UserTerritoryAssignment:
+    if admin_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Administrator access required to assign users to territories.",
+        )
+
+    terr = db.get(Territory, territory_id)
+    if not terr:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Territory not found.")
+
+    target_user = db.get(User, user_id)
+    if not target_user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+
+    if not target_user.is_active:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot assign inactive users to territories.")
+
+    # Deactivate any previous active assignment for this user in this territory
+    db.execute(
+        update(UserTerritoryAssignment)
+        .where(
+            UserTerritoryAssignment.user_id == user_id,
+            UserTerritoryAssignment.territory_id == territory_id,
+            UserTerritoryAssignment.is_active.is_(True),
+        )
+        .values(is_active=False)
+    )
+
+    assignment = UserTerritoryAssignment(
+        user_id=user_id,
+        territory_id=territory_id,
+        role_in_territory=role_in_territory,
+        is_active=True,
+        assigned_at=_get_utc_now(),
+        assigned_by_id=admin_user.id,
+    )
+    db.add(assignment)
+    db.flush()
+
+    log_action(
+        db=db,
+        action="territory_user_assigned",
+        actor_id=admin_user.id,
+        target_type="Territory",
+        target_id=str(territory_id),
+        new_value={"user_id": str(user_id), "role": role_in_territory, "territory_name": terr.name},
+    )
+    return assignment
+
+
+# ─── Specialty Service ───────────────────────────────────────────────────────
+
+def create_specialty(db: Session, payload: SpecialtyCreate, user: User) -> Specialty:
+    if user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Administrator access required to manage specialties.",
+        )
+
+    clean_name = payload.name.strip()
+    existing = db.execute(select(Specialty).where(func.lower(Specialty.name) == clean_name.lower())).scalar_one_or_none()
+    if existing:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Specialty '{clean_name}' already exists.")
+
+    spec = Specialty(
+        name=clean_name,
+        name_ar=payload.name_ar.strip() if payload.name_ar else None,
+        description=payload.description.strip() if payload.description else None,
+        is_active=True,
+    )
+    db.add(spec)
+    db.flush()
+
+    log_action(
+        db=db,
+        action="specialty_created",
+        actor_id=user.id,
+        target_type="Specialty",
+        target_id=str(spec.id),
+        new_value={"name": spec.name},
+    )
+    return spec
+
+
+def update_specialty(db: Session, specialty_id: uuid.UUID, payload: SpecialtyUpdate, user: User) -> Specialty:
+    if user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Administrator access required to manage specialties.",
+        )
+
+    spec = db.get(Specialty, specialty_id)
+    if not spec:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Specialty not found.")
+
+    if payload.name is not None:
+        clean_name = payload.name.strip()
+        existing = db.execute(
+            select(Specialty).where(func.lower(Specialty.name) == clean_name.lower(), Specialty.id != specialty_id)
+        ).scalar_one_or_none()
+        if existing:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Another specialty has name '{clean_name}'.")
+        spec.name = clean_name
+
+    if payload.name_ar is not None:
+        spec.name_ar = payload.name_ar.strip() if payload.name_ar else None
+    if payload.description is not None:
+        spec.description = payload.description.strip() if payload.description else None
+    if payload.is_active is not None:
+        spec.is_active = payload.is_active
+
+    spec.updated_at = _get_utc_now()
+    db.flush()
+
+    log_action(
+        db=db,
+        action="specialty_updated",
+        actor_id=user.id,
+        target_type="Specialty",
+        target_id=str(spec.id),
+        new_value={"name": spec.name, "is_active": spec.is_active},
+    )
+    return spec
+
+
+def archive_specialty(db: Session, specialty_id: uuid.UUID, user: User) -> Specialty:
+    if user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Administrator access required to manage specialties.",
+        )
+
+    spec = db.get(Specialty, specialty_id)
+    if not spec:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Specialty not found.")
+
+    spec.is_active = False
+    spec.updated_at = _get_utc_now()
+    db.flush()
+
+    log_action(
+        db=db,
+        action="specialty_archived",
+        actor_id=user.id,
+        target_type="Specialty",
+        target_id=str(spec.id),
+        new_value={"is_active": False},
+    )
+    return spec
+
+
+def list_specialties(db: Session, active_only: bool = True) -> list[dict]:
+    seed_default_specialties_if_empty(db)
+    query = select(Specialty).order_by(Specialty.name.asc())
+    if active_only:
+        query = query.where(Specialty.is_active.is_(True))
+
+    specs = db.scalars(query).all()
+    results = []
+    for s in specs:
+        cnt = db.scalar(select(func.count(HCP.id)).where(HCP.specialty_id == s.id, HCP.is_active.is_(True))) or 0
+        results.append({
+            "id": str(s.id),
+            "name": s.name,
+            "name_ar": s.name_ar,
+            "description": s.description,
+            "is_active": s.is_active,
+            "hcp_count": cnt,
+            "created_at": s.created_at,
+            "updated_at": s.updated_at,
+        })
+    return results
+
+
+# ─── HCO Service ─────────────────────────────────────────────────────────────
+
+def create_hco(db: Session, payload: HCOCreate, user: User) -> HCO:
+    check_commercial_write_access(user)
+
+    assigned_id = payload.assigned_rep_id
+    if user.role == "rep":
+        # Reps can only assign records to themselves
+        assigned_id = user.id
+    elif assigned_id is None:
+        assigned_id = user.id
+
+    enforce_record_ownership(db, user, assigned_id, "create")
+
+    # Prevent duplicates with same name and city/territory
+    clean_name = payload.name.strip()
+    dup_check = select(HCO).where(
+        func.lower(HCO.name) == clean_name.lower(),
+        HCO.is_active.is_(True),
+    )
+    if payload.territory_id:
+        dup_check = dup_check.where(HCO.territory_id == payload.territory_id)
+    if payload.city:
+        dup_check = dup_check.where(func.lower(HCO.city) == payload.city.strip().lower())
+
+    if db.execute(dup_check).scalar_one_or_none():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"An active Healthcare Organization with name '{clean_name}' already exists in this location.",
+        )
+
+    hco = HCO(
+        name=clean_name,
+        name_ar=payload.name_ar.strip() if payload.name_ar else None,
+        hco_type=payload.hco_type,
+        classification=payload.classification,
+        territory_id=payload.territory_id,
+        region=payload.region.strip() if payload.region else None,
+        city=payload.city.strip() if payload.city else None,
+        governorate=payload.governorate.strip() if payload.governorate else None,
+        address=payload.address.strip() if payload.address else None,
+        phone=payload.phone.strip() if payload.phone else None,
+        email=payload.email.strip().lower() if payload.email else None,
+        assigned_rep_id=assigned_id,
+        notes=payload.notes.strip() if payload.notes else None,
+        is_active=True,
+    )
+    db.add(hco)
+    db.flush()
+
+    log_action(
+        db=db,
+        action="hco_created",
+        actor_id=user.id,
+        target_type="HCO",
+        target_id=str(hco.id),
+        new_value={"name": hco.name, "hco_type": hco.hco_type, "assigned_rep_id": str(assigned_id) if assigned_id else None},
+    )
+    return hco
+
+
+def update_hco(db: Session, hco_id: uuid.UUID, payload: HCOUpdate, user: User) -> HCO:
+    check_commercial_write_access(user)
+
+    hco = db.get(HCO, hco_id)
+    if not hco:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Healthcare Organization not found.")
+
+    enforce_record_ownership(db, user, hco.assigned_rep_id, "modify")
+
+    old_vals = {"name": hco.name, "hco_type": hco.hco_type, "is_active": hco.is_active}
+
+    if payload.name is not None:
+        hco.name = payload.name.strip()
+    if payload.name_ar is not None:
+        hco.name_ar = payload.name_ar.strip() if payload.name_ar else None
+    if payload.hco_type is not None:
+        hco.hco_type = payload.hco_type
+    if payload.classification is not None:
+        hco.classification = payload.classification
+    if payload.territory_id is not None:
+        hco.territory_id = payload.territory_id
+    if payload.region is not None:
+        hco.region = payload.region.strip() if payload.region else None
+    if payload.city is not None:
+        hco.city = payload.city.strip() if payload.city else None
+    if payload.governorate is not None:
+        hco.governorate = payload.governorate.strip() if payload.governorate else None
+    if payload.address is not None:
+        hco.address = payload.address.strip() if payload.address else None
+    if payload.phone is not None:
+        hco.phone = payload.phone.strip() if payload.phone else None
+    if payload.email is not None:
+        hco.email = payload.email.strip().lower() if payload.email else None
+    if payload.assigned_rep_id is not None and user.role in ["admin", "first_line_manager", "business_unit_manager"]:
+        hco.assigned_rep_id = payload.assigned_rep_id
+    if payload.notes is not None:
+        hco.notes = payload.notes.strip() if payload.notes else None
+    if payload.is_active is not None:
+        hco.is_active = payload.is_active
+
+    hco.updated_at = _get_utc_now()
+    db.flush()
+
+    log_action(
+        db=db,
+        action="hco_updated",
+        actor_id=user.id,
+        target_type="HCO",
+        target_id=str(hco.id),
+        old_value=old_vals,
+        new_value={"name": hco.name, "hco_type": hco.hco_type, "is_active": hco.is_active},
+    )
+    return hco
+
+
+def archive_hco(db: Session, hco_id: uuid.UUID, user: User) -> HCO:
+    check_commercial_write_access(user)
+
+    hco = db.get(HCO, hco_id)
+    if not hco:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Healthcare Organization not found.")
+
+    enforce_record_ownership(db, user, hco.assigned_rep_id, "archive")
+
+    hco.is_active = False
+    hco.updated_at = _get_utc_now()
+    db.flush()
+
+    log_action(
+        db=db,
+        action="hco_archived",
+        actor_id=user.id,
+        target_type="HCO",
+        target_id=str(hco.id),
+        old_value={"is_active": True},
+        new_value={"is_active": False},
+    )
+    return hco
+
+
+# ─── HCP Service ─────────────────────────────────────────────────────────────
+
+def create_hcp(db: Session, payload: HCPCreate, user: User) -> HCP:
+    check_commercial_write_access(user)
+
+    assigned_id = payload.assigned_rep_id
+    if user.role == "rep":
+        assigned_id = user.id
+    elif assigned_id is None:
+        assigned_id = user.id
+
+    enforce_record_ownership(db, user, assigned_id, "create")
+
+    clean_name = payload.full_name.strip()
+
+    # If license number is provided, ensure unique active license
+    if payload.license_number and payload.license_number.strip():
+        lic = payload.license_number.strip()
+        dup_lic = db.execute(
+            select(HCP).where(func.lower(HCP.license_number) == lic.lower(), HCP.is_active.is_(True))
+        ).scalar_one_or_none()
+        if dup_lic:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"An active Healthcare Professional with license number '{lic}' already exists.",
+            )
+
+    hcp = HCP(
+        full_name=clean_name,
+        full_name_ar=payload.full_name_ar.strip() if payload.full_name_ar else None,
+        professional_title=payload.professional_title.strip() if payload.professional_title else "Dr.",
+        hcp_type=payload.hcp_type,
+        specialty_id=payload.specialty_id,
+        sub_specialty=payload.sub_specialty.strip() if payload.sub_specialty else None,
+        classification=payload.classification,
+        territory_id=payload.territory_id,
+        region=payload.region.strip() if payload.region else None,
+        city=payload.city.strip() if payload.city else None,
+        governorate=payload.governorate.strip() if payload.governorate else None,
+        address=payload.address.strip() if payload.address else None,
+        phone=payload.phone.strip() if payload.phone else None,
+        email=payload.email.strip().lower() if payload.email else None,
+        license_number=payload.license_number.strip() if payload.license_number else None,
+        assigned_rep_id=assigned_id,
+        relationship_status=payload.relationship_status,
+        notes=payload.notes.strip() if payload.notes else None,
+        is_active=True,
+    )
+    db.add(hcp)
+    db.flush()
+
+    log_action(
+        db=db,
+        action="hcp_created",
+        actor_id=user.id,
+        target_type="HCP",
+        target_id=str(hcp.id),
+        new_value={"full_name": hcp.full_name, "specialty_id": str(hcp.specialty_id) if hcp.specialty_id else None},
+    )
+    return hcp
+
+
+def update_hcp(db: Session, hcp_id: uuid.UUID, payload: HCPUpdate, user: User) -> HCP:
+    check_commercial_write_access(user)
+
+    hcp = db.get(HCP, hcp_id)
+    if not hcp:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Healthcare Professional not found.")
+
+    enforce_record_ownership(db, user, hcp.assigned_rep_id, "modify")
+
+    old_vals = {"full_name": hcp.full_name, "is_active": hcp.is_active}
+
+    if payload.full_name is not None:
+        hcp.full_name = payload.full_name.strip()
+    if payload.full_name_ar is not None:
+        hcp.full_name_ar = payload.full_name_ar.strip() if payload.full_name_ar else None
+    if payload.professional_title is not None:
+        hcp.professional_title = payload.professional_title.strip()
+    if payload.hcp_type is not None:
+        hcp.hcp_type = payload.hcp_type
+    if payload.specialty_id is not None:
+        hcp.specialty_id = payload.specialty_id
+    if payload.sub_specialty is not None:
+        hcp.sub_specialty = payload.sub_specialty.strip() if payload.sub_specialty else None
+    if payload.classification is not None:
+        hcp.classification = payload.classification
+    if payload.territory_id is not None:
+        hcp.territory_id = payload.territory_id
+    if payload.region is not None:
+        hcp.region = payload.region.strip() if payload.region else None
+    if payload.city is not None:
+        hcp.city = payload.city.strip() if payload.city else None
+    if payload.governorate is not None:
+        hcp.governorate = payload.governorate.strip() if payload.governorate else None
+    if payload.address is not None:
+        hcp.address = payload.address.strip() if payload.address else None
+    if payload.phone is not None:
+        hcp.phone = payload.phone.strip() if payload.phone else None
+    if payload.email is not None:
+        hcp.email = payload.email.strip().lower() if payload.email else None
+    if payload.license_number is not None:
+        hcp.license_number = payload.license_number.strip() if payload.license_number else None
+    if payload.assigned_rep_id is not None and user.role in ["admin", "first_line_manager", "business_unit_manager"]:
+        hcp.assigned_rep_id = payload.assigned_rep_id
+    if payload.relationship_status is not None:
+        hcp.relationship_status = payload.relationship_status
+    if payload.notes is not None:
+        hcp.notes = payload.notes.strip() if payload.notes else None
+    if payload.is_active is not None:
+        hcp.is_active = payload.is_active
+
+    hcp.updated_at = _get_utc_now()
+    db.flush()
+
+    log_action(
+        db=db,
+        action="hcp_updated",
+        actor_id=user.id,
+        target_type="HCP",
+        target_id=str(hcp.id),
+        old_value=old_vals,
+        new_value={"full_name": hcp.full_name, "is_active": hcp.is_active},
+    )
+    return hcp
+
+
+def archive_hcp(db: Session, hcp_id: uuid.UUID, user: User) -> HCP:
+    check_commercial_write_access(user)
+
+    hcp = db.get(HCP, hcp_id)
+    if not hcp:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Healthcare Professional not found.")
+
+    enforce_record_ownership(db, user, hcp.assigned_rep_id, "archive")
+
+    hcp.is_active = False
+    hcp.updated_at = _get_utc_now()
+    db.flush()
+
+    log_action(
+        db=db,
+        action="hcp_archived",
+        actor_id=user.id,
+        target_type="HCP",
+        target_id=str(hcp.id),
+        old_value={"is_active": True},
+        new_value={"is_active": False},
+    )
+    return hcp
+
+
+# ─── Affiliation Service ─────────────────────────────────────────────────────
+
+def create_affiliation(db: Session, payload: AffiliationCreate, user: User) -> HcpHcoAffiliation:
+    check_commercial_write_access(user)
+
+    hcp = db.get(HCP, payload.hcp_id)
+    if not hcp:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Healthcare Professional not found.")
+
+    hco = db.get(HCO, payload.hco_id)
+    if not hco:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Healthcare Organization not found.")
+
+    # Check if active affiliation already exists
+    existing = db.execute(
+        select(HcpHcoAffiliation).where(
+            HcpHcoAffiliation.hcp_id == payload.hcp_id,
+            HcpHcoAffiliation.hco_id == payload.hco_id,
+            HcpHcoAffiliation.is_active.is_(True),
+        )
+    ).scalar_one_or_none()
+
+    if existing:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An active affiliation between this Healthcare Professional and Healthcare Organization already exists.",
+        )
+
+    # If this is marked primary, unmark other primary affiliations for this HCP
+    if payload.is_primary:
+        db.execute(
+            update(HcpHcoAffiliation)
+            .where(HcpHcoAffiliation.hcp_id == payload.hcp_id, HcpHcoAffiliation.is_primary.is_(True))
+            .values(is_primary=False)
+        )
+
+    aff = HcpHcoAffiliation(
+        hcp_id=payload.hcp_id,
+        hco_id=payload.hco_id,
+        position=payload.position.strip() if payload.position else None,
+        department=payload.department.strip() if payload.department else None,
+        is_primary=payload.is_primary,
+        is_active=True,
+        start_date=payload.start_date or _get_utc_now(),
+        end_date=payload.end_date,
+        notes=payload.notes.strip() if payload.notes else None,
+    )
+    db.add(aff)
+    db.flush()
+
+    log_action(
+        db=db,
+        action="hcp_hco_affiliation_created",
+        actor_id=user.id,
+        target_type="Affiliation",
+        target_id=str(aff.id),
+        new_value={"hcp_name": hcp.full_name, "hco_name": hco.name, "position": aff.position},
+    )
+    return aff
+
+
+def terminate_affiliation(db: Session, affiliation_id: uuid.UUID, user: User) -> HcpHcoAffiliation:
+    check_commercial_write_access(user)
+
+    aff = db.get(HcpHcoAffiliation, affiliation_id)
+    if not aff:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Affiliation not found.")
+
+    aff.is_active = False
+    aff.end_date = _get_utc_now()
+    aff.updated_at = _get_utc_now()
+    db.flush()
+
+    log_action(
+        db=db,
+        action="hcp_hco_affiliation_terminated",
+        actor_id=user.id,
+        target_type="Affiliation",
+        target_id=str(aff.id),
+        new_value={"is_active": False, "end_date": aff.end_date.isoformat()},
+    )
+    return aff
+
+
+def list_affiliations_for_hcp(db: Session, hcp_id: uuid.UUID) -> list[dict]:
+    query = (
+        select(HcpHcoAffiliation)
+        .options(joinedload(HcpHcoAffiliation.hco), joinedload(HcpHcoAffiliation.hcp))
+        .where(HcpHcoAffiliation.hcp_id == hcp_id)
+        .order_by(HcpHcoAffiliation.is_active.desc(), HcpHcoAffiliation.is_primary.desc())
+    )
+    affs = db.scalars(query).all()
+    return [
+        {
+            "id": str(a.id),
+            "hcp_id": str(a.hcp_id),
+            "hcp_name": a.hcp.full_name,
+            "hco_id": str(a.hco_id),
+            "hco_name": a.hco.name,
+            "position": a.position,
+            "department": a.department,
+            "is_primary": a.is_primary,
+            "is_active": a.is_active,
+            "start_date": a.start_date,
+            "end_date": a.end_date,
+            "notes": a.notes,
+            "created_at": a.created_at,
+        }
+        for a in affs
+    ]
+
+
+def list_affiliations_for_hco(db: Session, hco_id: uuid.UUID) -> list[dict]:
+    query = (
+        select(HcpHcoAffiliation)
+        .options(joinedload(HcpHcoAffiliation.hco), joinedload(HcpHcoAffiliation.hcp))
+        .where(HcpHcoAffiliation.hco_id == hco_id)
+        .order_by(HcpHcoAffiliation.is_active.desc(), HcpHcoAffiliation.is_primary.desc())
+    )
+    affs = db.scalars(query).all()
+    return [
+        {
+            "id": str(a.id),
+            "hcp_id": str(a.hcp_id),
+            "hcp_name": a.hcp.full_name,
+            "hco_id": str(a.hco_id),
+            "hco_name": a.hco.name,
+            "position": a.position,
+            "department": a.department,
+            "is_primary": a.is_primary,
+            "is_active": a.is_active,
+            "start_date": a.start_date,
+            "end_date": a.end_date,
+            "notes": a.notes,
+            "created_at": a.created_at,
+        }
+        for a in affs
+    ]
+
+
+# ─── Unified Client Listing (For Frontend Clients Page) ──────────────────────
+
+def get_unified_clients(
+    db: Session,
+    user: User,
+    category: Optional[str] = None,  # "all", "hcp", "hco"
+    specialty: Optional[str] = None,
+    classification: Optional[str] = None,
+    region: Optional[str] = None,
+    assigned_rep_id: Optional[uuid.UUID] = None,
+    status_filter: Optional[str] = None,  # "all", "active", "inactive"
+    search: Optional[str] = None,
+    limit: int = 100,
+    offset: int = 0,
+) -> dict:
+    """
+    Returns unified list of HCPs and HCOs conforming to frontend ClientRecord schema:
+    - Automatically filters by authorized rep scope
+    - Supports search across names, phone, specialty, address
+    - Supports filtering by category, classification, region, assigned rep, active status
+    """
+    allowed_rep_ids = get_authorized_rep_ids(db, user)
+    results = []
+
+    # 1. Fetch HCPs
+    if category != "hco":
+        hcp_q = select(HCP).options(
+            joinedload(HCP.specialty),
+            joinedload(HCP.assigned_rep),
+            joinedload(HCP.territory),
+        )
+
+        if status_filter == "active":
+            hcp_q = hcp_q.where(HCP.is_active.is_(True))
+        elif status_filter == "inactive":
+            hcp_q = hcp_q.where(HCP.is_active.is_(False))
+
+        if allowed_rep_ids is not None:
+            if not allowed_rep_ids:
+                hcp_q = hcp_q.where(HCP.id.is_(None))  # empty set for unauthorized commercial view
+            else:
+                hcp_q = hcp_q.where(HCP.assigned_rep_id.in_(allowed_rep_ids))
+
+        if assigned_rep_id:
+            hcp_q = hcp_q.where(HCP.assigned_rep_id == assigned_rep_id)
+
+        if classification and classification != "All classes":
+            hcp_q = hcp_q.where(HCP.classification == classification)
+
+        if region and region != "All regions":
+            hcp_q = hcp_q.where(or_(HCP.region == region, HCP.city == region, HCP.governorate == region))
+
+        if search:
+            sq = f"%{search.strip().lower()}%"
+            hcp_q = hcp_q.where(
+                or_(
+                    func.lower(HCP.full_name).like(sq),
+                    func.lower(func.coalesce(HCP.phone, "")).like(sq),
+                    func.lower(func.coalesce(HCP.address, "")).like(sq),
+                )
+            )
+
+        hcps = db.scalars(hcp_q).all()
+
+        for h in hcps:
+            # Check specialty filter
+            spec_name = h.specialty.name if h.specialty else "General Medicine"
+            if specialty and specialty != "All specialties" and spec_name.lower() != specialty.lower():
+                continue
+
+            # Fetch active associated HCOs
+            affs = db.scalars(
+                select(HcpHcoAffiliation)
+                .options(joinedload(HcpHcoAffiliation.hco))
+                .where(HcpHcoAffiliation.hcp_id == h.id, HcpHcoAffiliation.is_active.is_(True))
+            ).all()
+
+            hco_ids = [str(a.hco_id) for a in affs]
+            hco_names = [a.hco.name for a in affs]
+
+            reg = h.region or (h.territory.name if h.territory else "North region")
+            rep_name = h.assigned_rep.full_name if h.assigned_rep else "Unassigned"
+
+            results.append({
+                "id": str(h.id),
+                "name": h.full_name,
+                "name_ar": h.full_name_ar,
+                "client_category": "hcp",
+                "entity_type": h.hcp_type,
+                "meta": f"{spec_name} · {reg} · {h.classification}",
+                "status": "Active" if h.is_active else "Inactive",
+                "active": h.is_active,
+                "specialty": spec_name,
+                "classification": h.classification,
+                "region": reg,
+                "rep_id": str(h.assigned_rep_id) if h.assigned_rep_id else None,
+                "rep_name": rep_name,
+                "phone": h.phone,
+                "email": h.email,
+                "address": h.address,
+                "notes": h.notes,
+                "relationship_status": h.relationship_status,
+                "associated_hco_ids": hco_ids,
+                "associated_hco_names": hco_names,
+                "associated_hcp_ids": [],
+                "associated_hcp_names": [],
+                "created_at": h.created_at,
+                "updated_at": h.updated_at,
+            })
+
+    # 2. Fetch HCOs
+    if category != "hcp":
+        hco_q = select(HCO).options(
+            joinedload(HCO.assigned_rep),
+            joinedload(HCO.territory),
+        )
+
+        if status_filter == "active":
+            hco_q = hco_q.where(HCO.is_active.is_(True))
+        elif status_filter == "inactive":
+            hco_q = hco_q.where(HCO.is_active.is_(False))
+
+        if allowed_rep_ids is not None:
+            if not allowed_rep_ids:
+                hco_q = hco_q.where(HCO.id.is_(None))
+            else:
+                hco_q = hco_q.where(HCO.assigned_rep_id.in_(allowed_rep_ids))
+
+        if assigned_rep_id:
+            hco_q = hco_q.where(HCO.assigned_rep_id == assigned_rep_id)
+
+        if classification and classification != "All classes":
+            hco_q = hco_q.where(HCO.classification == classification)
+
+        if region and region != "All regions":
+            hco_q = hco_q.where(or_(HCO.region == region, HCO.city == region, HCO.governorate == region))
+
+        if search:
+            sq = f"%{search.strip().lower()}%"
+            hco_q = hco_q.where(
+                or_(
+                    func.lower(HCO.name).like(sq),
+                    func.lower(func.coalesce(HCO.phone, "")).like(sq),
+                    func.lower(func.coalesce(HCO.address, "")).like(sq),
+                )
+            )
+
+        hcos = db.scalars(hco_q).all()
+
+        for o in hcos:
+            hco_spec = "Pharmacy" if o.hco_type == "pharmacy" else (o.hco_type.replace("_", " ").title())
+            if specialty and specialty != "All specialties" and specialty != "Pharmacy" and o.hco_type == "pharmacy":
+                continue
+
+            affs = db.scalars(
+                select(HcpHcoAffiliation)
+                .options(joinedload(HcpHcoAffiliation.hcp))
+                .where(HcpHcoAffiliation.hco_id == o.id, HcpHcoAffiliation.is_active.is_(True))
+            ).all()
+
+            hcp_ids = [str(a.hcp_id) for a in affs]
+            hcp_names = [a.hcp.full_name for a in affs]
+
+            reg = o.region or (o.territory.name if o.territory else "North region")
+            rep_name = o.assigned_rep.full_name if o.assigned_rep else "Unassigned"
+
+            results.append({
+                "id": str(o.id),
+                "name": o.name,
+                "name_ar": o.name_ar,
+                "client_category": "hco",
+                "entity_type": o.hco_type,
+                "meta": f"{hco_spec} · {reg} · {o.classification}",
+                "status": "Active" if o.is_active else "Inactive",
+                "active": o.is_active,
+                "specialty": hco_spec,
+                "classification": o.classification,
+                "region": reg,
+                "rep_id": str(o.assigned_rep_id) if o.assigned_rep_id else None,
+                "rep_name": rep_name,
+                "phone": o.phone,
+                "email": o.email,
+                "address": o.address,
+                "notes": o.notes,
+                "relationship_status": "Regular",
+                "associated_hco_ids": [],
+                "associated_hco_names": [],
+                "associated_hcp_ids": hcp_ids,
+                "associated_hcp_names": hcp_names,
+                "created_at": o.created_at,
+                "updated_at": o.updated_at,
+            })
+
+    # Sort by created_at desc
+    results.sort(key=lambda x: x["created_at"], reverse=True)
+    total = len(results)
+    paged = results[offset : offset + limit]
+
+    return {"items": paged, "total": total}

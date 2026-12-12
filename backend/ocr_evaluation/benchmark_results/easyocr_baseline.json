@@ -1,0 +1,33 @@
+{
+  "engine": "easyocr 1.7.2",
+  "languages": ["ar", "en"],
+  "device": "cpu",
+  "manifest": "ocr_evaluation/manifests/sanitized_manifest.json",
+  "sample_count": 2,
+  "results": [
+    {
+      "id": "sanitized_arabic_01",
+      "time_s": 47.65,
+      "header_matches": {
+        "order_number": true,
+        "supply_date": true,
+        "customer_name": true,
+        "total_amount": true
+      },
+      "lines_extracted": 1,
+      "lines_expected": 1
+    },
+    {
+      "id": "sanitized_english_01",
+      "time_s": 33.04,
+      "header_matches": {
+        "order_number": true,
+        "supply_date": true,
+        "customer_name": true,
+        "total_amount": true
+      },
+      "lines_extracted": 2,
+      "lines_expected": 2
+    }
+  ]
+}

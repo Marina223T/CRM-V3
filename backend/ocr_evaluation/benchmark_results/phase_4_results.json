@@ -1,0 +1,5 @@
+{
+  "status": "blocked_pending_python_3_12_approval",
+  "easyocr_baseline_ref": "ocr_evaluation/benchmark_results/easyocr_baseline.json",
+  "paddleocr_executed": false
+}

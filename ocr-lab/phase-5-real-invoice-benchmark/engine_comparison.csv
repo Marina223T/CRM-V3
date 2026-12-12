@@ -1,0 +1,5 @@
+sample_id,language,easyocr_time_s,paddle_time_s,paddle_tokens
+sanitized_arabic_01,ar,47.65,1.53,23
+sanitized_english_01,en,33.04,1.28,16
+arabic_erp_10_20_06,ar,61.32,2.47,69
+arabic_po_10_20_05,ar,49.00,3.65,87

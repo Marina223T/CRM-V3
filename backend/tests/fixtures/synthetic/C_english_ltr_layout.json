@@ -1,0 +1,42 @@
+{
+  "id": "C_english_ltr_layout",
+  "synthetic": true,
+  "note": "C: English layout",
+  "document_type": "TAX INVOICE",
+  "header": {
+    "invoice_number": "PO-77831",
+    "supplier_name": "MEDICO TEST PHARMA LTD.",
+    "invoice_date": "2026-11-20",
+    "customer_account": "90412",
+    "buyer_name": "Al-Amal Test Distribution Warehouse",
+    "currency": "EGP",
+    "subtotal": "4070.00",
+    "tax_amount": "0.00",
+    "total_amount": "4070.00"
+  },
+  "lines": [
+    {
+      "line_number": 1,
+      "description": "Vitamax Plus 30 tabs",
+      "batch_number": "B240915",
+      "expiry_date": "2027-08",
+      "quantity": "100",
+      "unit_price": "22.00",
+      "discount_percent": "5",
+      "line_total": "2090.00"
+    },
+    {
+      "line_number": 2,
+      "description": "Calcimed 500mg 60 caps",
+      "batch_number": "C241002",
+      "expiry_date": "2027-11",
+      "quantity": "48",
+      "unit_price": "41.25",
+      "discount_percent": "0",
+      "line_total": "1980.00"
+    }
+  ],
+  "layout_notes": [
+    "NEW layout: English, LTR, 'Disc %' column, MM/YYYY expiry, dd-Mon-yyyy date, thousands commas"
+  ]
+}

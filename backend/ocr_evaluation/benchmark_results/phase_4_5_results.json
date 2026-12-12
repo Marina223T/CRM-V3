@@ -1,0 +1,61 @@
+{
+  "paddlepaddle_version": "2.6.2",
+  "paddleocr_version": "2.9.1",
+  "init_ar_s": 92.99,
+  "init_en_s": 174.96,
+  "results": [
+    {
+      "id": "sanitized_arabic_01",
+      "lang": "ar",
+      "time_s": 1.58,
+      "texts": [
+        "ءارش",
+        "بلط",
+        "FAT-RTL",
+        "-5501",
+        ":ةروتافلا",
+        "مقر",
+        "08-11-2026",
+        ":ةروتافلا",
+        "خيرات",
+        "ةيودألل",
+        "قفألا",
+        "ةكرش",
+        ":دروملا",
+        "ءافشلا",
+        "ةيلديص",
+        ":ليمعلا",
+        "10800.00",
+        "360.00 30",
+        "500",
+        "ارتسكإ",
+        "لودانب",
+        "10800.00",
+        "يلامجإلا"
+      ]
+    },
+    {
+      "id": "sanitized_english_01",
+      "lang": "en",
+      "time_s": 1.39,
+      "texts": [
+        "COMMERCIAL INVOICE",
+        "Invoice Number: INV-ENG-9920",
+        "Invoice Date: 2026-12-03",
+        "Due Date: 2027-01-03",
+        "Seller: Nile Med Distribution",
+        "Buyer: Delta Care Clinic",
+        "Amoxicillin 500mg",
+        "12",
+        "25.00",
+        "300.00",
+        "Ibuprofen 400mg",
+        "8",
+        "15.00",
+        "120.00",
+        "Subtotal: 420.00 EGP",
+        "Grand Total: 420.00 EGP"
+      ]
+    }
+  ]
+}

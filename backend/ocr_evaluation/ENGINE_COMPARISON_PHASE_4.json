@@ -1,0 +1,14 @@
+{
+  "easyocr_1_7_2": {
+    "status": "operational",
+    "python": "3.13.15",
+    "sanitized_arabic_01_time_s": 47.65,
+    "sanitized_english_01_time_s": 33.04
+  },
+  "paddleocr_3_8_0": {
+    "status": "failed_runtime_windows_cpu",
+    "python": "3.12.9",
+    "paddlepaddle": "3.3.1",
+    "error": "oneDNN PIR NotImplementedError (onednn_instruction.cc:118); exit code 1 with enable_mkldnn=False"
+  }
+}

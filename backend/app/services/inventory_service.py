@@ -1,0 +1,1246 @@
+import logging
+import uuid
+from datetime import date, datetime, timezone
+from decimal import Decimal
+from typing import Any, Dict, List, Optional, Tuple
+
+from fastapi import HTTPException, status
+from sqlalchemy import and_, exists, func, or_, select, update
+from sqlalchemy.orm import Session, aliased, selectinload
+
+from app.models.audit_log import AuditLog
+from app.models.inventory import Batch, StockBalance, StockMovement, WarehouseTransfer
+from app.models.product import Product
+from app.models.product_packaging import ProductPackaging
+from app.models.user import User
+from app.models.warehouse import Warehouse, WarehouseUserAssignment
+from app.schemas.inventory import (
+    BatchCreate,
+    StockMovementAdjustmentCreate,
+    StockMovementIssueCreate,
+    StockMovementReceiptCreate,
+    WarehouseAssignUserRequest,
+    WarehouseCreate,
+    WarehouseTransferCreate,
+    WarehouseUpdate,
+)
+from app.services.audit_service import log_action
+
+logger = logging.getLogger("navigen.inventory")
+
+
+class WarehouseService:
+    @staticmethod
+    def get_accessible_warehouse_ids(db: Session, current_user: User) -> Optional[List[uuid.UUID]]:
+        """
+        Determine which warehouse IDs the user has access to based on their role:
+        - Admin: None (unrestricted, access all warehouses).
+        - Business Unit Manager: Warehouses assigned to them or in their assigned regions.
+        - First Line Manager: Warehouses where they are manager or assigned.
+        - Rep: Warehouses they are assigned to (e.g. rep depot/buffer).
+        """
+        if current_user.role == "admin":
+            return None  # Unrestricted
+
+        # Find directly assigned warehouses
+        assigned_q = db.query(WarehouseUserAssignment.warehouse_id).filter(
+            WarehouseUserAssignment.user_id == current_user.id
+        )
+        assigned_ids = {row[0] for row in assigned_q.all()}
+
+        # Warehouses where user is manager
+        managed_q = db.query(Warehouse.id).filter(Warehouse.manager_id == current_user.id)
+        for row in managed_q.all():
+            assigned_ids.add(row[0])
+
+        # If BUM / FLM has territory region matching warehouse governorate/area
+        if current_user.region:
+            reg_q = db.query(Warehouse.id).filter(
+                or_(
+                    Warehouse.area == current_user.region,
+                    Warehouse.governorate == current_user.region,
+                )
+            )
+            for row in reg_q.all():
+                assigned_ids.add(row[0])
+
+        return list(assigned_ids)
+
+    @staticmethod
+    def list_warehouses(
+        db: Session,
+        current_user: User,
+        search: Optional[str] = None,
+        area: Optional[str] = None,
+        warehouse_status: Optional[str] = None,
+        active_only: bool = False,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        accessible_ids = WarehouseService.get_accessible_warehouse_ids(db, current_user)
+        
+        query = db.query(Warehouse)
+        if accessible_ids is not None:
+            query = query.filter(Warehouse.id.in_(accessible_ids))
+
+        if active_only:
+            query = query.filter(Warehouse.is_active.is_(True))
+
+        if area and area != "All areas":
+            query = query.filter(
+                or_(
+                    Warehouse.area.ilike(f"%{area}%"),
+                    Warehouse.area_ar.ilike(f"%{area}%"),
+                    Warehouse.governorate.ilike(f"%{area}%"),
+                    Warehouse.governorate_ar.ilike(f"%{area}%"),
+                )
+            )
+
+        if warehouse_status and warehouse_status != "All statuses":
+            query = query.filter(Warehouse.status.ilike(warehouse_status))
+
+        if search and search.strip():
+            s = f"%{search.strip().lower()}%"
+            query = query.filter(
+                or_(
+                    func.lower(Warehouse.name).like(s),
+                    func.lower(Warehouse.name_ar).like(s),
+                    func.lower(Warehouse.code).like(s),
+                    func.lower(Warehouse.area).like(s),
+                    func.lower(Warehouse.governorate).like(s),
+                )
+            )
+
+        total = query.count()
+        warehouses = (
+            query.order_by(Warehouse.name.asc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+            .all()
+        )
+
+        results = []
+        for wh in warehouses:
+            # Aggregate stats (authoritative: exclude batchless aggregate rows when batch rows exist)
+            sb_batch = aliased(StockBalance)
+            has_batch_row = exists().where(
+                and_(
+                    sb_batch.warehouse_id == StockBalance.warehouse_id,
+                    sb_batch.product_id == StockBalance.product_id,
+                    sb_batch.batch_id.is_not(None),
+                )
+            )
+            stock_stats = db.query(
+                func.count(func.distinct(StockBalance.product_id)),
+                func.coalesce(func.sum(StockBalance.quantity), 0),
+            ).filter(
+                StockBalance.warehouse_id == wh.id,
+                or_(StockBalance.batch_id.is_not(None), ~has_batch_row),
+            ).first()
+
+            item = {
+                "id": wh.id,
+                "code": wh.code,
+                "name": wh.name,
+                "name_ar": wh.name_ar,
+                "warehouse_type": wh.warehouse_type,
+                "status": wh.status,
+                "area": wh.area,
+                "area_ar": wh.area_ar,
+                "governorate": wh.governorate,
+                "governorate_ar": wh.governorate_ar,
+                "address": wh.address,
+                "address_ar": wh.address_ar,
+                "capacity_units": wh.capacity_units,
+                "temperature_type": wh.temperature_type,
+                "phone": wh.phone,
+                "email": wh.email,
+                "notes": wh.notes,
+                "manager_id": wh.manager_id,
+                "manager_name": wh.manager.full_name if wh.manager else None,
+                "is_active": wh.is_active,
+                "created_at": wh.created_at,
+                "updated_at": wh.updated_at,
+                "total_products_count": stock_stats[0] if stock_stats else 0,
+                "total_units_stored": Decimal(str(stock_stats[1])) if stock_stats else Decimal("0"),
+            }
+            results.append(item)
+
+        return results, total
+
+    @staticmethod
+    def get_warehouse_detail(db: Session, warehouse_id: uuid.UUID, current_user: User) -> Dict[str, Any]:
+        accessible_ids = WarehouseService.get_accessible_warehouse_ids(db, current_user)
+        if accessible_ids is not None and warehouse_id not in accessible_ids:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You do not have permission to view this warehouse.",
+            )
+
+        wh = db.query(Warehouse).filter(Warehouse.id == warehouse_id).first()
+        if not wh:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Warehouse not found.")
+
+        # Aggregate stats (authoritative: exclude batchless aggregate rows when batch rows exist)
+        sb_batch = aliased(StockBalance)
+        has_batch_row = exists().where(
+            and_(
+                sb_batch.warehouse_id == StockBalance.warehouse_id,
+                sb_batch.product_id == StockBalance.product_id,
+                sb_batch.batch_id.is_not(None),
+            )
+        )
+        stock_stats = db.query(
+            func.count(func.distinct(StockBalance.product_id)),
+            func.coalesce(func.sum(StockBalance.quantity), 0),
+        ).filter(
+            StockBalance.warehouse_id == wh.id,
+            or_(StockBalance.batch_id.is_not(None), ~has_batch_row),
+        ).first()
+
+        assignments = (
+            db.query(WarehouseUserAssignment)
+            .filter(WarehouseUserAssignment.warehouse_id == wh.id)
+            .all()
+        )
+        user_assignments = [
+            {
+                "id": a.id,
+                "warehouse_id": a.warehouse_id,
+                "user_id": a.user_id,
+                "user_name": a.user.full_name if a.user else None,
+                "user_email": a.user.email if a.user else None,
+                "user_role": a.user.role if a.user else None,
+                "role_in_warehouse": a.role_in_warehouse,
+                "assigned_at": a.assigned_at,
+            }
+            for a in assignments
+        ]
+
+        return {
+            "id": wh.id,
+            "code": wh.code,
+            "name": wh.name,
+            "name_ar": wh.name_ar,
+            "warehouse_type": wh.warehouse_type,
+            "status": wh.status,
+            "area": wh.area,
+            "area_ar": wh.area_ar,
+            "governorate": wh.governorate,
+            "governorate_ar": wh.governorate_ar,
+            "address": wh.address,
+            "address_ar": wh.address_ar,
+            "capacity_units": wh.capacity_units,
+            "temperature_type": wh.temperature_type,
+            "phone": wh.phone,
+            "email": wh.email,
+            "notes": wh.notes,
+            "manager_id": wh.manager_id,
+            "manager_name": wh.manager.full_name if wh.manager else None,
+            "is_active": wh.is_active,
+            "created_at": wh.created_at,
+            "updated_at": wh.updated_at,
+            "total_products_count": stock_stats[0] if stock_stats else 0,
+            "total_units_stored": Decimal(str(stock_stats[1])) if stock_stats else Decimal("0"),
+            "user_assignments": user_assignments,
+        }
+
+    @staticmethod
+    def create_warehouse(db: Session, data: WarehouseCreate, actor: User, ip: Optional[str] = None) -> Warehouse:
+        if actor.role != "admin":
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Administrator role required.")
+
+        # Check duplicate code
+        exists = db.query(Warehouse).filter(func.lower(Warehouse.code) == data.code.strip().lower()).first()
+        if exists:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Warehouse code '{data.code}' is already registered.",
+            )
+
+        # Check duplicate active name
+        exists_name = db.query(Warehouse).filter(
+            func.lower(Warehouse.name) == data.name.strip().lower(),
+            Warehouse.is_active.is_(True),
+        ).first()
+        if exists_name:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"An active warehouse with name '{data.name}' already exists.",
+            )
+
+        wh = Warehouse(
+            code=data.code.strip().upper(),
+            name=data.name.strip(),
+            name_ar=data.name_ar.strip() if data.name_ar else None,
+            warehouse_type=data.warehouse_type,
+            status=data.status,
+            area=data.area,
+            area_ar=data.area_ar,
+            governorate=data.governorate,
+            governorate_ar=data.governorate_ar,
+            address=data.address,
+            address_ar=data.address_ar,
+            capacity_units=data.capacity_units,
+            temperature_type=data.temperature_type,
+            phone=data.phone,
+            email=data.email,
+            notes=data.notes,
+            manager_id=data.manager_id,
+        )
+        db.add(wh)
+        db.flush()
+
+        log_action(
+            db=db,
+            action="WAREHOUSE_CREATE",
+            actor_id=actor.id,
+            target_type="warehouse",
+            target_id=str(wh.id),
+            new_value={"code": wh.code, "name": wh.name, "status": wh.status},
+            ip_address=ip,
+        )
+        db.commit()
+        db.refresh(wh)
+        return wh
+
+    @staticmethod
+    def update_warehouse(
+        db: Session,
+        warehouse_id: uuid.UUID,
+        data: WarehouseUpdate,
+        actor: User,
+        ip: Optional[str] = None,
+    ) -> Warehouse:
+        if actor.role != "admin":
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Administrator role required.")
+
+        wh = db.query(Warehouse).filter(Warehouse.id == warehouse_id).first()
+        if not wh:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Warehouse not found.")
+
+        old_val = {"code": wh.code, "name": wh.name, "status": wh.status, "is_active": wh.is_active}
+
+        if data.code is not None and data.code.strip().lower() != wh.code.lower():
+            dup = db.query(Warehouse).filter(
+                func.lower(Warehouse.code) == data.code.strip().lower(),
+                Warehouse.id != wh.id,
+            ).first()
+            if dup:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Warehouse code '{data.code}' is already used.",
+                )
+            wh.code = data.code.strip().upper()
+
+        if data.name is not None and data.name.strip().lower() != wh.name.lower():
+            dup_n = db.query(Warehouse).filter(
+                func.lower(Warehouse.name) == data.name.strip().lower(),
+                Warehouse.id != wh.id,
+                Warehouse.is_active.is_(True),
+            ).first()
+            if dup_n:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Warehouse name '{data.name}' is already used.",
+                )
+            wh.name = data.name.strip()
+
+        if data.name_ar is not None:
+            wh.name_ar = data.name_ar.strip() if data.name_ar else None
+        if data.warehouse_type is not None:
+            wh.warehouse_type = data.warehouse_type
+        if data.status is not None:
+            wh.status = data.status
+        if data.area is not None:
+            wh.area = data.area
+        if data.area_ar is not None:
+            wh.area_ar = data.area_ar
+        if data.governorate is not None:
+            wh.governorate = data.governorate
+        if data.governorate_ar is not None:
+            wh.governorate_ar = data.governorate_ar
+        if data.address is not None:
+            wh.address = data.address
+        if data.address_ar is not None:
+            wh.address_ar = data.address_ar
+        if data.capacity_units is not None:
+            wh.capacity_units = data.capacity_units
+        if data.temperature_type is not None:
+            wh.temperature_type = data.temperature_type
+        if data.phone is not None:
+            wh.phone = data.phone
+        if data.email is not None:
+            wh.email = data.email
+        if data.notes is not None:
+            wh.notes = data.notes
+        if data.manager_id is not None:
+            wh.manager_id = data.manager_id
+        if data.is_active is not None:
+            wh.is_active = data.is_active
+
+        wh.updated_at = datetime.now(timezone.utc)
+        db.flush()
+
+        log_action(
+            db=db,
+            action="WAREHOUSE_UPDATE",
+            actor_id=actor.id,
+            target_type="warehouse",
+            target_id=str(wh.id),
+            old_value=old_val,
+            new_value={"code": wh.code, "name": wh.name, "status": wh.status, "is_active": wh.is_active},
+            ip_address=ip,
+        )
+        db.commit()
+        db.refresh(wh)
+        return wh
+
+    @staticmethod
+    def assign_user(
+        db: Session,
+        warehouse_id: uuid.UUID,
+        data: WarehouseAssignUserRequest,
+        actor: User,
+        ip: Optional[str] = None,
+    ) -> WarehouseUserAssignment:
+        if actor.role != "admin":
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Administrator role required.")
+
+        wh = db.query(Warehouse).filter(Warehouse.id == warehouse_id).first()
+        if not wh:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Warehouse not found.")
+
+        target_user = db.query(User).filter(User.id == data.user_id).first()
+        if not target_user:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+
+        existing = db.query(WarehouseUserAssignment).filter(
+            WarehouseUserAssignment.warehouse_id == warehouse_id,
+            WarehouseUserAssignment.user_id == data.user_id,
+        ).first()
+
+        if existing:
+            existing.role_in_warehouse = data.role_in_warehouse
+            db.flush()
+            assignment = existing
+        else:
+            assignment = WarehouseUserAssignment(
+                warehouse_id=warehouse_id,
+                user_id=data.user_id,
+                role_in_warehouse=data.role_in_warehouse,
+                assigned_by_id=actor.id,
+            )
+            db.add(assignment)
+            db.flush()
+
+        log_action(
+            db=db,
+            action="WAREHOUSE_ASSIGN_USER",
+            actor_id=actor.id,
+            target_type="warehouse_assignment",
+            target_id=str(assignment.id),
+            new_value={"warehouse_id": str(warehouse_id), "user_id": str(data.user_id), "role": data.role_in_warehouse},
+            ip_address=ip,
+        )
+        db.commit()
+        db.refresh(assignment)
+        return assignment
+
+    @staticmethod
+    def unassign_user(
+        db: Session,
+        warehouse_id: uuid.UUID,
+        user_id: uuid.UUID,
+        actor: User,
+        ip: Optional[str] = None,
+    ):
+        if actor.role != "admin":
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Administrator role required.")
+
+        assignment = db.query(WarehouseUserAssignment).filter(
+            WarehouseUserAssignment.warehouse_id == warehouse_id,
+            WarehouseUserAssignment.user_id == user_id,
+        ).first()
+        if not assignment:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assignment not found.")
+
+        db.delete(assignment)
+        db.flush()
+
+        log_action(
+            db=db,
+            action="WAREHOUSE_UNASSIGN_USER",
+            actor_id=actor.id,
+            target_type="warehouse_assignment",
+            target_id=str(assignment.id),
+            old_value={"warehouse_id": str(warehouse_id), "user_id": str(user_id)},
+            ip_address=ip,
+        )
+        db.commit()
+
+
+# ─── Inventory & Ledger Concurrency Service ──────────────────────────────────
+
+class InventoryService:
+    @staticmethod
+    def get_or_create_batch(
+        db: Session,
+        product_id: uuid.UUID,
+        batch_number: str,
+        expiry_date: date,
+        actor: User,
+    ) -> Batch:
+        clean_num = batch_number.strip().upper()
+        batch = db.query(Batch).filter(
+            Batch.product_id == product_id,
+            Batch.batch_number == clean_num,
+        ).first()
+
+        if not batch:
+            batch = Batch(
+                product_id=product_id,
+                batch_number=clean_num,
+                expiry_date=expiry_date,
+                status="healthy",
+            )
+            db.add(batch)
+            db.flush()
+        return batch
+
+    @staticmethod
+    def convert_to_base_units(
+        db: Session,
+        product_id: uuid.UUID,
+        packaging_id: Optional[uuid.UUID],
+        package_quantity: Decimal,
+    ) -> Tuple[Decimal, str]:
+        """
+        Converts package quantity to normalized base unit quantity using ProductPackaging.
+        Never uses float; uses exact Decimal calculations.
+        """
+        if packaging_id:
+            pkg = db.query(ProductPackaging).filter(
+                ProductPackaging.id == packaging_id,
+                ProductPackaging.product_id == product_id,
+            ).first()
+            if not pkg:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Invalid packaging selected for this product.",
+                )
+            base_qty = package_quantity * Decimal(str(pkg.conversion_factor))
+            return base_qty, pkg.base_unit
+
+        # Fallback to default packaging of product or 1:1 "unit"
+        default_pkg = db.query(ProductPackaging).filter(
+            ProductPackaging.product_id == product_id,
+            ProductPackaging.is_default.is_(True),
+        ).first()
+        if default_pkg:
+            base_qty = package_quantity * Decimal(str(default_pkg.conversion_factor))
+            return base_qty, default_pkg.base_unit
+
+        return package_quantity, "unit"
+
+    @staticmethod
+    def lock_and_get_balance(
+        db: Session,
+        warehouse_id: uuid.UUID,
+        product_id: uuid.UUID,
+        batch_id: Optional[uuid.UUID] = None,
+        create_if_missing: bool = True,
+    ) -> StockBalance:
+        """
+        Critical Concurrency Protection:
+        Uses SELECT ... FOR UPDATE to lock the specific stock balance row in PostgreSQL.
+        Prevents race conditions between concurrent issues/transfers.
+        """
+        stmt = (
+            select(StockBalance)
+            .where(
+                StockBalance.warehouse_id == warehouse_id,
+                StockBalance.product_id == product_id,
+                StockBalance.batch_id == batch_id if batch_id is not None else StockBalance.batch_id.is_(None),
+            )
+            .with_for_update()
+        )
+        balance = db.execute(stmt).scalars().first()
+
+        if not balance and create_if_missing:
+            # Create a zero-balance row
+            balance = StockBalance(
+                warehouse_id=warehouse_id,
+                product_id=product_id,
+                batch_id=batch_id,
+                quantity=Decimal("0.0000"),
+                reserved_quantity=Decimal("0.0000"),
+                base_unit="unit",
+                min_threshold=Decimal("0.0000"),
+            )
+            db.add(balance)
+            db.flush()
+            # Lock the newly created balance
+            balance = db.execute(stmt).scalars().first()
+
+        return balance
+
+    @staticmethod
+    def record_receipt(
+        db: Session,
+        data: StockMovementReceiptCreate,
+        actor: User,
+        ip: Optional[str] = None,
+    ) -> StockMovement:
+        """
+        Record real stock receipt:
+        - Validates warehouse & product.
+        - Captures batch & expiry if provided.
+        - Converts package quantity to base unit.
+        - Locks destination stock balance row FOR UPDATE.
+        - Transactionally adds immutable StockMovement and increments balance.
+        """
+        if data.idempotency_key:
+            dup = db.query(StockMovement).filter(StockMovement.idempotency_key == data.idempotency_key).first()
+            if dup:
+                return dup
+
+        wh = db.query(Warehouse).filter(Warehouse.id == data.destination_warehouse_id).first()
+        if not wh or not wh.is_active:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Destination warehouse is invalid or inactive.")
+
+        product = db.query(Product).filter(Product.id == data.product_id).first()
+        if not product or not product.is_active:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Product is invalid or inactive.")
+
+        batch_id = None
+        if data.batch_number and data.batch_number.strip():
+            if not data.expiry_date:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Expiry date is required when batch number is specified.")
+            batch = InventoryService.get_or_create_batch(
+                db=db,
+                product_id=product.id,
+                batch_number=data.batch_number,
+                expiry_date=data.expiry_date,
+                actor=actor,
+            )
+            batch_id = batch.id
+
+        base_qty, base_unit = InventoryService.convert_to_base_units(
+            db, product.id, data.packaging_id, data.quantity
+        )
+
+        # Concurrency Lock on destination balance
+        balance = InventoryService.lock_and_get_balance(
+            db, wh.id, product.id, batch_id=batch_id, create_if_missing=True
+        )
+        balance.quantity += base_qty
+        balance.base_unit = base_unit
+        balance.updated_at = datetime.now(timezone.utc)
+
+        # Also maintain a tổng batch-less balance row for rapid lookups if batch was specified
+        if batch_id is not None:
+            tot_balance = InventoryService.lock_and_get_balance(
+                db, wh.id, product.id, batch_id=None, create_if_missing=True
+            )
+            tot_balance.quantity += base_qty
+            tot_balance.base_unit = base_unit
+            tot_balance.updated_at = datetime.now(timezone.utc)
+
+        movement = StockMovement(
+            movement_type="receipt",
+            product_id=product.id,
+            batch_id=batch_id,
+            packaging_id=data.packaging_id,
+            source_warehouse_id=None,
+            destination_warehouse_id=wh.id,
+            package_quantity=data.quantity,
+            quantity=base_qty,
+            base_unit=base_unit,
+            reference_number=data.reference_number,
+            idempotency_key=data.idempotency_key,
+            reason=data.reason or "Stock Receipt",
+            notes=data.notes,
+            actor_id=actor.id,
+        )
+        db.add(movement)
+        db.flush()
+
+        log_action(
+            db=db,
+            action="STOCK_RECEIPT",
+            actor_id=actor.id,
+            target_type="stock_movement",
+            target_id=str(movement.id),
+            new_value={
+                "product_id": str(product.id),
+                "destination_warehouse_id": str(wh.id),
+                "quantity": str(base_qty),
+                "batch_id": str(batch_id) if batch_id else None,
+            },
+            ip_address=ip,
+        )
+
+        db.commit()
+        db.refresh(movement)
+        return movement
+
+    @staticmethod
+    def record_issue(
+        db: Session,
+        data: StockMovementIssueCreate,
+        actor: User,
+        ip: Optional[str] = None,
+    ) -> StockMovement:
+        """
+        Record real stock issue:
+        - Validates source warehouse, product, and batch.
+        - Prevents negative stock via FOR UPDATE row locking and available balance checks.
+        - Prevents issuing expired batches.
+        - Deducts stock and records immutable StockMovement.
+        """
+        if data.idempotency_key:
+            dup = db.query(StockMovement).filter(StockMovement.idempotency_key == data.idempotency_key).first()
+            if dup:
+                return dup
+
+        wh = db.query(Warehouse).filter(Warehouse.id == data.source_warehouse_id).first()
+        if not wh or not wh.is_active:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Source warehouse is invalid or inactive.")
+
+        product = db.query(Product).filter(Product.id == data.product_id).first()
+        if not product or not product.is_active:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Product is invalid or inactive.")
+
+        if data.batch_id:
+            batch = db.query(Batch).filter(Batch.id == data.batch_id, Batch.product_id == product.id).first()
+            if not batch:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Selected batch is invalid.")
+            if batch.expiry_date <= date.today():
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Cannot issue expired batch (expired on {batch.expiry_date}).",
+                )
+
+        base_qty, base_unit = InventoryService.convert_to_base_units(
+            db, product.id, data.packaging_id, data.quantity
+        )
+
+        # Concurrency Lock on source balance
+        balance = InventoryService.lock_and_get_balance(
+            db, wh.id, product.id, batch_id=data.batch_id, create_if_missing=False
+        )
+        if not balance:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No stock found for this item in source warehouse.")
+
+        available = balance.quantity - balance.reserved_quantity
+        if available < base_qty:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Insufficient available stock ({available} {balance.base_unit} available, requested {base_qty}).",
+            )
+
+        balance.quantity -= base_qty
+        balance.updated_at = datetime.now(timezone.utc)
+
+        # If batch balance was deducted, also deduct aggregate row
+        if data.batch_id is not None:
+            tot_balance = InventoryService.lock_and_get_balance(
+                db, wh.id, product.id, batch_id=None, create_if_missing=False
+            )
+            if tot_balance:
+                tot_balance.quantity = max(Decimal("0.0000"), tot_balance.quantity - base_qty)
+                tot_balance.updated_at = datetime.now(timezone.utc)
+
+        movement = StockMovement(
+            movement_type="issue",
+            product_id=product.id,
+            batch_id=data.batch_id,
+            packaging_id=data.packaging_id,
+            source_warehouse_id=wh.id,
+            destination_warehouse_id=None,
+            package_quantity=data.quantity,
+            quantity=-base_qty,  # Negative for issue ledger
+            base_unit=base_unit,
+            reference_number=data.reference_number,
+            idempotency_key=data.idempotency_key,
+            reason=data.reason,
+            notes=data.notes,
+            actor_id=actor.id,
+        )
+        db.add(movement)
+        db.flush()
+
+        log_action(
+            db=db,
+            action="STOCK_ISSUE",
+            actor_id=actor.id,
+            target_type="stock_movement",
+            target_id=str(movement.id),
+            new_value={
+                "product_id": str(product.id),
+                "source_warehouse_id": str(wh.id),
+                "quantity": str(base_qty),
+                "batch_id": str(data.batch_id) if data.batch_id else None,
+                "reason": data.reason,
+            },
+            ip_address=ip,
+        )
+
+        db.commit()
+        db.refresh(movement)
+        return movement
+
+    @staticmethod
+    def transfer_stock(
+        db: Session,
+        data: WarehouseTransferCreate,
+        actor: User,
+        ip: Optional[str] = None,
+    ) -> WarehouseTransfer:
+        """
+        Real warehouse-to-warehouse transfer with Deadlock-free Concurrency Protection:
+        1. Source != Destination.
+        2. Sorted UUID locking order to eliminate deadlock risks on concurrent opposite transfers.
+        3. Row-level FOR UPDATE locking.
+        4. Atomic source deduction and destination addition.
+        5. Linked StockMovement entries with transfer_id.
+        """
+        if data.source_warehouse_id == data.destination_warehouse_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Source and destination warehouses cannot be the same.",
+            )
+
+        src_wh = db.query(Warehouse).filter(Warehouse.id == data.source_warehouse_id).first()
+        dst_wh = db.query(Warehouse).filter(Warehouse.id == data.destination_warehouse_id).first()
+        if not src_wh or not src_wh.is_active:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Source warehouse is invalid or inactive.")
+        if not dst_wh or not dst_wh.is_active:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Destination warehouse is invalid or inactive.")
+
+        product = db.query(Product).filter(Product.id == data.product_id).first()
+        if not product or not product.is_active:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Product is invalid or inactive.")
+
+        if data.batch_id:
+            batch = db.query(Batch).filter(Batch.id == data.batch_id, Batch.product_id == product.id).first()
+            if not batch:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Batch is invalid.")
+            if batch.expiry_date <= date.today():
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot transfer expired batch.")
+
+        base_qty, base_unit = InventoryService.convert_to_base_units(
+            db, product.id, data.packaging_id, data.quantity
+        )
+
+        # Consistent lock ordering by Warehouse UUID to prevent deadlocks:
+        first_wh_id, second_wh_id = sorted([src_wh.id, dst_wh.id])
+        
+        # Lock first
+        first_bal = InventoryService.lock_and_get_balance(
+            db, first_wh_id, product.id, batch_id=data.batch_id, create_if_missing=True
+        )
+        # Lock second
+        second_bal = InventoryService.lock_and_get_balance(
+            db, second_wh_id, product.id, batch_id=data.batch_id, create_if_missing=True
+        )
+
+        src_bal = first_bal if src_wh.id == first_wh_id else second_bal
+        dst_bal = second_bal if src_wh.id == first_wh_id else first_bal
+
+        available = src_bal.quantity - src_bal.reserved_quantity
+        if available < base_qty:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Insufficient stock in source warehouse ({available} {src_bal.base_unit} available, requested {base_qty}).",
+            )
+
+        # Deduct from source, add to destination
+        src_bal.quantity -= base_qty
+        src_bal.updated_at = datetime.now(timezone.utc)
+
+        dst_bal.quantity += base_qty
+        dst_bal.base_unit = base_unit
+        dst_bal.updated_at = datetime.now(timezone.utc)
+
+        # Aggregate row sync if batch transfer
+        if data.batch_id is not None:
+            src_tot = InventoryService.lock_and_get_balance(db, src_wh.id, product.id, batch_id=None, create_if_missing=False)
+            if src_tot:
+                src_tot.quantity = max(Decimal("0.0000"), src_tot.quantity - base_qty)
+                src_tot.updated_at = datetime.now(timezone.utc)
+
+            dst_tot = InventoryService.lock_and_get_balance(db, dst_wh.id, product.id, batch_id=None, create_if_missing=True)
+            dst_tot.quantity += base_qty
+            dst_tot.base_unit = base_unit
+            dst_tot.updated_at = datetime.now(timezone.utc)
+
+        transfer_number = f"TRF-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:4].upper()}"
+        transfer = WarehouseTransfer(
+            transfer_number=transfer_number,
+            source_warehouse_id=src_wh.id,
+            destination_warehouse_id=dst_wh.id,
+            product_id=product.id,
+            batch_id=data.batch_id,
+            packaging_id=data.packaging_id,
+            package_quantity=data.quantity,
+            quantity=base_qty,
+            base_unit=base_unit,
+            status="completed",
+            reason=data.reason or "Inter-warehouse stock transfer",
+            notes=data.notes,
+            created_by_id=actor.id,
+            approved_by_id=actor.id,
+            posted_at=datetime.now(timezone.utc),
+        )
+        db.add(transfer)
+        db.flush()
+
+        # Record atomic movement out and movement in
+        out_movement = StockMovement(
+            movement_type="transfer",
+            product_id=product.id,
+            batch_id=data.batch_id,
+            packaging_id=data.packaging_id,
+            source_warehouse_id=src_wh.id,
+            destination_warehouse_id=dst_wh.id,
+            package_quantity=data.quantity,
+            quantity=-base_qty,
+            base_unit=base_unit,
+            transfer_id=transfer.id,
+            reference_number=transfer_number,
+            reason=data.reason or "Transfer Out",
+            notes=data.notes,
+            actor_id=actor.id,
+        )
+        in_movement = StockMovement(
+            movement_type="transfer",
+            product_id=product.id,
+            batch_id=data.batch_id,
+            packaging_id=data.packaging_id,
+            source_warehouse_id=src_wh.id,
+            destination_warehouse_id=dst_wh.id,
+            package_quantity=data.quantity,
+            quantity=base_qty,
+            base_unit=base_unit,
+            transfer_id=transfer.id,
+            reference_number=transfer_number,
+            reason=data.reason or "Transfer In",
+            notes=data.notes,
+            actor_id=actor.id,
+        )
+        db.add(out_movement)
+        db.add(in_movement)
+        db.flush()
+
+        log_action(
+            db=db,
+            action="WAREHOUSE_TRANSFER",
+            actor_id=actor.id,
+            target_type="warehouse_transfer",
+            target_id=str(transfer.id),
+            new_value={
+                "transfer_number": transfer_number,
+                "source_warehouse_id": str(src_wh.id),
+                "destination_warehouse_id": str(dst_wh.id),
+                "quantity": str(base_qty),
+                "product_id": str(product.id),
+            },
+            ip_address=ip,
+        )
+
+        db.commit()
+        db.refresh(transfer)
+        return transfer
+
+    @staticmethod
+    def adjust_stock(
+        db: Session,
+        data: StockMovementAdjustmentCreate,
+        actor: User,
+        ip: Optional[str] = None,
+    ) -> StockMovement:
+        """
+        Controlled inventory adjustment:
+        - Admin or authorized supervisor only.
+        - Compares previous balance with new target quantity.
+        - Calculates exact difference.
+        - Prevents silent replacement: creates an adjustment StockMovement record.
+        - Updates materialized balance.
+        """
+        if actor.role not in ("admin", "business_unit_manager"):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied to perform stock adjustments.")
+
+        if not data.reason or len(data.reason.strip()) < 2:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Adjustment reason is mandatory.")
+
+        wh = db.query(Warehouse).filter(Warehouse.id == data.warehouse_id).first()
+        if not wh or not wh.is_active:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Warehouse is invalid or inactive.")
+
+        product = db.query(Product).filter(Product.id == data.product_id).first()
+        if not product or not product.is_active:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Product is invalid or inactive.")
+
+        # Concurrency Lock on target balance
+        balance = InventoryService.lock_and_get_balance(
+            db, wh.id, product.id, batch_id=data.batch_id, create_if_missing=True
+        )
+
+        previous_quantity = balance.quantity
+        diff = data.new_quantity - previous_quantity
+
+        if diff == 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Target quantity ({data.new_quantity}) equals current stock balance.",
+            )
+
+        balance.quantity = data.new_quantity
+        balance.updated_at = datetime.now(timezone.utc)
+
+        # Sync batchless total if batch balance adjusted
+        if data.batch_id is not None:
+            tot = InventoryService.lock_and_get_balance(db, wh.id, product.id, batch_id=None, create_if_missing=True)
+            tot.quantity = max(Decimal("0.0000"), tot.quantity + diff)
+            tot.updated_at = datetime.now(timezone.utc)
+
+        movement = StockMovement(
+            movement_type="adjustment",
+            product_id=product.id,
+            batch_id=data.batch_id,
+            source_warehouse_id=wh.id if diff < 0 else None,
+            destination_warehouse_id=wh.id if diff > 0 else None,
+            package_quantity=diff,
+            quantity=diff,
+            base_unit=balance.base_unit,
+            reference_number=f"ADJ-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}",
+            reason=data.reason.strip(),
+            notes=data.notes,
+            actor_id=actor.id,
+        )
+        db.add(movement)
+        db.flush()
+
+        log_action(
+            db=db,
+            action="STOCK_ADJUSTMENT",
+            actor_id=actor.id,
+            target_type="stock_movement",
+            target_id=str(movement.id),
+            old_value={"previous_quantity": str(previous_quantity)},
+            new_value={"new_quantity": str(data.new_quantity), "difference": str(diff), "reason": data.reason},
+            ip_address=ip,
+        )
+
+        db.commit()
+        db.refresh(movement)
+        return movement
+
+    @staticmethod
+    def reverse_movement(
+        db: Session,
+        movement_id: uuid.UUID,
+        reason: str,
+        actor: User,
+        ip: Optional[str] = None,
+    ) -> StockMovement:
+        """
+        Reverses an already-posted movement:
+        - Never silently overwrites or deletes the original movement.
+        - Marks original as is_reversed = True.
+        - Generates inverse reversal movement and links them.
+        - Adjusts stock balances transactionally under FOR UPDATE locks.
+        """
+        if actor.role != "admin":
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only administrators can reverse stock movements.")
+
+        orig = db.query(StockMovement).filter(StockMovement.id == movement_id).first()
+        if not orig:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Movement not found.")
+        if orig.is_reversed:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Movement is already reversed.")
+        if orig.movement_type == "reversal":
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot reverse a reversal movement.")
+
+        inverse_qty = -orig.quantity
+
+        # Adjust balances under lock
+        if orig.destination_warehouse_id:
+            dst_bal = InventoryService.lock_and_get_balance(
+                db, orig.destination_warehouse_id, orig.product_id, batch_id=orig.batch_id, create_if_missing=False
+            )
+            if dst_bal:
+                if dst_bal.quantity < orig.quantity and orig.quantity > 0:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Cannot reverse: insufficient balance in destination warehouse.",
+                    )
+                dst_bal.quantity -= orig.quantity
+                dst_bal.updated_at = datetime.now(timezone.utc)
+                if orig.batch_id is not None:
+                    dst_tot = InventoryService.lock_and_get_balance(
+                        db, orig.destination_warehouse_id, orig.product_id, batch_id=None, create_if_missing=False
+                    )
+                    if dst_tot:
+                        dst_tot.quantity = max(Decimal("0.0000"), dst_tot.quantity - orig.quantity)
+                        dst_tot.updated_at = datetime.now(timezone.utc)
+
+        if orig.source_warehouse_id:
+            src_bal = InventoryService.lock_and_get_balance(
+                db, orig.source_warehouse_id, orig.product_id, batch_id=orig.batch_id, create_if_missing=True
+            )
+            # Inverse of negative issue quantity is positive restore
+            src_bal.quantity += abs(orig.quantity)
+            src_bal.updated_at = datetime.now(timezone.utc)
+            if orig.batch_id is not None:
+                src_tot = InventoryService.lock_and_get_balance(
+                    db, orig.source_warehouse_id, orig.product_id, batch_id=None, create_if_missing=True
+                )
+                src_tot.quantity += abs(orig.quantity)
+                src_tot.updated_at = datetime.now(timezone.utc)
+
+        reversal = StockMovement(
+            movement_type="reversal",
+            product_id=orig.product_id,
+            batch_id=orig.batch_id,
+            packaging_id=orig.packaging_id,
+            source_warehouse_id=orig.destination_warehouse_id,
+            destination_warehouse_id=orig.source_warehouse_id,
+            package_quantity=-orig.package_quantity,
+            quantity=inverse_qty,
+            base_unit=orig.base_unit,
+            reference_number=f"REV-{orig.reference_number or orig.id.hex[:8]}",
+            reason=f"Reversal of {orig.id}: {reason}",
+            notes=orig.notes,
+            reversed_movement_id=orig.id,
+            actor_id=actor.id,
+        )
+        db.add(reversal)
+        db.flush()
+
+        orig.is_reversed = True
+        orig.reversal_movement_id = reversal.id
+        db.flush()
+
+        log_action(
+            db=db,
+            action="STOCK_MOVEMENT_REVERSED",
+            actor_id=actor.id,
+            target_type="stock_movement",
+            target_id=str(orig.id),
+            new_value={"reversal_movement_id": str(reversal.id), "reason": reason},
+            ip_address=ip,
+        )
+
+        db.commit()
+        db.refresh(reversal)
+        return reversal
+
+    @staticmethod
+    def reconcile_ledger(db: Session, warehouse_id: Optional[uuid.UUID] = None) -> Dict[str, Any]:
+        """
+        Calculates ledger-derived balances from immutable stock movements
+        and compares against materialized StockBalance rows.
+        Returns full discrepancy report.
+        """
+        # Sum all movements by warehouse, product, and batch
+        # 1. Incoming: destination_warehouse_id
+        in_q = (
+            db.query(
+                StockMovement.destination_warehouse_id.label("wh_id"),
+                StockMovement.product_id,
+                StockMovement.batch_id,
+                func.sum(func.abs(StockMovement.quantity)).label("total_in"),
+            )
+            .filter(
+                StockMovement.destination_warehouse_id.is_not(None),
+                StockMovement.quantity > 0,
+            )
+            .group_by(
+                StockMovement.destination_warehouse_id,
+                StockMovement.product_id,
+                StockMovement.batch_id,
+            )
+        )
+        if warehouse_id:
+            in_q = in_q.filter(StockMovement.destination_warehouse_id == warehouse_id)
+
+        # 2. Outgoing: source_warehouse_id
+        out_q = (
+            db.query(
+                StockMovement.source_warehouse_id.label("wh_id"),
+                StockMovement.product_id,
+                StockMovement.batch_id,
+                func.sum(func.abs(StockMovement.quantity)).label("total_out"),
+            )
+            .filter(
+                StockMovement.source_warehouse_id.is_not(None),
+                StockMovement.quantity < 0,
+            )
+            .group_by(
+                StockMovement.source_warehouse_id,
+                StockMovement.product_id,
+                StockMovement.batch_id,
+            )
+        )
+        if warehouse_id:
+            out_q = out_q.filter(StockMovement.source_warehouse_id == warehouse_id)
+
+        ledger_map: Dict[Tuple[uuid.UUID, uuid.UUID, Optional[uuid.UUID]], Decimal] = {}
+        for row in in_q.all():
+            key = (row.wh_id, row.product_id, row.batch_id)
+            ledger_map[key] = ledger_map.get(key, Decimal("0")) + Decimal(str(row.total_in))
+
+        for row in out_q.all():
+            key = (row.wh_id, row.product_id, row.batch_id)
+            ledger_map[key] = ledger_map.get(key, Decimal("0")) - Decimal(str(row.total_out))
+
+        # Check against authoritative materialized balances (exclude redundant batch_id=None aggregate rows)
+        sb_batch = aliased(StockBalance)
+        has_batch_row = exists().where(
+            and_(
+                sb_batch.warehouse_id == StockBalance.warehouse_id,
+                sb_batch.product_id == StockBalance.product_id,
+                sb_batch.batch_id.is_not(None),
+            )
+        )
+        bal_q = db.query(StockBalance).filter(
+            or_(StockBalance.batch_id.is_not(None), ~has_batch_row)
+        )
+        if warehouse_id:
+            bal_q = bal_q.filter(StockBalance.warehouse_id == warehouse_id)
+
+        items = []
+        discrepancies_count = 0
+        all_keys = set(ledger_map.keys())
+
+        for b in bal_q.all():
+            key = (b.warehouse_id, b.product_id, b.batch_id)
+            all_keys.discard(key)
+            ledger_val = ledger_map.get(key, Decimal("0"))
+            materialized_val = b.quantity
+            diff = materialized_val - ledger_val
+            is_balanced = abs(diff) < Decimal("0.0001")
+            if not is_balanced:
+                discrepancies_count += 1
+
+            items.append({
+                "warehouse_id": b.warehouse_id,
+                "warehouse_name": b.warehouse.name if b.warehouse else "",
+                "product_id": b.product_id,
+                "product_name": b.product.name if b.product else "",
+                "batch_id": b.batch_id,
+                "batch_number": b.batch.batch_number if b.batch else None,
+                "materialized_balance": materialized_val,
+                "ledger_derived_balance": ledger_val,
+                "discrepancy": diff,
+                "is_balanced": is_balanced,
+            })
+
+        return {
+            "total_checked": len(items),
+            "discrepancies_count": discrepancies_count,
+            "items": items,
+        }

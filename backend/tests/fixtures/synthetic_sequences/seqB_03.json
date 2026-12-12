@@ -1,0 +1,66 @@
+{
+  "id": "seqB_03",
+  "synthetic": true,
+  "sequence": {
+    "layout": "B",
+    "customer": "B_CONST",
+    "index": 3
+  },
+  "document_type": "فاتورة مبيعات",
+  "header": {
+    "invoice_number": "SI-2026-00452",
+    "invoice_date": "2026-12-04",
+    "buyer_name": "مستشفى الشفاء الأهلي (تجريبي)",
+    "customer_code": "C-2290",
+    "employee_name": "محمود سمير",
+    "currency": "EGP",
+    "subtotal": "3006.00",
+    "tax_amount": "420.84",
+    "total_amount": "3426.84"
+  },
+  "lines": [
+    {
+      "line_number": 1,
+      "description": "فيتامين د٣ ٥٠٠٠ وحدة",
+      "quantity": "24",
+      "unit_price": "75.00",
+      "discount_amount": "120.00",
+      "tax_amount": "235.20",
+      "line_total": "1915.20"
+    },
+    {
+      "line_number": 2,
+      "description": "محلول ملح ٠٫٩٪ ٥٠٠ مل",
+      "quantity": "36",
+      "unit_price": "18.00",
+      "discount_amount": "18.00",
+      "tax_amount": "88.20",
+      "line_total": "718.20"
+    },
+    {
+      "line_number": 3,
+      "description": "مضاد حيوي ٥٠٠ مجم كبسولات",
+      "quantity": "10",
+      "unit_price": "46.00",
+      "discount_amount": "20.00",
+      "tax_amount": "61.60",
+      "line_total": "501.60"
+    },
+    {
+      "line_number": 4,
+      "description": "كريم مرطب ١٠٠ جم",
+      "quantity": "8",
+      "unit_price": "33.50",
+      "discount_amount": "12.00",
+      "tax_amount": "35.84",
+      "line_total": "291.84"
+    }
+  ],
+  "degradation": {
+    "long_side": 1280,
+    "quality": 60,
+    "blur": 0.41,
+    "noise": 3.8,
+    "rotate": -1.07
+  }
+}

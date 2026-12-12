@@ -1,0 +1,54 @@
+[
+  {
+    "id": "sanitized_arabic_01",
+    "image_path": "uploads/invoices/20261209/129680c0-b3cb-4a76-ab96-db6a23c6465a_sanitized_arabic.png",
+    "mime_type": "image/png",
+    "verified_by": "synthetic_fixture",
+    "header": {
+      "order_number": "FAT-RTL-5501",
+      "supply_date": "2026-11-08",
+      "customer_name": "صيدلية الشفا",
+      "total_amount": "10800.00"
+    },
+    "lines": [
+      {
+        "product_name": "بنادول إكسترا 500",
+        "quantity": "30",
+        "unit_price": "360.00",
+        "discount_value": "0.00",
+        "discount_type": "none",
+        "line_total": "10800.00"
+      }
+    ]
+  },
+  {
+    "id": "sanitized_english_01",
+    "image_path": "uploads/invoices/20261209/1fb0a220-751c-4467-bd6f-c58a5478356a_sanitized_english.png",
+    "mime_type": "image/png",
+    "verified_by": "synthetic_fixture",
+    "header": {
+      "order_number": "INV-ENG-9920",
+      "supply_date": "2026-12-03",
+      "customer_name": "Delta Care Clinic",
+      "total_amount": "420.00"
+    },
+    "lines": [
+      {
+        "product_name": "Amoxicillin 500mg",
+        "quantity": "12",
+        "unit_price": "25.00",
+        "discount_value": "0.00",
+        "discount_type": "none",
+        "line_total": "300.00"
+      },
+      {
+        "product_name": "Ibuprofen 400mg",
+        "quantity": "8",
+        "unit_price": "15.00",
+        "discount_value": "0.00",
+        "discount_type": "none",
+        "line_total": "120.00"
+      }
+    ]
+  }
+]

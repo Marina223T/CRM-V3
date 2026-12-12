@@ -1,0 +1,57 @@
+{
+  "id": "seqA_03",
+  "synthetic": true,
+  "sequence": {
+    "layout": "A",
+    "warehouse": "A_CONST",
+    "index": 3
+  },
+  "document_type": "فاتورة شراء",
+  "header": {
+    "invoice_number": "51590",
+    "supplier_name": "شركة المثال للأدوية",
+    "supplier_code": "3310",
+    "employee_name": "أ/منى حسن",
+    "invoice_date": "2026-11-29",
+    "print_date": "2026-11-29",
+    "print_time": "10:03:12",
+    "buyer_name": "مخزن العينة لتوزيع الأدوية",
+    "currency": "EGP",
+    "total_amount": "7687.50",
+    "tax_amount": "0.00",
+    "previous_account_balance": "22809.45",
+    "previous_account_balance_side": "دائن",
+    "current_account_balance": "30496.95"
+  },
+  "lines": [
+    {
+      "line_number": 1,
+      "description": "أوميجا فيت كبسولات ٦٠ كبسولة",
+      "location": "B-12-4",
+      "quantity": "40",
+      "batch_number": "2485",
+      "expiry_date": "2028-08-01",
+      "unit_price": "180",
+      "discount_percent": "20",
+      "line_total": "5760"
+    },
+    {
+      "line_number": 2,
+      "description": "فيتا كير شراب ١٥٠ مل",
+      "location": "C-09-3",
+      "quantity": "30",
+      "batch_number": "2722",
+      "expiry_date": "2027-09-01",
+      "unit_price": "64.25",
+      "discount_percent": "0",
+      "line_total": "1927.50"
+    }
+  ],
+  "degradation": {
+    "long_side": 1280,
+    "quality": 70,
+    "blur": 0.5,
+    "noise": 2.7,
+    "rotate": 1.04
+  }
+}

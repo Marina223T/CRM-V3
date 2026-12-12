@@ -1,0 +1,49 @@
+{
+  "id": "A_L2_1280px_q75",
+  "synthetic": true,
+  "note": "layout A at quality level A_L2_1280px_q75",
+  "document_type": "فاتورة شراء",
+  "header": {
+    "invoice_number": "51204",
+    "supplier_name": "شركة المثال للأدوية",
+    "supplier_code": "3310",
+    "employee_name": "أ/منى حسن",
+    "invoice_date": "2026-11-15",
+    "print_date": "2026-11-15",
+    "print_time": "11:42:07",
+    "buyer_name": "مخزن العينة لتوزيع الأدوية",
+    "currency": "EGP",
+    "total_amount": "4631.40",
+    "tax_amount": "0.00",
+    "previous_account_balance": "12350.25",
+    "previous_account_balance_side": "دائن",
+    "current_account_balance": "16981.65"
+  },
+  "lines": [
+    {
+      "line_number": 1,
+      "description": "أوميجا فيت كبسولات ٦٠ كبسولة",
+      "location": "B-12-4",
+      "quantity": "25",
+      "batch_number": "2611",
+      "expiry_date": "2028-05-01",
+      "unit_price": "180",
+      "discount_percent": "20",
+      "line_total": "3600"
+    },
+    {
+      "line_number": 2,
+      "description": "كالسيفيت شراب ١٢٠ مل",
+      "location": "C-07-1",
+      "quantity": "12",
+      "batch_number": "3305",
+      "expiry_date": "2028-03-01",
+      "unit_price": "95.50",
+      "discount_percent": "10",
+      "line_total": "1031.40"
+    }
+  ],
+  "layout_notes": [
+    "same family as the real supplier layout; percent discount; Arabic-Indic balance with decimal comma; barcode 51204"
+  ]
+}

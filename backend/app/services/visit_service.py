@@ -1,0 +1,988 @@
+"""
+Phase 2D — Visit & Doctor Samples service layer.
+
+Design rules:
+- All stock mutations go through InventoryService — never direct balance updates.
+- SampleTransaction and StockMovement are created in the same DB transaction.
+- Quota consumption is derived from actual SampleTransaction records (no mutable
+  remaining counter).
+- SELECT FOR UPDATE protects quota validation under concurrent requests.
+"""
+from __future__ import annotations
+
+import logging
+import uuid
+from datetime import datetime, timezone
+from decimal import Decimal
+from typing import Any, Dict, List, Optional, Tuple
+
+from fastapi import HTTPException, status
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.orm import Session, selectinload
+
+from app.models.audit_log import AuditLog
+from app.models.hcp import HCP
+from app.models.hco import HCO
+from app.models.inventory import Batch, StockBalance, StockMovement
+from app.models.product import Product
+from app.models.product_packaging import ProductPackaging
+from app.models.user import User
+from app.models.visit import (
+    SampleQuotaOverride,
+    SampleQuotaPolicy,
+    SampleTransaction,
+    Visit,
+    VisitProduct,
+)
+from app.models.warehouse import Warehouse
+from app.schemas.visit import (
+    QuotaPolicyCreate,
+    QuotaPolicyUpdate,
+    SampleDistributeRequest,
+    VisitCancelRequest,
+    VisitCompleteRequest,
+    VisitCreate,
+    VisitUpdate,
+)
+from app.services.audit_service import log_action
+
+logger = logging.getLogger("navigen.visits")
+
+# ─── Sequence counters (simple DB-backed approach) ────────────────────────────
+
+def _next_visit_code(db: Session) -> str:
+    total = db.query(func.count(Visit.id)).scalar() or 0
+    return f"V-{total + 1:04d}"
+
+
+def _next_sample_code(db: Session) -> str:
+    total = db.query(func.count(SampleTransaction.id)).scalar() or 0
+    return f"SMP-{total + 1:04d}"
+
+
+# ─── Authorisation helpers ────────────────────────────────────────────────────
+
+def _accessible_rep_ids(db: Session, current_user: User) -> Optional[List[uuid.UUID]]:
+    """
+    Returns the set of rep UUIDs whose visits the current_user may see.
+    None means unrestricted (admin).
+    """
+    if current_user.role == "admin":
+        return None
+
+    if current_user.role == "rep":
+        return [current_user.id]
+
+    # BUM / FLM / marketing_manager: see subordinate reps in their region
+    # (uses the same region field as warehouse scoping)
+    reps_q = db.query(User.id).filter(
+        User.role == "rep",
+        User.is_active.is_(True),
+    )
+    if current_user.region:
+        reps_q = reps_q.filter(User.region == current_user.region)
+
+    ids = [row[0] for row in reps_q.all()]
+    ids.append(current_user.id)
+    return ids
+
+
+# ─── Visit Service ────────────────────────────────────────────────────────────
+
+class VisitService:
+
+    @staticmethod
+    def _enrich(visit: Visit) -> Dict[str, Any]:
+        """Serialize a Visit ORM row to a plain dict suitable for the response schema."""
+        products = [
+            {
+                "product_id": str(vp.product_id),
+                "product_name": vp.product.name if vp.product else None,
+                "product_name_ar": vp.product.name_ar if vp.product else None,
+                "reaction": vp.reaction,
+            }
+            for vp in (visit.products or [])
+        ]
+        return {
+            "id": str(visit.id),
+            "visit_code": visit.visit_code,
+            "hcp_id": str(visit.hcp_id),
+            "hcp_name": visit.hcp.full_name if visit.hcp else None,
+            "hcp_name_ar": visit.hcp.full_name_ar if visit.hcp else None,
+            "hco_id": str(visit.hco_id) if visit.hco_id else None,
+            "hco_name": visit.hco.name if visit.hco else None,
+            "rep_id": str(visit.rep_id),
+            "rep_name": visit.rep.full_name if visit.rep else None,
+            "planned_date": visit.planned_date,
+            "actual_date": visit.actual_date,
+            "next_visit_date": visit.next_visit_date,
+            "status": visit.status,
+            "purpose": visit.purpose,
+            "reaction": visit.reaction,
+            "reaction_notes": visit.reaction_notes,
+            "notes": visit.notes,
+            "outcome": visit.outcome,
+            "gps_verified": visit.gps_verified,
+            "captured_latitude": visit.captured_latitude,
+            "captured_longitude": visit.captured_longitude,
+            "location_status": visit.location_status,
+            "is_double_visit": visit.is_double_visit,
+            "joint_rep_id": str(visit.joint_rep_id) if visit.joint_rep_id else None,
+            "joint_rep_name": visit.joint_rep.full_name if visit.joint_rep else None,
+            "joint_visit_status": visit.joint_visit_status,
+            "presentation_image_key": visit.presentation_image_key,
+            "samples_quantity": visit.samples_quantity,
+            "cancellation_reason": visit.cancellation_reason,
+            "cancelled_at": visit.cancelled_at,
+            "created_at": visit.created_at,
+            "updated_at": visit.updated_at,
+            "products": products,
+        }
+
+    @staticmethod
+    def list_visits(
+        db: Session,
+        current_user: User,
+        hcp_id: Optional[uuid.UUID] = None,
+        rep_id: Optional[uuid.UUID] = None,
+        visit_status: Optional[str] = None,
+        search: Optional[str] = None,
+        date_from: Optional[datetime] = None,
+        date_to: Optional[datetime] = None,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        accessible = _accessible_rep_ids(db, current_user)
+        q = (
+            db.query(Visit)
+            .options(
+                selectinload(Visit.hcp),
+                selectinload(Visit.hco),
+                selectinload(Visit.rep),
+                selectinload(Visit.joint_rep),
+                selectinload(Visit.products).selectinload(VisitProduct.product),
+            )
+        )
+        if accessible is not None:
+            q = q.filter(Visit.rep_id.in_(accessible))
+        if hcp_id:
+            q = q.filter(Visit.hcp_id == hcp_id)
+        if rep_id:
+            if accessible is not None and rep_id not in accessible:
+                raise HTTPException(status_code=403, detail="Access denied to that rep's visits")
+            q = q.filter(Visit.rep_id == rep_id)
+        if visit_status:
+            q = q.filter(Visit.status == visit_status)
+        if date_from:
+            q = q.filter(Visit.planned_date >= date_from)
+        if date_to:
+            q = q.filter(Visit.planned_date <= date_to)
+        if search and search.strip():
+            s = f"%{search.strip()}%"
+            q = q.join(Visit.hcp).filter(
+                or_(
+                    HCP.full_name.ilike(s),
+                    HCP.full_name_ar.ilike(s),
+                    Visit.visit_code.ilike(s),
+                    Visit.purpose.ilike(s),
+                    Visit.notes.ilike(s),
+                )
+            )
+        total = q.count()
+        rows = q.order_by(Visit.planned_date.desc()).offset((page - 1) * page_size).limit(page_size).all()
+        return [VisitService._enrich(v) for v in rows], total
+
+    @staticmethod
+    def get_visit(db: Session, visit_id: uuid.UUID, current_user: User) -> Dict[str, Any]:
+        visit = (
+            db.query(Visit)
+            .options(
+                selectinload(Visit.hcp),
+                selectinload(Visit.hco),
+                selectinload(Visit.rep),
+                selectinload(Visit.joint_rep),
+                selectinload(Visit.products).selectinload(VisitProduct.product),
+            )
+            .filter(Visit.id == visit_id)
+            .first()
+        )
+        if not visit:
+            raise HTTPException(status_code=404, detail="Visit not found")
+        accessible = _accessible_rep_ids(db, current_user)
+        if accessible is not None and visit.rep_id not in accessible:
+            raise HTTPException(status_code=403, detail="Access denied")
+        return VisitService._enrich(visit)
+
+    @staticmethod
+    def create_visit(db: Session, payload: VisitCreate, current_user: User) -> Dict[str, Any]:
+        # Validate HCP exists
+        hcp = db.query(HCP).filter(HCP.id == payload.hcp_id, HCP.is_active.is_(True)).first()
+        if not hcp:
+            raise HTTPException(status_code=404, detail="HCP not found or inactive")
+
+        # Reps can only create visits for themselves
+        accessible = _accessible_rep_ids(db, current_user)
+        if accessible is not None and payload.rep_id not in accessible:
+            raise HTTPException(status_code=403, detail="Cannot create visit for that rep")
+
+        rep = db.query(User).filter(User.id == payload.rep_id, User.is_active.is_(True)).first()
+        if not rep:
+            raise HTTPException(status_code=404, detail="Rep not found or inactive")
+
+        visit = Visit(
+            visit_code=_next_visit_code(db),
+            hcp_id=payload.hcp_id,
+            hco_id=payload.hco_id,
+            rep_id=payload.rep_id,
+            planned_date=payload.planned_date,
+            purpose=payload.purpose,
+            notes=payload.notes,
+            status="scheduled",
+            next_visit_date=payload.next_visit_date,
+            is_double_visit=payload.is_double_visit,
+            joint_rep_id=payload.joint_rep_id,
+            joint_visit_status="Pending" if payload.is_double_visit and payload.joint_rep_id else None,
+            created_at=datetime.now(timezone.utc),
+            updated_at=datetime.now(timezone.utc),
+        )
+        db.add(visit)
+        db.flush()  # get visit.id
+
+        # Add products
+        for item in payload.products:
+            prod = db.query(Product).filter(Product.id == item.product_id, Product.is_active.is_(True)).first()
+            if not prod:
+                raise HTTPException(status_code=404, detail=f"Product {item.product_id} not found")
+            vp = VisitProduct(visit_id=visit.id, product_id=item.product_id, reaction=item.reaction)
+            db.add(vp)
+
+        log_action(
+            db=db,
+            action="visit_created",
+            actor_id=current_user.id,
+            target_type="Visit",
+            target_id=str(visit.id),
+            new_value={"visit_code": visit.visit_code, "hcp_id": str(payload.hcp_id)},
+        )
+        db.flush()
+
+        return VisitService.get_visit(db, visit.id, current_user)
+
+    @staticmethod
+    def update_visit(
+        db: Session, visit_id: uuid.UUID, payload: VisitUpdate, current_user: User
+    ) -> Dict[str, Any]:
+        visit = db.query(Visit).filter(Visit.id == visit_id).first()
+        if not visit:
+            raise HTTPException(status_code=404, detail="Visit not found")
+        accessible = _accessible_rep_ids(db, current_user)
+        if accessible is not None and visit.rep_id not in accessible:
+            raise HTTPException(status_code=403, detail="Access denied")
+        if visit.status == "cancelled":
+            raise HTTPException(status_code=409, detail="Cannot update a cancelled visit")
+
+        if payload.planned_date is not None:
+            visit.planned_date = payload.planned_date
+        if payload.purpose is not None:
+            visit.purpose = payload.purpose
+        if payload.notes is not None:
+            visit.notes = payload.notes
+        if payload.next_visit_date is not None:
+            visit.next_visit_date = payload.next_visit_date
+        if payload.hco_id is not None:
+            visit.hco_id = payload.hco_id
+        if payload.is_double_visit is not None:
+            visit.is_double_visit = payload.is_double_visit
+        if payload.joint_rep_id is not None:
+            visit.joint_rep_id = payload.joint_rep_id
+
+        # Replace products if supplied
+        if payload.products is not None:
+            db.query(VisitProduct).filter(VisitProduct.visit_id == visit_id).delete()
+            for item in payload.products:
+                db.add(VisitProduct(visit_id=visit_id, product_id=item.product_id, reaction=item.reaction))
+
+        visit.updated_at = datetime.now(timezone.utc)
+        log_action(
+            db=db,
+            action="visit_updated",
+            actor_id=current_user.id,
+            target_type="Visit",
+            target_id=str(visit_id),
+        )
+        db.flush()
+        return VisitService.get_visit(db, visit_id, current_user)
+
+    @staticmethod
+    def complete_visit(
+        db: Session, visit_id: uuid.UUID, payload: VisitCompleteRequest, current_user: User
+    ) -> Dict[str, Any]:
+        visit = db.query(Visit).filter(Visit.id == visit_id).with_for_update().first()
+        if not visit:
+            raise HTTPException(status_code=404, detail="Visit not found")
+        accessible = _accessible_rep_ids(db, current_user)
+        if accessible is not None and visit.rep_id not in accessible:
+            raise HTTPException(status_code=403, detail="Access denied")
+        if visit.status == "completed":
+            raise HTTPException(status_code=409, detail="Visit is already completed")
+        if visit.status == "cancelled":
+            raise HTTPException(status_code=409, detail="Cannot complete a cancelled visit")
+
+        visit.status = "completed"
+        visit.actual_date = payload.actual_date
+        visit.reaction = payload.reaction
+        visit.reaction_notes = payload.reaction_notes
+        visit.notes = payload.notes or visit.notes
+        visit.outcome = payload.outcome
+        visit.next_visit_date = payload.next_visit_date or visit.next_visit_date
+        visit.gps_verified = payload.gps_verified
+        visit.captured_latitude = payload.captured_latitude
+        visit.captured_longitude = payload.captured_longitude
+        visit.captured_accuracy = payload.captured_accuracy
+        visit.gps_captured_at = payload.gps_captured_at
+        visit.location_status = payload.location_status
+        visit.presentation_image_key = payload.presentation_image_key
+        if payload.joint_visit_status:
+            visit.joint_visit_status = payload.joint_visit_status
+        visit.updated_at = datetime.now(timezone.utc)
+
+        log_action(
+            db=db,
+            action="visit_completed",
+            actor_id=current_user.id,
+            target_type="Visit",
+            target_id=str(visit_id),
+            new_value={"actual_date": str(payload.actual_date)},
+        )
+        db.flush()
+        return VisitService.get_visit(db, visit_id, current_user)
+
+    @staticmethod
+    def cancel_visit(
+        db: Session, visit_id: uuid.UUID, payload: VisitCancelRequest, current_user: User
+    ) -> Dict[str, Any]:
+        visit = db.query(Visit).filter(Visit.id == visit_id).with_for_update().first()
+        if not visit:
+            raise HTTPException(status_code=404, detail="Visit not found")
+        accessible = _accessible_rep_ids(db, current_user)
+        if accessible is not None and visit.rep_id not in accessible:
+            raise HTTPException(status_code=403, detail="Access denied")
+        if visit.status == "cancelled":
+            raise HTTPException(status_code=409, detail="Visit is already cancelled")
+        if visit.status == "completed":
+            raise HTTPException(status_code=409, detail="Cannot cancel a completed visit")
+
+        visit.status = "cancelled"
+        visit.cancellation_reason = payload.cancellation_reason
+        visit.cancelled_at = datetime.now(timezone.utc)
+        visit.cancelled_by_id = current_user.id
+        visit.updated_at = datetime.now(timezone.utc)
+
+        log_action(
+            db=db,
+            action="visit_cancelled",
+            actor_id=current_user.id,
+            target_type="Visit",
+            target_id=str(visit_id),
+            new_value={"reason": payload.cancellation_reason},
+        )
+        db.flush()
+        return VisitService.get_visit(db, visit_id, current_user)
+
+
+# ─── Quota Service ────────────────────────────────────────────────────────────
+
+class QuotaService:
+
+    @staticmethod
+    def _effective_period(policy: SampleQuotaPolicy, ref: datetime) -> Tuple[datetime, Optional[datetime]]:
+        """Return (period_start, period_end) for the current rolling period."""
+        # For fixed/custom policies with an explicit start/end, use those directly.
+        if policy.period_type == "custom" or policy.period_end is not None:
+            return policy.period_start, policy.period_end
+
+        # For rolling periods, compute current window from ref date.
+        import calendar
+        y, m = ref.year, ref.month
+
+        if policy.period_type == "monthly":
+            start = datetime(y, m, 1, tzinfo=timezone.utc)
+            last_day = calendar.monthrange(y, m)[1]
+            end = datetime(y, m, last_day, 23, 59, 59, tzinfo=timezone.utc)
+        elif policy.period_type == "quarterly":
+            q_start_month = ((m - 1) // 3) * 3 + 1
+            start = datetime(y, q_start_month, 1, tzinfo=timezone.utc)
+            end_month = q_start_month + 2
+            last_day = calendar.monthrange(y, end_month)[1]
+            end = datetime(y, end_month, last_day, 23, 59, 59, tzinfo=timezone.utc)
+        elif policy.period_type == "semiannual":
+            s_start_month = 1 if m <= 6 else 7
+            start = datetime(y, s_start_month, 1, tzinfo=timezone.utc)
+            end_month = 6 if m <= 6 else 12
+            last_day = calendar.monthrange(y, end_month)[1]
+            end = datetime(y, end_month, last_day, 23, 59, 59, tzinfo=timezone.utc)
+        elif policy.period_type == "annual":
+            start = datetime(y, 1, 1, tzinfo=timezone.utc)
+            end = datetime(y, 12, 31, 23, 59, 59, tzinfo=timezone.utc)
+        else:
+            start = policy.period_start
+            end = policy.period_end
+
+        return start, end
+
+    @staticmethod
+    def consumed_quantity(
+        db: Session,
+        policy: SampleQuotaPolicy,
+        ref: Optional[datetime] = None,
+    ) -> Decimal:
+        """Sum base-unit quantity of non-reversed transactions against this policy in the current period."""
+        ref = ref or datetime.now(timezone.utc)
+        period_start, period_end = QuotaService._effective_period(policy, ref)
+
+        q = (
+            db.query(func.coalesce(func.sum(SampleTransaction.quantity), Decimal("0")))
+            .filter(
+                SampleTransaction.hcp_id == policy.hcp_id,
+                SampleTransaction.product_id == policy.product_id,
+                SampleTransaction.is_reversed.is_(False),
+                SampleTransaction.reversed_transaction_id.is_(None),
+                SampleTransaction.transaction_date >= period_start,
+            )
+        )
+        if period_end:
+            q = q.filter(SampleTransaction.transaction_date <= period_end)
+
+        result = q.scalar()
+        return Decimal(str(result)) if result else Decimal("0")
+
+    @staticmethod
+    def get_quota_status(
+        db: Session,
+        hcp_id: uuid.UUID,
+        product_id: uuid.UUID,
+    ) -> Dict[str, Any]:
+        now = datetime.now(timezone.utc)
+        policy = (
+            db.query(SampleQuotaPolicy)
+            .filter(
+                SampleQuotaPolicy.hcp_id == hcp_id,
+                SampleQuotaPolicy.product_id == product_id,
+                SampleQuotaPolicy.status == "active",
+                SampleQuotaPolicy.period_start <= now,
+            )
+            .order_by(SampleQuotaPolicy.period_start.desc())
+            .first()
+        )
+        if not policy:
+            return {
+                "hcp_id": str(hcp_id),
+                "product_id": str(product_id),
+                "has_policy": False,
+                "allowed_quantity": Decimal("0"),
+                "consumed_quantity": Decimal("0"),
+                "remaining_quantity": Decimal("0"),
+                "consumed_pct": 0,
+                "period_start": None,
+                "period_end": None,
+                "period_type": None,
+            }
+
+        consumed = QuotaService.consumed_quantity(db, policy, now)
+        allowed = Decimal(str(policy.allowed_quantity))
+        remaining = max(Decimal("0"), allowed - consumed)
+        pct = int(min(100, (consumed / allowed * 100).to_integral_value())) if allowed > 0 else 0
+        period_start, period_end = QuotaService._effective_period(policy, now)
+
+        return {
+            "hcp_id": str(hcp_id),
+            "product_id": str(product_id),
+            "has_policy": True,
+            "allowed_quantity": allowed,
+            "consumed_quantity": consumed,
+            "remaining_quantity": remaining,
+            "consumed_pct": pct,
+            "period_start": period_start,
+            "period_end": period_end,
+            "period_type": policy.period_type,
+        }
+
+    @staticmethod
+    def create_policy(
+        db: Session, payload: QuotaPolicyCreate, current_user: User
+    ) -> SampleQuotaPolicy:
+        if current_user.role != "admin":
+            raise HTTPException(status_code=403, detail="Only admins can manage quota policies")
+
+        # Check for overlapping active policy
+        overlap = (
+            db.query(SampleQuotaPolicy)
+            .filter(
+                SampleQuotaPolicy.hcp_id == payload.hcp_id,
+                SampleQuotaPolicy.product_id == payload.product_id,
+                SampleQuotaPolicy.status == "active",
+                SampleQuotaPolicy.period_start <= (payload.period_end or datetime(2099, 12, 31, tzinfo=timezone.utc)),
+            )
+            .first()
+        )
+        if overlap:
+            raise HTTPException(status_code=409, detail="An active quota policy already exists for this HCP+Product in the specified period")
+
+        policy = SampleQuotaPolicy(
+            hcp_id=payload.hcp_id,
+            product_id=payload.product_id,
+            allowed_quantity=payload.allowed_quantity,
+            base_unit=payload.base_unit,
+            period_type=payload.period_type,
+            period_start=payload.period_start,
+            period_end=payload.period_end,
+            status="active",
+            version=1,
+            notes=payload.notes,
+            created_by_id=current_user.id,
+            created_at=datetime.now(timezone.utc),
+            updated_at=datetime.now(timezone.utc),
+        )
+        db.add(policy)
+        db.flush()
+        log_action(
+            db=db,
+            action="quota_policy_created",
+            actor_id=current_user.id,
+            target_type="SampleQuotaPolicy",
+            target_id=str(policy.id),
+            new_value={"hcp_id": str(payload.hcp_id), "product_id": str(payload.product_id)},
+        )
+        db.flush()
+        return policy
+
+    @staticmethod
+    def update_policy(
+        db: Session, policy_id: uuid.UUID, payload: QuotaPolicyUpdate, current_user: User
+    ) -> SampleQuotaPolicy:
+        if current_user.role != "admin":
+            raise HTTPException(status_code=403, detail="Only admins can manage quota policies")
+        policy = db.query(SampleQuotaPolicy).filter(SampleQuotaPolicy.id == policy_id).first()
+        if not policy:
+            raise HTTPException(status_code=404, detail="Quota policy not found")
+
+        if payload.allowed_quantity is not None:
+            policy.allowed_quantity = payload.allowed_quantity
+        if payload.period_type is not None:
+            policy.period_type = payload.period_type
+        if payload.period_start is not None:
+            policy.period_start = payload.period_start
+        if payload.period_end is not None:
+            policy.period_end = payload.period_end
+        if payload.status is not None:
+            policy.status = payload.status
+        if payload.notes is not None:
+            policy.notes = payload.notes
+        policy.version = int(policy.version) + 1
+        policy.updated_at = datetime.now(timezone.utc)
+        db.flush()
+        return policy
+
+
+# ─── Sample Service ───────────────────────────────────────────────────────────
+
+class SampleService:
+
+    @staticmethod
+    def _enrich_txn(txn: SampleTransaction) -> Dict[str, Any]:
+        return {
+            "id": str(txn.id),
+            "transaction_code": txn.transaction_code,
+            "hcp_id": str(txn.hcp_id),
+            "hcp_name": txn.hcp.full_name if txn.hcp else None,
+            "product_id": str(txn.product_id),
+            "product_name": txn.product.name if txn.product else None,
+            "product_name_ar": txn.product.name_ar if txn.product else None,
+            "batch_id": str(txn.batch_id) if txn.batch_id else None,
+            "batch_number": txn.batch.batch_number if txn.batch else None,
+            "batch_expiry": str(txn.batch.expiry_date) if txn.batch and txn.batch.expiry_date else None,
+            "warehouse_id": str(txn.warehouse_id),
+            "warehouse_name": txn.warehouse.name if txn.warehouse else None,
+            "issued_by_id": str(txn.issued_by_id),
+            "issued_by_name": txn.issued_by.full_name if txn.issued_by else None,
+            "visit_id": str(txn.visit_id) if txn.visit_id else None,
+            "packaging_id": str(txn.packaging_id) if txn.packaging_id else None,
+            "package_quantity": txn.package_quantity,
+            "quantity": txn.quantity,
+            "base_unit": txn.base_unit,
+            "stock_movement_id": str(txn.stock_movement_id) if txn.stock_movement_id else None,
+            "is_reversed": txn.is_reversed,
+            "reversal_transaction_id": str(txn.reversal_transaction_id) if txn.reversal_transaction_id else None,
+            "reversed_transaction_id": str(txn.reversed_transaction_id) if txn.reversed_transaction_id else None,
+            "quota_policy_id": str(txn.quota_policy_id) if txn.quota_policy_id else None,
+            "notes": txn.notes,
+            "transaction_date": txn.transaction_date,
+            "created_at": txn.created_at,
+        }
+
+    @staticmethod
+    def _load_txn(db: Session, txn_id: uuid.UUID) -> SampleTransaction:
+        txn = (
+            db.query(SampleTransaction)
+            .options(
+                selectinload(SampleTransaction.hcp),
+                selectinload(SampleTransaction.product),
+                selectinload(SampleTransaction.batch),
+                selectinload(SampleTransaction.warehouse),
+                selectinload(SampleTransaction.issued_by),
+            )
+            .filter(SampleTransaction.id == txn_id)
+            .first()
+        )
+        if not txn:
+            raise HTTPException(status_code=404, detail="Sample transaction not found")
+        return txn
+
+    @staticmethod
+    def distribute(
+        db: Session,
+        payload: SampleDistributeRequest,
+        current_user: User,
+    ) -> Dict[str, Any]:
+        """
+        Record a sample distribution:
+        1. Validate HCP, product, warehouse, batch (if supplied).
+        2. Check quota (SELECT FOR UPDATE on balance row).
+        3. Idempotency guard.
+        4. Issue stock via InventoryService (creates StockMovement + updates StockBalance).
+        5. Create SampleTransaction linked to that StockMovement.
+        6. Update visit.samples_quantity if visit_id supplied.
+        All in one DB transaction — caller must commit.
+        """
+        from app.services.inventory_service import InventoryService
+
+        # ── Idempotency ──────────────────────────────────────────────────────
+        if payload.idempotency_key:
+            existing = (
+                db.query(SampleTransaction)
+                .filter(SampleTransaction.idempotency_key == payload.idempotency_key)
+                .first()
+            )
+            if existing:
+                return SampleService._enrich_txn(SampleService._load_txn(db, existing.id))
+
+        # ── Validate entities ────────────────────────────────────────────────
+        hcp = db.query(HCP).filter(HCP.id == payload.hcp_id, HCP.is_active.is_(True)).first()
+        if not hcp:
+            raise HTTPException(status_code=404, detail="HCP not found or inactive")
+
+        product = db.query(Product).filter(Product.id == payload.product_id, Product.is_active.is_(True)).first()
+        if not product:
+            raise HTTPException(status_code=404, detail="Product not found or inactive")
+
+        warehouse = db.query(Warehouse).filter(Warehouse.id == payload.warehouse_id).first()
+        if not warehouse:
+            raise HTTPException(status_code=404, detail="Warehouse not found")
+
+        # ── Batch validation ─────────────────────────────────────────────────
+        batch: Optional[Batch] = None
+        if payload.batch_id:
+            batch = (
+                db.query(Batch)
+                .filter(Batch.id == payload.batch_id, Batch.product_id == payload.product_id)
+                .with_for_update()
+                .first()
+            )
+            if not batch:
+                raise HTTPException(status_code=404, detail="Batch not found for this product")
+            from datetime import date as date_type
+            if batch.expiry_date < date_type.today():
+                raise HTTPException(status_code=400, detail=f"Batch {batch.batch_number} is expired (expiry: {batch.expiry_date})")
+            if batch.status != "healthy":
+                raise HTTPException(status_code=400, detail=f"Batch {batch.batch_number} is not in healthy status ({batch.status})")
+
+        # ── Packaging / base units resolution ────────────────────────────────
+        base_qty, base_unit = InventoryService.convert_to_base_units(
+            db, payload.product_id, payload.packaging_id, Decimal(str(payload.package_quantity))
+        )
+
+        # ── Quota check (FOR UPDATE to prevent race condition) ───────────────
+        now = datetime.now(timezone.utc)
+        active_policy = (
+            db.query(SampleQuotaPolicy)
+            .filter(
+                SampleQuotaPolicy.hcp_id == payload.hcp_id,
+                SampleQuotaPolicy.product_id == payload.product_id,
+                SampleQuotaPolicy.status == "active",
+                SampleQuotaPolicy.period_start <= now,
+            )
+            .order_by(SampleQuotaPolicy.period_start.desc())
+            .with_for_update()
+            .first()
+        )
+
+        quota_policy_id: Optional[uuid.UUID] = None
+        if active_policy:
+            consumed = QuotaService.consumed_quantity(db, active_policy, now)
+            allowed = Decimal(str(active_policy.allowed_quantity))
+            remaining = allowed - consumed
+            if base_qty > remaining:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"Quota exceeded for {product.name} → {hcp.full_name}. "
+                        f"Allowed: {allowed}, Consumed: {consumed}, Remaining: {remaining}, Requested: {base_qty}"
+                    ),
+                )
+            quota_policy_id = active_policy.id
+
+        # ── Issue stock inline (reuse InventoryService helpers, skip auto-commit) ──
+        # We replicate the stock deduction logic without calling db.commit() so the
+        # SampleTransaction and StockMovement are created atomically in one transaction.
+        base_qty_check, base_unit_check = base_qty, base_unit
+
+        # Lock source balance FOR UPDATE
+        src_balance = InventoryService.lock_and_get_balance(
+            db, payload.warehouse_id, payload.product_id,
+            batch_id=payload.batch_id, create_if_missing=False
+        )
+        if not src_balance:
+            raise HTTPException(status_code=400, detail="No stock found for this product in the selected warehouse")
+        available = src_balance.quantity - src_balance.reserved_quantity
+        if available < base_qty_check:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Insufficient stock: {available} {src_balance.base_unit} available, {base_qty_check} requested"
+            )
+        src_balance.quantity -= base_qty_check
+        src_balance.updated_at = datetime.now(timezone.utc)
+
+        # Update aggregate (no-batch) balance row if batch was specified
+        if payload.batch_id is not None:
+            agg = InventoryService.lock_and_get_balance(
+                db, payload.warehouse_id, payload.product_id,
+                batch_id=None, create_if_missing=False
+            )
+            if agg:
+                agg.quantity = max(Decimal("0"), agg.quantity - base_qty_check)
+                agg.updated_at = datetime.now(timezone.utc)
+
+        movement = StockMovement(
+            movement_type="issue",
+            product_id=payload.product_id,
+            batch_id=payload.batch_id,
+            packaging_id=payload.packaging_id,
+            source_warehouse_id=payload.warehouse_id,
+            destination_warehouse_id=None,
+            package_quantity=Decimal(str(payload.package_quantity)),
+            quantity=-base_qty_check,  # negative = issue
+            base_unit=base_unit_check,
+            reason=f"Doctor sample issued to {hcp.full_name}",
+            notes=payload.notes,
+            actor_id=current_user.id,
+        )
+        db.add(movement)
+        db.flush()
+
+        # ── Create SampleTransaction ─────────────────────────────────────────
+        txn = SampleTransaction(
+            transaction_code=_next_sample_code(db),
+            hcp_id=payload.hcp_id,
+            product_id=payload.product_id,
+            batch_id=payload.batch_id,
+            warehouse_id=payload.warehouse_id,
+            issued_by_id=current_user.id,
+            visit_id=payload.visit_id,
+            packaging_id=payload.packaging_id,
+            package_quantity=Decimal(str(payload.package_quantity)),
+            quantity=base_qty,
+            base_unit=base_unit,
+            stock_movement_id=movement.id,
+            is_reversed=False,
+            quota_policy_id=quota_policy_id,
+            notes=payload.notes,
+            idempotency_key=payload.idempotency_key,
+            transaction_date=now,
+            created_at=now,
+        )
+        db.add(txn)
+        db.flush()
+
+        # ── Update visit samples_quantity ────────────────────────────────────
+        if payload.visit_id:
+            visit = db.query(Visit).filter(Visit.id == payload.visit_id).first()
+            if visit:
+                visit.samples_quantity = (visit.samples_quantity or Decimal("0")) + base_qty
+                visit.updated_at = now
+
+        log_action(
+            db=db,
+            action="sample_distributed",
+            actor_id=current_user.id,
+            target_type="SampleTransaction",
+            target_id=str(txn.id),
+            new_value={
+                "hcp_id": str(payload.hcp_id),
+                "product_id": str(payload.product_id),
+                "quantity": str(base_qty),
+                "warehouse_id": str(payload.warehouse_id),
+            },
+        )
+        db.flush()
+        return SampleService._enrich_txn(SampleService._load_txn(db, txn.id))
+
+    @staticmethod
+    def reverse_transaction(
+        db: Session,
+        txn_id: uuid.UUID,
+        reason: str,
+        current_user: User,
+    ) -> Dict[str, Any]:
+        """
+        Reverse a sample transaction by creating a compensating stock receipt movement
+        and marking the original transaction as reversed.  The original is never edited.
+        """
+        from app.services.inventory_service import InventoryService
+        from app.schemas.inventory import StockMovementReceiptCreate
+
+        txn = (
+            db.query(SampleTransaction)
+            .filter(SampleTransaction.id == txn_id)
+            .with_for_update()
+            .first()
+        )
+        if not txn:
+            raise HTTPException(status_code=404, detail="Sample transaction not found")
+        if txn.is_reversed:
+            raise HTTPException(status_code=409, detail="Transaction is already reversed")
+
+        # Permission: only admin or the issuing rep can reverse
+        if current_user.role != "admin" and txn.issued_by_id != current_user.id:
+            raise HTTPException(status_code=403, detail="Access denied")
+
+        now = datetime.now(timezone.utc)
+
+        # Create compensating stock receipt inline (no auto-commit)
+        rev_base_qty, rev_base_unit = InventoryService.convert_to_base_units(
+            db, txn.product_id, txn.packaging_id, txn.package_quantity
+        )
+        rev_balance = InventoryService.lock_and_get_balance(
+            db, txn.warehouse_id, txn.product_id,
+            batch_id=txn.batch_id, create_if_missing=True
+        )
+        rev_balance.quantity += rev_base_qty
+        rev_balance.base_unit = rev_base_unit
+        rev_balance.updated_at = now
+        if txn.batch_id is not None:
+            agg_rev = InventoryService.lock_and_get_balance(
+                db, txn.warehouse_id, txn.product_id,
+                batch_id=None, create_if_missing=True
+            )
+            agg_rev.quantity += rev_base_qty
+            agg_rev.base_unit = rev_base_unit
+            agg_rev.updated_at = now
+
+        reversal_movement = StockMovement(
+            movement_type="receipt",
+            product_id=txn.product_id,
+            batch_id=txn.batch_id,
+            packaging_id=txn.packaging_id,
+            source_warehouse_id=None,
+            destination_warehouse_id=txn.warehouse_id,
+            package_quantity=txn.package_quantity,
+            quantity=rev_base_qty,
+            base_unit=rev_base_unit,
+            reason=f"Reversal of sample transaction {txn.transaction_code}: {reason}",
+            notes=reason,
+            reference_number=txn.transaction_code,
+            actor_id=current_user.id,
+        )
+        db.add(reversal_movement)
+        db.flush()
+
+        # Create reversal SampleTransaction
+        reversal_txn = SampleTransaction(
+            transaction_code=_next_sample_code(db),
+            hcp_id=txn.hcp_id,
+            product_id=txn.product_id,
+            batch_id=txn.batch_id,
+            warehouse_id=txn.warehouse_id,
+            issued_by_id=current_user.id,
+            visit_id=txn.visit_id,
+            packaging_id=txn.packaging_id,
+            package_quantity=txn.package_quantity,
+            quantity=txn.quantity,
+            base_unit=txn.base_unit,
+            stock_movement_id=reversal_movement.id,
+            is_reversed=False,
+            reversed_transaction_id=txn.id,
+            quota_policy_id=txn.quota_policy_id,
+            notes=f"Reversal: {reason}",
+            transaction_date=now,
+            created_at=now,
+        )
+        db.add(reversal_txn)
+        db.flush()
+
+        # Mark original as reversed
+        txn.is_reversed = True
+        txn.reversal_transaction_id = reversal_txn.id
+
+        # Adjust visit samples_quantity if applicable
+        if txn.visit_id:
+            visit = db.query(Visit).filter(Visit.id == txn.visit_id).first()
+            if visit:
+                visit.samples_quantity = max(
+                    Decimal("0"),
+                    (visit.samples_quantity or Decimal("0")) - txn.quantity,
+                )
+                visit.updated_at = now
+
+        log_action(
+            db=db,
+            action="sample_reversed",
+            actor_id=current_user.id,
+            target_type="SampleTransaction",
+            target_id=str(txn_id),
+            new_value={"reversal_code": reversal_txn.transaction_code, "reason": reason},
+        )
+        db.flush()
+        return SampleService._enrich_txn(SampleService._load_txn(db, reversal_txn.id))
+
+    @staticmethod
+    def list_transactions(
+        db: Session,
+        current_user: User,
+        hcp_id: Optional[uuid.UUID] = None,
+        product_id: Optional[uuid.UUID] = None,
+        warehouse_id: Optional[uuid.UUID] = None,
+        rep_id: Optional[uuid.UUID] = None,
+        visit_id: Optional[uuid.UUID] = None,
+        include_reversed: bool = False,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        accessible = _accessible_rep_ids(db, current_user)
+        q = (
+            db.query(SampleTransaction)
+            .options(
+                selectinload(SampleTransaction.hcp),
+                selectinload(SampleTransaction.product),
+                selectinload(SampleTransaction.batch),
+                selectinload(SampleTransaction.warehouse),
+                selectinload(SampleTransaction.issued_by),
+            )
+        )
+        if accessible is not None:
+            q = q.filter(SampleTransaction.issued_by_id.in_(accessible))
+        if not include_reversed:
+            q = q.filter(SampleTransaction.is_reversed.is_(False))
+        if hcp_id:
+            q = q.filter(SampleTransaction.hcp_id == hcp_id)
+        if product_id:
+            q = q.filter(SampleTransaction.product_id == product_id)
+        if warehouse_id:
+            q = q.filter(SampleTransaction.warehouse_id == warehouse_id)
+        if rep_id:
+            q = q.filter(SampleTransaction.issued_by_id == rep_id)
+        if visit_id:
+            q = q.filter(SampleTransaction.visit_id == visit_id)
+
+        total = q.count()
+        rows = q.order_by(SampleTransaction.transaction_date.desc()).offset((page - 1) * page_size).limit(page_size).all()
+        return [SampleService._enrich_txn(t) for t in rows], total

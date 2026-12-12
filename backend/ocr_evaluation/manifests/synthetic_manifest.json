@@ -1,0 +1,866 @@
+[
+  {
+    "id": "syn_eng_clean_01",
+    "kind": "clean_english",
+    "image_path": "ocr_evaluation\\manifests\\synthetic_images\\syn_eng_clean_01.png",
+    "mime_type": "image/png",
+    "verified_by": "synthetic_generator",
+    "header": {
+      "order_number": "INV-SYN-1001",
+      "supply_date": "2026-10-12",
+      "customer_name": "Nile Valley Pharmacy",
+      "total_amount": "855.00"
+    },
+    "lines": [
+      {
+        "product_name": "Ciproflox 500mg",
+        "quantity": "10",
+        "unit_price": "45.00",
+        "line_total": "450.00"
+      },
+      {
+        "product_name": "Omeprazole 20mg",
+        "quantity": "9",
+        "unit_price": "45.00",
+        "line_total": "405.00"
+      }
+    ]
+  },
+  {
+    "id": "syn_eng_clean_02",
+    "kind": "clean_english_tax",
+    "image_path": "ocr_evaluation\\manifests\\synthetic_images\\syn_eng_clean_02.png",
+    "mime_type": "image/png",
+    "verified_by": "synthetic_generator",
+    "header": {
+      "order_number": "INV-SYN-1002",
+      "supply_date": "2026-10-18",
+      "customer_name": "Cairo Care Hospital",
+      "total_amount": "1368.00"
+    },
+    "lines": [
+      {
+        "product_name": "Azithromycin 500mg",
+        "quantity": "12",
+        "unit_price": "60.00",
+        "line_total": "720.00"
+      },
+      {
+        "product_name": "Metformin 850mg",
+        "quantity": "16",
+        "unit_price": "30.00",
+        "line_total": "480.00"
+      }
+    ]
+  },
+  {
+    "id": "syn_eng_rot_noisy_01",
+    "kind": "rotated_noisy_english",
+    "image_path": "ocr_evaluation\\manifests\\synthetic_images\\syn_eng_rot_noisy_01.jpg",
+    "mime_type": "image/jpeg",
+    "verified_by": "synthetic_generator",
+    "header": {
+      "order_number": "INV-SYN-2001",
+      "supply_date": "2026-11-02",
+      "customer_name": "Alexandria Med Center",
+      "total_amount": "960.00"
+    },
+    "lines": [
+      {
+        "product_name": "Losartan 50mg",
+        "quantity": "12",
+        "unit_price": "50.00",
+        "line_total": "600.00"
+      },
+      {
+        "product_name": "Atorvastatin 20mg",
+        "quantity": "8",
+        "unit_price": "45.00",
+        "line_total": "360.00"
+      }
+    ]
+  },
+  {
+    "id": "syn_eng_rot_blur_02",
+    "kind": "rotated_blurred_english",
+    "image_path": "ocr_evaluation\\manifests\\synthetic_images\\syn_eng_rot_blur_02.jpg",
+    "mime_type": "image/jpeg",
+    "verified_by": "synthetic_generator",
+    "header": {
+      "order_number": "INV-SYN-2002",
+      "supply_date": "2026-11-09",
+      "customer_name": "Delta Health Clinic",
+      "total_amount": "750.00"
+    },
+    "lines": [
+      {
+        "product_name": "Paracetamol 500mg",
+        "quantity": "15",
+        "unit_price": "20.00",
+        "line_total": "300.00"
+      },
+      {
+        "product_name": "Cetirizine 10mg",
+        "quantity": "18",
+        "unit_price": "25.00",
+        "line_total": "450.00"
+      }
+    ]
+  },
+  {
+    "id": "syn_ar_clean_01",
+    "kind": "clean_arabic",
+    "image_path": "ocr_evaluation\\manifests\\synthetic_images\\syn_ar_clean_01.png",
+    "mime_type": "image/png",
+    "verified_by": "synthetic_generator",
+    "header": {
+      "order_number": "FAT-SYN-3001",
+      "supply_date": "2026-11-22",
+      "customer_name": "صيدلية النور",
+      "total_amount": "1250.00"
+    },
+    "lines": [
+      {
+        "product_name": "كونكور 5 مجم",
+        "quantity": "10",
+        "unit_price": "80.00",
+        "line_total": "800.00"
+      },
+      {
+        "product_name": "نيكسيوم 40 مجم",
+        "quantity": "5",
+        "unit_price": "90.00",
+        "line_total": "450.00"
+      }
+    ]
+  },
+  {
+    "id": "syn_ar_rot_02",
+    "kind": "rotated_arabic",
+    "image_path": "ocr_evaluation\\manifests\\synthetic_images\\syn_ar_rot_02.jpg",
+    "mime_type": "image/jpeg",
+    "verified_by": "synthetic_generator",
+    "header": {
+      "order_number": "FAT-SYN-3002",
+      "supply_date": "2026-11-28",
+      "customer_name": "مستشفى السلام",
+      "total_amount": "640.00"
+    },
+    "lines": [
+      {
+        "product_name": "اوجمنتين 1 جم",
+        "quantity": "4",
+        "unit_price": "110.00",
+        "line_total": "440.00"
+      },
+      {
+        "product_name": "كتافلام 50 مجم",
+        "quantity": "4",
+        "unit_price": "50.00",
+        "line_total": "200.00"
+      }
+    ]
+  },
+  {
+    "id": "syn_eng_clean_01_lowres_1280_0",
+    "kind": "clean_english",
+    "image_path": "ocr_evaluation\\manifests\\synthetic_images\\syn_eng_clean_01_lowres_1280_0.jpg",
+    "mime_type": "image/jpeg",
+    "verified_by": "synthetic_generator",
+    "header": {
+      "order_number": "INV-SYN-1001",
+      "supply_date": "2026-10-12",
+      "customer_name": "Nile Valley Pharmacy",
+      "total_amount": "855.00"
+    },
+    "lines": [
+      {
+        "product_name": "Ciproflox 500mg",
+        "quantity": "10",
+        "unit_price": "45.00",
+        "line_total": "450.00"
+      },
+      {
+        "product_name": "Omeprazole 20mg",
+        "quantity": "9",
+        "unit_price": "45.00",
+        "line_total": "405.00"
+      }
+    ]
+  },
+  {
+    "id": "syn_eng_clean_02_lowres_1280_1",
+    "kind": "clean_english_tax",
+    "image_path": "ocr_evaluation\\manifests\\synthetic_images\\syn_eng_clean_02_lowres_1280_1.jpg",
+    "mime_type": "image/jpeg",
+    "verified_by": "synthetic_generator",
+    "header": {
+      "order_number": "INV-SYN-1002",
+      "supply_date": "2026-10-18",
+      "customer_name": "Cairo Care Hospital",
+      "total_amount": "1368.00"
+    },
+    "lines": [
+      {
+        "product_name": "Azithromycin 500mg",
+        "quantity": "12",
+        "unit_price": "60.00",
+        "line_total": "720.00"
+      },
+      {
+        "product_name": "Metformin 850mg",
+        "quantity": "16",
+        "unit_price": "30.00",
+        "line_total": "480.00"
+      }
+    ]
+  },
+  {
+    "id": "syn_eng_rot_noisy_01_lowres_1280_2",
+    "kind": "rotated_noisy_english",
+    "image_path": "ocr_evaluation\\manifests\\synthetic_images\\syn_eng_rot_noisy_01_lowres_1280_2.jpg",
+    "mime_type": "image/jpeg",
+    "verified_by": "synthetic_generator",
+    "header": {
+      "order_number": "INV-SYN-2001",
+      "supply_date": "2026-11-02",
+      "customer_name": "Alexandria Med Center",
+      "total_amount": "960.00"
+    },
+    "lines": [
+      {
+        "product_name": "Losartan 50mg",
+        "quantity": "12",
+        "unit_price": "50.00",
+        "line_total": "600.00"
+      },
+      {
+        "product_name": "Atorvastatin 20mg",
+        "quantity": "8",
+        "unit_price": "45.00",
+        "line_total": "360.00"
+      }
+    ]
+  },
+  {
+    "id": "syn_eng_rot_blur_02_lowres_1280_3",
+    "kind": "rotated_blurred_english",
+    "image_path": "ocr_evaluation\\manifests\\synthetic_images\\syn_eng_rot_blur_02_lowres_1280_3.jpg",
+    "mime_type": "image/jpeg",
+    "verified_by": "synthetic_generator",
+    "header": {
+      "order_number": "INV-SYN-2002",
+      "supply_date": "2026-11-09",
+      "customer_name": "Delta Health Clinic",
+      "total_amount": "750.00"
+    },
+    "lines": [
+      {
+        "product_name": "Paracetamol 500mg",
+        "quantity": "15",
+        "unit_price": "20.00",
+        "line_total": "300.00"
+      },
+      {
+        "product_name": "Cetirizine 10mg",
+        "quantity": "18",
+        "unit_price": "25.00",
+        "line_total": "450.00"
+      }
+    ]
+  },
+  {
+    "id": "syn_ar_clean_01_lowres_1280_4",
+    "kind": "clean_arabic",
+    "image_path": "ocr_evaluation\\manifests\\synthetic_images\\syn_ar_clean_01_lowres_1280_4.jpg",
+    "mime_type": "image/jpeg",
+    "verified_by": "synthetic_generator",
+    "header": {
+      "order_number": "FAT-SYN-3001",
+      "supply_date": "2026-11-22",
+      "customer_name": "صيدلية النور",
+      "total_amount": "1250.00"
+    },
+    "lines": [
+      {
+        "product_name": "كونكور 5 مجم",
+        "quantity": "10",
+        "unit_price": "80.00",
+        "line_total": "800.00"
+      },
+      {
+        "product_name": "نيكسيوم 40 مجم",
+        "quantity": "5",
+        "unit_price": "90.00",
+        "line_total": "450.00"
+      }
+    ]
+  },
+  {
+    "id": "syn_ar_rot_02_lowres_1280_5",
+    "kind": "rotated_arabic",
+    "image_path": "ocr_evaluation\\manifests\\synthetic_images\\syn_ar_rot_02_lowres_1280_5.jpg",
+    "mime_type": "image/jpeg",
+    "verified_by": "synthetic_generator",
+    "header": {
+      "order_number": "FAT-SYN-3002",
+      "supply_date": "2026-11-28",
+      "customer_name": "مستشفى السلام",
+      "total_amount": "640.00"
+    },
+    "lines": [
+      {
+        "product_name": "اوجمنتين 1 جم",
+        "quantity": "4",
+        "unit_price": "110.00",
+        "line_total": "440.00"
+      },
+      {
+        "product_name": "كتافلام 50 مجم",
+        "quantity": "4",
+        "unit_price": "50.00",
+        "line_total": "200.00"
+      }
+    ]
+  },
+  {
+    "id": "syn_eng_clean_01_rot_2deg_6",
+    "kind": "clean_english",
+    "image_path": "ocr_evaluation\\manifests\\synthetic_images\\syn_eng_clean_01_rot_2deg_6.jpg",
+    "mime_type": "image/jpeg",
+    "verified_by": "synthetic_generator",
+    "header": {
+      "order_number": "INV-SYN-1001",
+      "supply_date": "2026-10-12",
+      "customer_name": "Nile Valley Pharmacy",
+      "total_amount": "855.00"
+    },
+    "lines": [
+      {
+        "product_name": "Ciproflox 500mg",
+        "quantity": "10",
+        "unit_price": "45.00",
+        "line_total": "450.00"
+      },
+      {
+        "product_name": "Omeprazole 20mg",
+        "quantity": "9",
+        "unit_price": "45.00",
+        "line_total": "405.00"
+      }
+    ]
+  },
+  {
+    "id": "syn_eng_clean_02_rot_2deg_7",
+    "kind": "clean_english_tax",
+    "image_path": "ocr_evaluation\\manifests\\synthetic_images\\syn_eng_clean_02_rot_2deg_7.jpg",
+    "mime_type": "image/jpeg",
+    "verified_by": "synthetic_generator",
+    "header": {
+      "order_number": "INV-SYN-1002",
+      "supply_date": "2026-10-18",
+      "customer_name": "Cairo Care Hospital",
+      "total_amount": "1368.00"
+    },
+    "lines": [
+      {
+        "product_name": "Azithromycin 500mg",
+        "quantity": "12",
+        "unit_price": "60.00",
+        "line_total": "720.00"
+      },
+      {
+        "product_name": "Metformin 850mg",
+        "quantity": "16",
+        "unit_price": "30.00",
+        "line_total": "480.00"
+      }
+    ]
+  },
+  {
+    "id": "syn_eng_rot_noisy_01_rot_2deg_8",
+    "kind": "rotated_noisy_english",
+    "image_path": "ocr_evaluation\\manifests\\synthetic_images\\syn_eng_rot_noisy_01_rot_2deg_8.jpg",
+    "mime_type": "image/jpeg",
+    "verified_by": "synthetic_generator",
+    "header": {
+      "order_number": "INV-SYN-2001",
+      "supply_date": "2026-11-02",
+      "customer_name": "Alexandria Med Center",
+      "total_amount": "960.00"
+    },
+    "lines": [
+      {
+        "product_name": "Losartan 50mg",
+        "quantity": "12",
+        "unit_price": "50.00",
+        "line_total": "600.00"
+      },
+      {
+        "product_name": "Atorvastatin 20mg",
+        "quantity": "8",
+        "unit_price": "45.00",
+        "line_total": "360.00"
+      }
+    ]
+  },
+  {
+    "id": "syn_eng_rot_blur_02_rot_2deg_9",
+    "kind": "rotated_blurred_english",
+    "image_path": "ocr_evaluation\\manifests\\synthetic_images\\syn_eng_rot_blur_02_rot_2deg_9.jpg",
+    "mime_type": "image/jpeg",
+    "verified_by": "synthetic_generator",
+    "header": {
+      "order_number": "INV-SYN-2002",
+      "supply_date": "2026-11-09",
+      "customer_name": "Delta Health Clinic",
+      "total_amount": "750.00"
+    },
+    "lines": [
+      {
+        "product_name": "Paracetamol 500mg",
+        "quantity": "15",
+        "unit_price": "20.00",
+        "line_total": "300.00"
+      },
+      {
+        "product_name": "Cetirizine 10mg",
+        "quantity": "18",
+        "unit_price": "25.00",
+        "line_total": "450.00"
+      }
+    ]
+  },
+  {
+    "id": "syn_ar_clean_01_rot_2deg_10",
+    "kind": "clean_arabic",
+    "image_path": "ocr_evaluation\\manifests\\synthetic_images\\syn_ar_clean_01_rot_2deg_10.jpg",
+    "mime_type": "image/jpeg",
+    "verified_by": "synthetic_generator",
+    "header": {
+      "order_number": "FAT-SYN-3001",
+      "supply_date": "2026-11-22",
+      "customer_name": "صيدلية النور",
+      "total_amount": "1250.00"
+    },
+    "lines": [
+      {
+        "product_name": "كونكور 5 مجم",
+        "quantity": "10",
+        "unit_price": "80.00",
+        "line_total": "800.00"
+      },
+      {
+        "product_name": "نيكسيوم 40 مجم",
+        "quantity": "5",
+        "unit_price": "90.00",
+        "line_total": "450.00"
+      }
+    ]
+  },
+  {
+    "id": "syn_ar_rot_02_rot_2deg_11",
+    "kind": "rotated_arabic",
+    "image_path": "ocr_evaluation\\manifests\\synthetic_images\\syn_ar_rot_02_rot_2deg_11.jpg",
+    "mime_type": "image/jpeg",
+    "verified_by": "synthetic_generator",
+    "header": {
+      "order_number": "FAT-SYN-3002",
+      "supply_date": "2026-11-28",
+      "customer_name": "مستشفى السلام",
+      "total_amount": "640.00"
+    },
+    "lines": [
+      {
+        "product_name": "اوجمنتين 1 جم",
+        "quantity": "4",
+        "unit_price": "110.00",
+        "line_total": "440.00"
+      },
+      {
+        "product_name": "كتافلام 50 مجم",
+        "quantity": "4",
+        "unit_price": "50.00",
+        "line_total": "200.00"
+      }
+    ]
+  },
+  {
+    "id": "syn_eng_clean_01_blur_rot_12",
+    "kind": "clean_english",
+    "image_path": "ocr_evaluation\\manifests\\synthetic_images\\syn_eng_clean_01_blur_rot_12.jpg",
+    "mime_type": "image/jpeg",
+    "verified_by": "synthetic_generator",
+    "header": {
+      "order_number": "INV-SYN-1001",
+      "supply_date": "2026-10-12",
+      "customer_name": "Nile Valley Pharmacy",
+      "total_amount": "855.00"
+    },
+    "lines": [
+      {
+        "product_name": "Ciproflox 500mg",
+        "quantity": "10",
+        "unit_price": "45.00",
+        "line_total": "450.00"
+      },
+      {
+        "product_name": "Omeprazole 20mg",
+        "quantity": "9",
+        "unit_price": "45.00",
+        "line_total": "405.00"
+      }
+    ]
+  },
+  {
+    "id": "syn_eng_clean_02_blur_rot_13",
+    "kind": "clean_english_tax",
+    "image_path": "ocr_evaluation\\manifests\\synthetic_images\\syn_eng_clean_02_blur_rot_13.jpg",
+    "mime_type": "image/jpeg",
+    "verified_by": "synthetic_generator",
+    "header": {
+      "order_number": "INV-SYN-1002",
+      "supply_date": "2026-10-18",
+      "customer_name": "Cairo Care Hospital",
+      "total_amount": "1368.00"
+    },
+    "lines": [
+      {
+        "product_name": "Azithromycin 500mg",
+        "quantity": "12",
+        "unit_price": "60.00",
+        "line_total": "720.00"
+      },
+      {
+        "product_name": "Metformin 850mg",
+        "quantity": "16",
+        "unit_price": "30.00",
+        "line_total": "480.00"
+      }
+    ]
+  },
+  {
+    "id": "syn_eng_rot_noisy_01_blur_rot_14",
+    "kind": "rotated_noisy_english",
+    "image_path": "ocr_evaluation\\manifests\\synthetic_images\\syn_eng_rot_noisy_01_blur_rot_14.jpg",
+    "mime_type": "image/jpeg",
+    "verified_by": "synthetic_generator",
+    "header": {
+      "order_number": "INV-SYN-2001",
+      "supply_date": "2026-11-02",
+      "customer_name": "Alexandria Med Center",
+      "total_amount": "960.00"
+    },
+    "lines": [
+      {
+        "product_name": "Losartan 50mg",
+        "quantity": "12",
+        "unit_price": "50.00",
+        "line_total": "600.00"
+      },
+      {
+        "product_name": "Atorvastatin 20mg",
+        "quantity": "8",
+        "unit_price": "45.00",
+        "line_total": "360.00"
+      }
+    ]
+  },
+  {
+    "id": "syn_eng_rot_blur_02_blur_rot_15",
+    "kind": "rotated_blurred_english",
+    "image_path": "ocr_evaluation\\manifests\\synthetic_images\\syn_eng_rot_blur_02_blur_rot_15.jpg",
+    "mime_type": "image/jpeg",
+    "verified_by": "synthetic_generator",
+    "header": {
+      "order_number": "INV-SYN-2002",
+      "supply_date": "2026-11-09",
+      "customer_name": "Delta Health Clinic",
+      "total_amount": "750.00"
+    },
+    "lines": [
+      {
+        "product_name": "Paracetamol 500mg",
+        "quantity": "15",
+        "unit_price": "20.00",
+        "line_total": "300.00"
+      },
+      {
+        "product_name": "Cetirizine 10mg",
+        "quantity": "18",
+        "unit_price": "25.00",
+        "line_total": "450.00"
+      }
+    ]
+  },
+  {
+    "id": "syn_ar_clean_01_blur_rot_16",
+    "kind": "clean_arabic",
+    "image_path": "ocr_evaluation\\manifests\\synthetic_images\\syn_ar_clean_01_blur_rot_16.jpg",
+    "mime_type": "image/jpeg",
+    "verified_by": "synthetic_generator",
+    "header": {
+      "order_number": "FAT-SYN-3001",
+      "supply_date": "2026-11-22",
+      "customer_name": "صيدلية النور",
+      "total_amount": "1250.00"
+    },
+    "lines": [
+      {
+        "product_name": "كونكور 5 مجم",
+        "quantity": "10",
+        "unit_price": "80.00",
+        "line_total": "800.00"
+      },
+      {
+        "product_name": "نيكسيوم 40 مجم",
+        "quantity": "5",
+        "unit_price": "90.00",
+        "line_total": "450.00"
+      }
+    ]
+  },
+  {
+    "id": "syn_ar_rot_02_blur_rot_17",
+    "kind": "rotated_arabic",
+    "image_path": "ocr_evaluation\\manifests\\synthetic_images\\syn_ar_rot_02_blur_rot_17.jpg",
+    "mime_type": "image/jpeg",
+    "verified_by": "synthetic_generator",
+    "header": {
+      "order_number": "FAT-SYN-3002",
+      "supply_date": "2026-11-28",
+      "customer_name": "مستشفى السلام",
+      "total_amount": "640.00"
+    },
+    "lines": [
+      {
+        "product_name": "اوجمنتين 1 جم",
+        "quantity": "4",
+        "unit_price": "110.00",
+        "line_total": "440.00"
+      },
+      {
+        "product_name": "كتافلام 50 مجم",
+        "quantity": "4",
+        "unit_price": "50.00",
+        "line_total": "200.00"
+      }
+    ]
+  },
+  {
+    "id": "syn_eng_clean_01_noisy_jpeg_18",
+    "kind": "clean_english",
+    "image_path": "ocr_evaluation\\manifests\\synthetic_images\\syn_eng_clean_01_noisy_jpeg_18.jpg",
+    "mime_type": "image/jpeg",
+    "verified_by": "synthetic_generator",
+    "header": {
+      "order_number": "INV-SYN-1001",
+      "supply_date": "2026-10-12",
+      "customer_name": "Nile Valley Pharmacy",
+      "total_amount": "855.00"
+    },
+    "lines": [
+      {
+        "product_name": "Ciproflox 500mg",
+        "quantity": "10",
+        "unit_price": "45.00",
+        "line_total": "450.00"
+      },
+      {
+        "product_name": "Omeprazole 20mg",
+        "quantity": "9",
+        "unit_price": "45.00",
+        "line_total": "405.00"
+      }
+    ]
+  },
+  {
+    "id": "syn_eng_clean_02_noisy_jpeg_19",
+    "kind": "clean_english_tax",
+    "image_path": "ocr_evaluation\\manifests\\synthetic_images\\syn_eng_clean_02_noisy_jpeg_19.jpg",
+    "mime_type": "image/jpeg",
+    "verified_by": "synthetic_generator",
+    "header": {
+      "order_number": "INV-SYN-1002",
+      "supply_date": "2026-10-18",
+      "customer_name": "Cairo Care Hospital",
+      "total_amount": "1368.00"
+    },
+    "lines": [
+      {
+        "product_name": "Azithromycin 500mg",
+        "quantity": "12",
+        "unit_price": "60.00",
+        "line_total": "720.00"
+      },
+      {
+        "product_name": "Metformin 850mg",
+        "quantity": "16",
+        "unit_price": "30.00",
+        "line_total": "480.00"
+      }
+    ]
+  },
+  {
+    "id": "syn_eng_rot_noisy_01_noisy_jpeg_20",
+    "kind": "rotated_noisy_english",
+    "image_path": "ocr_evaluation\\manifests\\synthetic_images\\syn_eng_rot_noisy_01_noisy_jpeg_20.jpg",
+    "mime_type": "image/jpeg",
+    "verified_by": "synthetic_generator",
+    "header": {
+      "order_number": "INV-SYN-2001",
+      "supply_date": "2026-11-02",
+      "customer_name": "Alexandria Med Center",
+      "total_amount": "960.00"
+    },
+    "lines": [
+      {
+        "product_name": "Losartan 50mg",
+        "quantity": "12",
+        "unit_price": "50.00",
+        "line_total": "600.00"
+      },
+      {
+        "product_name": "Atorvastatin 20mg",
+        "quantity": "8",
+        "unit_price": "45.00",
+        "line_total": "360.00"
+      }
+    ]
+  },
+  {
+    "id": "syn_eng_rot_blur_02_noisy_jpeg_21",
+    "kind": "rotated_blurred_english",
+    "image_path": "ocr_evaluation\\manifests\\synthetic_images\\syn_eng_rot_blur_02_noisy_jpeg_21.jpg",
+    "mime_type": "image/jpeg",
+    "verified_by": "synthetic_generator",
+    "header": {
+      "order_number": "INV-SYN-2002",
+      "supply_date": "2026-11-09",
+      "customer_name": "Delta Health Clinic",
+      "total_amount": "750.00"
+    },
+    "lines": [
+      {
+        "product_name": "Paracetamol 500mg",
+        "quantity": "15",
+        "unit_price": "20.00",
+        "line_total": "300.00"
+      },
+      {
+        "product_name": "Cetirizine 10mg",
+        "quantity": "18",
+        "unit_price": "25.00",
+        "line_total": "450.00"
+      }
+    ]
+  },
+  {
+    "id": "syn_ar_clean_01_noisy_jpeg_22",
+    "kind": "clean_arabic",
+    "image_path": "ocr_evaluation\\manifests\\synthetic_images\\syn_ar_clean_01_noisy_jpeg_22.jpg",
+    "mime_type": "image/jpeg",
+    "verified_by": "synthetic_generator",
+    "header": {
+      "order_number": "FAT-SYN-3001",
+      "supply_date": "2026-11-22",
+      "customer_name": "صيدلية النور",
+      "total_amount": "1250.00"
+    },
+    "lines": [
+      {
+        "product_name": "كونكور 5 مجم",
+        "quantity": "10",
+        "unit_price": "80.00",
+        "line_total": "800.00"
+      },
+      {
+        "product_name": "نيكسيوم 40 مجم",
+        "quantity": "5",
+        "unit_price": "90.00",
+        "line_total": "450.00"
+      }
+    ]
+  },
+  {
+    "id": "syn_ar_rot_02_noisy_jpeg_23",
+    "kind": "rotated_arabic",
+    "image_path": "ocr_evaluation\\manifests\\synthetic_images\\syn_ar_rot_02_noisy_jpeg_23.jpg",
+    "mime_type": "image/jpeg",
+    "verified_by": "synthetic_generator",
+    "header": {
+      "order_number": "FAT-SYN-3002",
+      "supply_date": "2026-11-28",
+      "customer_name": "مستشفى السلام",
+      "total_amount": "640.00"
+    },
+    "lines": [
+      {
+        "product_name": "اوجمنتين 1 جم",
+        "quantity": "4",
+        "unit_price": "110.00",
+        "line_total": "440.00"
+      },
+      {
+        "product_name": "كتافلام 50 مجم",
+        "quantity": "4",
+        "unit_price": "50.00",
+        "line_total": "200.00"
+      }
+    ]
+  },
+  {
+    "id": "syn_eng_clean_01_lowres_1280_24",
+    "kind": "clean_english",
+    "image_path": "ocr_evaluation\\manifests\\synthetic_images\\syn_eng_clean_01_lowres_1280_24.jpg",
+    "mime_type": "image/jpeg",
+    "verified_by": "synthetic_generator",
+    "header": {
+      "order_number": "INV-SYN-1001",
+      "supply_date": "2026-10-12",
+      "customer_name": "Nile Valley Pharmacy",
+      "total_amount": "855.00"
+    },
+    "lines": [
+      {
+        "product_name": "Ciproflox 500mg",
+        "quantity": "10",
+        "unit_price": "45.00",
+        "line_total": "450.00"
+      },
+      {
+        "product_name": "Omeprazole 20mg",
+        "quantity": "9",
+        "unit_price": "45.00",
+        "line_total": "405.00"
+      }
+    ]
+  },
+  {
+    "id": "syn_eng_clean_02_lowres_1280_25",
+    "kind": "clean_english_tax",
+    "image_path": "ocr_evaluation\\manifests\\synthetic_images\\syn_eng_clean_02_lowres_1280_25.jpg",
+    "mime_type": "image/jpeg",
+    "verified_by": "synthetic_generator",
+    "header": {
+      "order_number": "INV-SYN-1002",
+      "supply_date": "2026-10-18",
+      "customer_name": "Cairo Care Hospital",
+      "total_amount": "1368.00"
+    },
+    "lines": [
+      {
+        "product_name": "Azithromycin 500mg",
+        "quantity": "12",
+        "unit_price": "60.00",
+        "line_total": "720.00"
+      },
+      {
+        "product_name": "Metformin 850mg",
+        "quantity": "16",
+        "unit_price": "30.00",
+        "line_total": "480.00"
+      }
+    ]
+  }
+]

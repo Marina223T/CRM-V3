@@ -1,0 +1,68 @@
+{
+  "id": "seqA_02",
+  "synthetic": true,
+  "sequence": {
+    "layout": "A",
+    "warehouse": "A_CONST",
+    "index": 2
+  },
+  "document_type": "فاتورة شراء",
+  "header": {
+    "invoice_number": "51377",
+    "supplier_name": "شركة المثال للأدوية",
+    "supplier_code": "3310",
+    "employee_name": "أ/منى حسن",
+    "invoice_date": "2026-11-22",
+    "print_date": "2026-11-22",
+    "print_time": "14:15:40",
+    "buyer_name": "مخزن العينة لتوزيع الأدوية",
+    "currency": "EGP",
+    "total_amount": "5827.80",
+    "tax_amount": "0.00",
+    "previous_account_balance": "16981.65",
+    "previous_account_balance_side": "دائن",
+    "current_account_balance": "22809.45"
+  },
+  "lines": [
+    {
+      "line_number": 1,
+      "description": "كالسيفيت شراب ١٢٠ مل",
+      "location": "C-07-1",
+      "quantity": "24",
+      "batch_number": "3448",
+      "expiry_date": "2028-11-01",
+      "unit_price": "95.50",
+      "discount_percent": "10",
+      "line_total": "2062.80"
+    },
+    {
+      "line_number": 2,
+      "description": "نيورو بلس أقراص ٣٠ قرص",
+      "location": "A-03-2",
+      "quantity": "10",
+      "batch_number": "2781",
+      "expiry_date": "2027-08-01",
+      "unit_price": "210",
+      "discount_percent": "15",
+      "line_total": "1785"
+    },
+    {
+      "line_number": 3,
+      "description": "زنك ماكس كبسولات ٣٠ كبسولة",
+      "location": "B-15-1",
+      "quantity": "20",
+      "batch_number": "3021",
+      "expiry_date": "2027-02-01",
+      "unit_price": "132",
+      "discount_percent": "25",
+      "line_total": "1980"
+    }
+  ],
+  "degradation": {
+    "long_side": 1280,
+    "quality": 70,
+    "blur": 0.55,
+    "noise": 3.0,
+    "rotate": -0.1
+  }
+}

@@ -1,0 +1,442 @@
+[
+  {
+    "text": "MEDICO TEST PHARMA LTD",
+    "x_min": 16.0,
+    "x_max": 780.0,
+    "y_min": 12.0,
+    "y_max": 68.0,
+    "y_mid": 40.0,
+    "conf": 52.26,
+    "page": 1
+  },
+  {
+    "text": "TAX INVOICE",
+    "x_min": 1940.0,
+    "x_max": 2274.0,
+    "y_min": 28.0,
+    "y_max": 80.0,
+    "y_mid": 54.0,
+    "conf": 68.52,
+    "page": 1
+  },
+  {
+    "text": "Fictional",
+    "x_min": 14.0,
+    "x_max": 134.0,
+    "y_min": 72.0,
+    "y_max": 104.0,
+    "y_mid": 88.0,
+    "conf": 99.7,
+    "page": 1
+  },
+  {
+    "text": "supplier -",
+    "x_min": 128.0,
+    "x_max": 249.0,
+    "y_min": 67.0,
+    "y_max": 115.0,
+    "y_mid": 91.0,
+    "conf": 84.88,
+    "page": 1
+  },
+  {
+    "text": "Sample data only",
+    "x_min": 263.0,
+    "x_max": 499.0,
+    "y_min": 73.0,
+    "y_max": 109.0,
+    "y_mid": 91.0,
+    "conf": 79.86,
+    "page": 1
+  },
+  {
+    "text": "Invoice No: PO-77831",
+    "x_min": 1940.0,
+    "x_max": 2274.0,
+    "y_min": 112.0,
+    "y_max": 144.0,
+    "y_mid": 128.0,
+    "conf": 77.81,
+    "page": 1
+  },
+  {
+    "text": "Date: 20-Nov-2026",
+    "x_min": 1983.0,
+    "x_max": 2275.0,
+    "y_min": 165.0,
+    "y_max": 201.0,
+    "y_mid": 183.0,
+    "conf": 52.52,
+    "page": 1
+  },
+  {
+    "text": "Customer Acct: 90412",
+    "x_min": 1938.0,
+    "x_max": 2275.0,
+    "y_min": 221.0,
+    "y_max": 262.0,
+    "y_mid": 241.5,
+    "conf": 61.26,
+    "page": 1
+  },
+  {
+    "text": "Bill to: Al Amal Test Distribution Warehouse",
+    "x_min": 15.0,
+    "x_max": 706.0,
+    "y_min": 293.0,
+    "y_max": 331.0,
+    "y_mid": 312.0,
+    "conf": 51.83,
+    "page": 1
+  },
+  {
+    "text": "Currency: EGP",
+    "x_min": 760.0,
+    "x_max": 993.0,
+    "y_min": 294.0,
+    "y_max": 336.0,
+    "y_mid": 315.0,
+    "conf": 80.64,
+    "page": 1
+  },
+  {
+    "text": "No",
+    "x_min": 51.0,
+    "x_max": 103.0,
+    "y_min": 373.0,
+    "y_max": 409.0,
+    "y_mid": 391.0,
+    "conf": 40.09,
+    "page": 1
+  },
+  {
+    "text": "Item Description",
+    "x_min": 369.0,
+    "x_max": 621.0,
+    "y_min": 372.0,
+    "y_max": 416.0,
+    "y_mid": 394.0,
+    "conf": 88.98,
+    "page": 1
+  },
+  {
+    "text": "Batch",
+    "x_min": 941.0,
+    "x_max": 1035.0,
+    "y_min": 373.0,
+    "y_max": 409.0,
+    "y_mid": 391.0,
+    "conf": 79.08,
+    "page": 1
+  },
+  {
+    "text": "Qty",
+    "x_min": 1397.0,
+    "x_max": 1462.0,
+    "y_min": 373.0,
+    "y_max": 416.0,
+    "y_mid": 394.5,
+    "conf": 44.02,
+    "page": 1
+  },
+  {
+    "text": "Unit Price",
+    "x_min": 1561.0,
+    "x_max": 1715.0,
+    "y_min": 373.0,
+    "y_max": 409.0,
+    "y_mid": 391.0,
+    "conf": 79.42,
+    "page": 1
+  },
+  {
+    "text": "Disc %",
+    "x_min": 1829.0,
+    "x_max": 1943.0,
+    "y_min": 373.0,
+    "y_max": 409.0,
+    "y_mid": 391.0,
+    "conf": 99.96,
+    "page": 1
+  },
+  {
+    "text": "Line Tolal",
+    "x_min": 2053.0,
+    "x_max": 2209.0,
+    "y_min": 371.0,
+    "y_max": 411.0,
+    "y_mid": 391.0,
+    "conf": 55.56,
+    "page": 1
+  },
+  {
+    "text": "1",
+    "x_min": 65.0,
+    "x_max": 85.0,
+    "y_min": 443.0,
+    "y_max": 471.0,
+    "y_mid": 457.0,
+    "conf": 99.94,
+    "page": 1
+  },
+  {
+    "text": "Vitamax Plus 30 tabs",
+    "x_min": 143.0,
+    "x_max": 465.0,
+    "y_min": 439.0,
+    "y_max": 480.0,
+    "y_mid": 459.5,
+    "conf": 53.58,
+    "page": 1
+  },
+  {
+    "text": "8240915",
+    "x_min": 917.0,
+    "x_max": 1059.0,
+    "y_min": 439.0,
+    "y_max": 475.0,
+    "y_mid": 457.0,
+    "conf": 99.48,
+    "page": 1
+  },
+  {
+    "text": "08/2027",
+    "x_min": 1176.0,
+    "x_max": 1304.0,
+    "y_min": 442.0,
+    "y_max": 474.0,
+    "y_mid": 458.0,
+    "conf": 99.07,
+    "page": 1
+  },
+  {
+    "text": "100",
+    "x_min": 1400.0,
+    "x_max": 1462.0,
+    "y_min": 442.0,
+    "y_max": 474.0,
+    "y_mid": 458.0,
+    "conf": 100.0,
+    "page": 1
+  },
+  {
+    "text": "22.00",
+    "x_min": 1592.0,
+    "x_max": 1684.0,
+    "y_min": 442.0,
+    "y_max": 474.0,
+    "y_mid": 458.0,
+    "conf": 99.04,
+    "page": 1
+  },
+  {
+    "text": "5",
+    "x_min": 1872.0,
+    "x_max": 1900.0,
+    "y_min": 442.0,
+    "y_max": 474.0,
+    "y_mid": 458.0,
+    "conf": 100.0,
+    "page": 1
+  },
+  {
+    "text": "2,090.00",
+    "x_min": 2063.0,
+    "x_max": 2201.0,
+    "y_min": 437.0,
+    "y_max": 479.0,
+    "y_mid": 458.0,
+    "conf": 95.13,
+    "page": 1
+  },
+  {
+    "text": "2",
+    "x_min": 64.0,
+    "x_max": 88.0,
+    "y_min": 508.0,
+    "y_max": 538.0,
+    "y_mid": 523.0,
+    "conf": 99.99,
+    "page": 1
+  },
+  {
+    "text": "Calcimed SoOmg 60 caps",
+    "x_min": 142.0,
+    "x_max": 530.0,
+    "y_min": 502.0,
+    "y_max": 550.0,
+    "y_mid": 526.0,
+    "conf": 40.53,
+    "page": 1
+  },
+  {
+    "text": "C241002",
+    "x_min": 916.0,
+    "x_max": 1058.0,
+    "y_min": 508.0,
+    "y_max": 540.0,
+    "y_mid": 524.0,
+    "conf": 94.55,
+    "page": 1
+  },
+  {
+    "text": "11/2027",
+    "x_min": 1179.0,
+    "x_max": 1303.0,
+    "y_min": 507.0,
+    "y_max": 543.0,
+    "y_mid": 525.0,
+    "conf": 99.87,
+    "page": 1
+  },
+  {
+    "text": "48",
+    "x_min": 1408.0,
+    "x_max": 1452.0,
+    "y_min": 508.0,
+    "y_max": 540.0,
+    "y_mid": 524.0,
+    "conf": 100.0,
+    "page": 1
+  },
+  {
+    "text": "41.25",
+    "x_min": 1593.0,
+    "x_max": 1685.0,
+    "y_min": 507.0,
+    "y_max": 543.0,
+    "y_mid": 525.0,
+    "conf": 99.98,
+    "page": 1
+  },
+  {
+    "text": "0",
+    "x_min": 1872.0,
+    "x_max": 1898.0,
+    "y_min": 508.0,
+    "y_max": 538.0,
+    "y_mid": 523.0,
+    "conf": 99.98,
+    "page": 1
+  },
+  {
+    "text": "1,980.00",
+    "x_min": 2061.0,
+    "x_max": 2201.0,
+    "y_min": 507.0,
+    "y_max": 545.0,
+    "y_mid": 526.0,
+    "conf": 99.99,
+    "page": 1
+  },
+  {
+    "text": "Sub Total",
+    "x_min": 1382.0,
+    "x_max": 1512.0,
+    "y_min": 598.0,
+    "y_max": 630.0,
+    "y_mid": 614.0,
+    "conf": 58.31,
+    "page": 1
+  },
+  {
+    "text": "4,070.00",
+    "x_min": 2137.0,
+    "x_max": 2261.0,
+    "y_min": 597.0,
+    "y_max": 633.0,
+    "y_mid": 615.0,
+    "conf": 76.73,
+    "page": 1
+  },
+  {
+    "text": "VAT 0%",
+    "x_min": 1382.0,
+    "x_max": 1492.0,
+    "y_min": 658.0,
+    "y_max": 690.0,
+    "y_mid": 674.0,
+    "conf": 65.57,
+    "page": 1
+  },
+  {
+    "text": "0.00",
+    "x_min": 2194.0,
+    "x_max": 2260.0,
+    "y_min": 660.0,
+    "y_max": 690.0,
+    "y_mid": 675.0,
+    "conf": 99.65,
+    "page": 1
+  },
+  {
+    "text": "Grand Total (EGP)",
+    "x_min": 1378.0,
+    "x_max": 1643.0,
+    "y_min": 718.0,
+    "y_max": 757.0,
+    "y_mid": 737.5,
+    "conf": 37.76,
+    "page": 1
+  },
+  {
+    "text": "4,070.00",
+    "x_min": 2135.0,
+    "x_max": 2261.0,
+    "y_min": 719.0,
+    "y_max": 755.0,
+    "y_mid": 737.0,
+    "conf": 96.06,
+    "page": 1
+  },
+  {
+    "text": "SAMPLE",
+    "x_min": 814.0,
+    "x_max": 910.0,
+    "y_min": 798.0,
+    "y_max": 824.0,
+    "y_mid": 811.0,
+    "conf": 98.32,
+    "page": 1
+  },
+  {
+    "text": "FICTIONAL DAIA",
+    "x_min": 922.0,
+    "x_max": 1108.0,
+    "y_min": 798.0,
+    "y_max": 826.0,
+    "y_mid": 812.0,
+    "conf": 77.92,
+    "page": 1
+  },
+  {
+    "text": "٥٥ ٥٥٥",
+    "x_min": 1118.0,
+    "x_max": 1208.0,
+    "y_min": 800.0,
+    "y_max": 824.0,
+    "y_mid": 812.0,
+    "conf": 10.49,
+    "page": 1
+  },
+  {
+    "text": "Ueneraicu for OCR esuiny",
+    "x_min": 1205.0,
+    "x_max": 1474.0,
+    "y_min": 797.0,
+    "y_max": 828.0,
+    "y_mid": 812.5,
+    "conf": 36.58,
+    "page": 1
+  },
+  {
+    "text": "٤xP",
+    "x_min": 1204.1830951442976,
+    "x_max": 1278.8169048557024,
+    "y_min": 371.12534453582384,
+    "y_max": 417.87465546417616,
+    "y_mid": 394.5,
+    "conf": 49.51,
+    "page": 1
+  }
+]

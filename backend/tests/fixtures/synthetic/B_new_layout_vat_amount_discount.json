@@ -1,0 +1,49 @@
+{
+  "id": "B_new_layout_vat_amount_discount",
+  "synthetic": true,
+  "note": "B: new layout",
+  "document_type": "فاتورة مبيعات",
+  "header": {
+    "invoice_number": "SI-2026-00417",
+    "invoice_date": "2026-11-20",
+    "buyer_name": "مستشفى الشفاء الأهلي (تجريبي)",
+    "customer_code": "C-2290",
+    "employee_name": "محمود سمير",
+    "currency": "EGP",
+    "subtotal": "1620.00",
+    "tax_amount": "226.80",
+    "total_amount": "1846.80"
+  },
+  "lines": [
+    {
+      "line_number": 1,
+      "description": "فيتامين د٣ ٥٠٠٠ وحدة",
+      "quantity": "10",
+      "unit_price": "75.00",
+      "discount_amount": "50.00",
+      "tax_amount": "98.00",
+      "line_total": "798.00"
+    },
+    {
+      "line_number": 2,
+      "description": "مسكن ألم ٥٠٠ مجم شريط",
+      "quantity": "40",
+      "unit_price": "12.50",
+      "discount_amount": "0.00",
+      "tax_amount": "70.00",
+      "line_total": "570.00"
+    },
+    {
+      "line_number": 3,
+      "description": "محلول ملح ٠٫٩٪ ٥٠٠ مل",
+      "quantity": "24",
+      "unit_price": "18.00",
+      "discount_amount": "12.00",
+      "tax_amount": "58.80",
+      "line_total": "478.80"
+    }
+  ],
+  "layout_notes": [
+    "NEW layout: different column names/order, discount is an AMOUNT, VAT column, no batch/expiry/location, alphanumeric invoice number, ISO date, no balances"
+  ]
+}

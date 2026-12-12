@@ -1,0 +1,782 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<title>دليل بناء وتشغيل الباك إند وقاعدة البيانات بالكامل — Navigen Distribution Suite</title>
+<style>
+  @page {
+    size: A4;
+    margin: 18mm 16mm 18mm 16mm;
+    @bottom-right {
+      content: counter(page);
+      font-size: 9pt;
+      color: #64748b;
+    }
+  }
+
+  body {
+    font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, 'Cairo', Tahoma, Arial, sans-serif;
+    color: #1e293b;
+    background: #ffffff;
+    line-height: 1.6;
+    font-size: 10.5pt;
+    margin: 0;
+    padding: 0;
+  }
+
+  /* Header Cover */
+  .cover-header {
+    background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 50%, #0d9488 100%);
+    color: #ffffff;
+    padding: 32px 28px;
+    border-radius: 12px;
+    margin-bottom: 24px;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+  }
+
+  .cover-header h1 {
+    margin: 0 0 8px 0;
+    font-size: 22pt;
+    font-weight: 800;
+    letter-spacing: -0.5px;
+    color: #f8fafc;
+  }
+
+  .cover-header h2 {
+    margin: 0 0 16px 0;
+    font-size: 13pt;
+    font-weight: 500;
+    color: #93c5fd;
+  }
+
+  .meta-badges {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+    font-size: 9pt;
+  }
+
+  .meta-badge {
+    background: rgba(255, 255, 255, 0.15);
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    padding: 4px 12px;
+    border-radius: 999px;
+    color: #f8fafc;
+    font-weight: 600;
+  }
+
+  /* Typography */
+  h2.section-title {
+    color: #0f172a;
+    font-size: 15pt;
+    font-weight: 800;
+    border-bottom: 2px solid #e2e8f0;
+    padding-bottom: 6px;
+    margin-top: 30px;
+    margin-bottom: 14px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    page-break-after: avoid;
+  }
+
+  h2.section-title::before {
+    content: "";
+    display: inline-block;
+    width: 6px;
+    height: 20px;
+    background: #0284c7;
+    border-radius: 3px;
+  }
+
+  h3.sub-title {
+    color: #1e3a8a;
+    font-size: 12pt;
+    font-weight: 700;
+    margin-top: 18px;
+    margin-bottom: 8px;
+    page-break-after: avoid;
+  }
+
+  p {
+    margin: 0 0 10px 0;
+    text-align: justify;
+  }
+
+  ul, ol {
+    margin: 0 0 12px 0;
+    padding-right: 22px;
+  }
+
+  li {
+    margin-bottom: 5px;
+  }
+
+  /* Callout Boxes */
+  .callout {
+    border-radius: 8px;
+    padding: 12px 16px;
+    margin: 14px 0;
+    font-size: 10pt;
+    page-break-inside: avoid;
+  }
+
+  .callout-info {
+    background: #f0f9ff;
+    border-right: 4px solid #0284c7;
+    color: #0369a1;
+  }
+
+  .callout-warning {
+    background: #fffbeb;
+    border-right: 4px solid #f59e0b;
+    color: #92400e;
+  }
+
+  .callout-success {
+    background: #f0fdf4;
+    border-right: 4px solid #16a34a;
+    color: #166534;
+  }
+
+  .callout strong {
+    display: block;
+    font-size: 10.5pt;
+    margin-bottom: 4px;
+  }
+
+  /* Tables */
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 14px 0;
+    font-size: 9.5pt;
+    page-break-inside: avoid;
+  }
+
+  th {
+    background: #0f172a;
+    color: #ffffff;
+    font-weight: 700;
+    text-align: right;
+    padding: 9px 12px;
+    border: 1px solid #334155;
+  }
+
+  td {
+    padding: 8px 12px;
+    border: 1px solid #cbd5e1;
+    vertical-align: top;
+  }
+
+  tr:nth-child(even) td {
+    background: #f8fafc;
+  }
+
+  /* Code Blocks */
+  pre {
+    background: #0f172a;
+    color: #e2e8f0;
+    padding: 12px 14px;
+    border-radius: 8px;
+    font-family: 'Consolas', 'Courier New', monospace;
+    font-size: 8.5pt;
+    line-height: 1.45;
+    overflow-x: hidden;
+    white-space: pre-wrap;
+    word-break: break-all;
+    direction: ltr;
+    text-align: left;
+    margin: 12px 0;
+    page-break-inside: avoid;
+    box-shadow: inset 0 1px 3px rgba(0,0,0,0.3);
+  }
+
+  code {
+    font-family: 'Consolas', 'Courier New', monospace;
+    font-size: 9pt;
+    background: #f1f5f9;
+    color: #0f172a;
+    padding: 2px 6px;
+    border-radius: 4px;
+    border: 1px solid #e2e8f0;
+    direction: ltr;
+    display: inline-block;
+  }
+
+  pre code {
+    background: transparent;
+    color: inherit;
+    padding: 0;
+    border: none;
+    display: block;
+  }
+
+  /* Grid Layouts */
+  .grid-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+    margin: 12px 0;
+    page-break-inside: avoid;
+  }
+
+  .card {
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    padding: 12px 14px;
+    background: #ffffff;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.05);
+  }
+
+  .card-title {
+    font-weight: 700;
+    color: #0f172a;
+    font-size: 11pt;
+    margin-bottom: 6px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .page-break {
+    page-break-before: always;
+  }
+
+  .status-tag {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 4px;
+    font-weight: 700;
+    font-size: 8pt;
+  }
+  .tag-admin { background: #fee2e2; color: #991b1b; }
+  .tag-bum { background: #fef3c7; color: #92400e; }
+  .tag-flm { background: #dbeafe; color: #1e40af; }
+  .tag-rep { background: #dcfce7; color: #166534; }
+  .tag-mkt { background: #f3e8ff; color: #6b21a8; }
+</style>
+</head>
+<body>
+
+<!-- Cover / Header Header -->
+<div class="cover-header">
+  <h1>Navigen Distribution Suite</h1>
+  <h2>الدليل الهندسي الشامل لبناء الباك إند الكامل وقاعدة البيانات وتفعيلهما</h2>
+  <div class="meta-badges">
+    <span class="meta-badge">المعمارية: FastAPI + SQLAlchemy 2.0</span>
+    <span class="meta-badge">قاعدة البيانات: PostgreSQL (navigen_db)</span>
+    <span class="meta-badge">المرحّل: Alembic Migrations</span>
+    <span class="meta-badge">الواجهة: Next.js + React 19 + TypeScript</span>
+    <span class="meta-badge">الحالة: Ready for Production Implementation</span>
+  </div>
+</div>
+
+<!-- مقدمة تمهيدية -->
+<div class="callout callout-info">
+  <strong>الهدف من هذا الدليل:</strong>
+  يوفر هذا المستند خطة العمل الفنية والتطبيقية الكاملة لتحويل نظام <strong>Navigen Distribution Suite</strong> من مرحلة الاعتماد على البيانات الوهمية (Mock Data & LocalStorage) إلى نظام إنتاجي متكامل حقيقي. ستجد هنا كيفية تصميم قاعدة البيانات وجداولها، وكيفية بناء وتشغيل خادم الباك إند عبر Python & FastAPI، وكيفية ربط كل عمليات الواجهة الأمامية بالـ Database لتصبح كل البيانات والعمليات محفوظة بشكل دائم ومؤمّن بنسبة 100%.
+</div>
+
+<!-- القسم الأول: الرؤية المعمارية المتكاملة -->
+<h2 class="section-title">1. نظرة عامة على دورة عمل النظام بالكامل (Full-Stack Data Flow)</h2>
+
+<p>
+  في الوضع الحالي، تعمل واجهة Next.js على حفظ المستخدمين والجلسات في ذاكرة المتصفح <code>localStorage</code>، وتستخدم كلمات مرور نصية غير مشفرة وأكواد تحقق ثابتة (<code>123456</code>).<br>
+  الهدف هو بناء طبقة <strong>FastAPI Backend</strong> ترتبط بقاعدة بيانات <strong>PostgreSQL</strong> عبر محرك <strong>SQLAlchemy 2.0</strong>، بحيث تمر كل عملية (تسجيل، تسجيل دخول، دعوات موظفين، صلاحيات، وتعديل ملفات) عبر دورة حياة محكمة:
+</p>
+
+<div class="grid-2">
+  <div class="card">
+    <div class="card-title">🖥️ الواجهة الأمامية (Frontend - Next.js)</div>
+    <ul style="font-size: 9pt; margin: 0; padding-right: 18px;">
+      <li>تتحكم في العرض والشاشات ونماذج الإدخال دون أي تغيير في شكل الـ UI والتصميم.</li>
+      <li>تستبدل الـ <code>auth-service.ts</code> باستدعاءات HTTP عبر <code>fetch</code> أو <code>Axios</code>.</li>
+      <li>تعتمد على الكوكيز الآمنة <code>HttpOnly Session Cookies</code> دون تخزين التوكنات يدوياً.</li>
+      <li>تستمع لردود الخادم وتوجه المستخدم بناءً على أكواد الحالة الرسمية.</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <div class="card-title">⚙️ الخادم وقاعدة البيانات (Backend & Database)</div>
+    <ul style="font-size: 9pt; margin: 0; padding-right: 18px;">
+      <li><strong>FastAPI:</strong> يقدم واجهات برمجة سريعة تدعم الـ Async والتحقق عبر Pydantic.</li>
+      <li><strong>Argon2id + HMAC:</strong> تشفير كلمات المرور وأكواد التحقق بأعلى معايير الأمن.</li>
+      <li><strong>SQLAlchemy + Alembic:</strong> ربط الجداول البرمجية بقاعدة PostgreSQL وإدارة الترحيلات.</li>
+      <li><strong>PostgreSQL (navigen_db):</strong> حفظ كل العمليات والحسابات والصلاحيات وسجل التدقيق.</li>
+    </ul>
+  </div>
+</div>
+
+<!-- القسم الثاني: تصميم قاعدة البيانات -->
+<h2 class="section-title">2. المعمارية الهندسية لقاعدة البيانات (PostgreSQL Database Design)</h2>
+
+<p>
+  تم تصميم قاعدة البيانات <code>navigen_db</code> وفق معايير التوحيد القياسي (3NF) لضمان عدم تكرار البيانات ومنع تضارب الحالات، مع فصل حالات الحساب الثلاث: <strong>(التحقق من البريد، موافقة الإدارة، والتفعيل التشغيلي)</strong>.
+</p>
+
+<h3 class="sub-title">2.1 الجداول الأساسية ونظام الربط (Entity Tables)</h3>
+
+<table>
+  <thead>
+    <tr>
+      <th>اسم الجدول (Table)</th>
+      <th>المفتاح الأساسي (PK)</th>
+      <th>العلاقات والمفاتيح الأجنبية (Foreign Keys)</th>
+      <th>الوظيفة والمسؤولية في النظام</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code>users</code></td>
+      <td><code>id (UUID)</code></td>
+      <td><code>manager_id → users.id</code><br><code>approved_by_id → users.id</code></td>
+      <td>الجدول الرئيسي لجميع الموظفين والمستخدمين. يحمل الاسم، البريد، الهاش، الدور، والمنطقة، ووحدة العمل، وحالات التفعيل.</td>
+    </tr>
+    <tr>
+      <td><code>user_permissions</code></td>
+      <td><code>id (UUID)</code></td>
+      <td><code>user_id → users.id (1-to-1, CASCADE)</code></td>
+      <td>الصلاحيات المخصصة لكل مستخدم (قائمة الصفحات المسموحة JSONB، والأذونات الأربعة: تعديل الأسعار، اعتماد الفواتير، التصدير، الحذف).</td>
+    </tr>
+    <tr>
+      <td><code>invitations</code></td>
+      <td><code>id (UUID)</code></td>
+      <td><code>user_id → users.id</code><br><code>invited_by_id → users.id</code></td>
+      <td>إدارة دعوات الموظفين التي يرسلها الأدمن. تحتوي على توكن التفعيل المشفر، تاريخ الانتهاء (7 أيام)، وحالة القبول.</td>
+    </tr>
+    <tr>
+      <td><code>email_verification_tokens</code></td>
+      <td><code>id (UUID)</code></td>
+      <td><code>user_id → users.id (CASCADE)</code></td>
+      <td>حفظ أكواد التحقق (6-digit OTPs) المشفرة بـ HMAC-SHA256 مع عداد محاولات وتاريخ انتهاء (15 دقيقة).</td>
+    </tr>
+    <tr>
+      <td><code>password_reset_tokens</code></td>
+      <td><code>id (UUID)</code></td>
+      <td><code>user_id → users.id (CASCADE)</code></td>
+      <td>حفظ أكواد استعادة كلمة المرور المشفرة مع حماية كاملة ضد هجمات الـ Brute-Force.</td>
+    </tr>
+    <tr>
+      <td><code>sessions</code></td>
+      <td><code>id (UUID)</code></td>
+      <td><code>user_id → users.id (CASCADE)</code></td>
+      <td>الجلسات النشطة في الخادم مع التوكن المشفر، عنوان IP، معرف المتصفح، وتوقيت آخر نشاط (Idle Timeout: 24h).</td>
+    </tr>
+    <tr>
+      <td><code>audit_logs</code></td>
+      <td><code>id (UUID)</code></td>
+      <td><code>actor_id → users.id (SET NULL)</code></td>
+      <td>سجل التدقيق الرقابي غير القابل للتعديل لكل العمليات الحساسة (إنشاء مستخدم، موافقة، رفض، تعديل صلاحيات).</td>
+    </tr>
+  </tbody>
+</table>
+
+<h3 class="sub-title">2.2 المخطط الهيكلي لقاعدة البيانات (DDL Schema)</h3>
+
+<pre><code>-- 1. أنواع الحالات ومصدر التسجيل
+CREATE TYPE user_approval_status AS ENUM ('pending', 'approved', 'rejected');
+CREATE TYPE user_registration_source AS ENUM ('self_registration', 'admin_invitation');
+
+-- 2. جدول المستخدمين الرئيسي (users)
+CREATE TABLE users (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    email VARCHAR(255) NOT NULL,
+    email_normalized VARCHAR(255) GENERATED ALWAYS AS (lower(trim(email))) STORED,
+    password_hash VARCHAR(255) NULL, -- يبقى فارغاً في حسابات الدعوات حتى قبول الموظف
+    full_name VARCHAR(255) NOT NULL,
+    full_name_ar VARCHAR(255) NULL,
+    phone VARCHAR(50) NULL,
+    role VARCHAR(50) NOT NULL,
+    region VARCHAR(100) NULL,
+    business_unit VARCHAR(100) NULL,
+    manager_id UUID NULL,
+    registration_source user_registration_source NOT NULL DEFAULT 'self_registration',
+    
+    -- فك الاشتباك بين الحالات (Orthogonal Statuses)
+    is_email_verified BOOLEAN NOT NULL DEFAULT FALSE,
+    email_verified_at TIMESTAMPTZ NULL,
+    approval_status user_approval_status NOT NULL DEFAULT 'pending',
+    approved_at TIMESTAMPTZ NULL,
+    approved_by_id UUID NULL,
+    rejection_reason TEXT NULL,
+    rejected_at TIMESTAMPTZ NULL,
+    rejected_by_id UUID NULL,
+    is_active BOOLEAN NOT NULL DEFAULT FALSE,
+    deactivated_at TIMESTAMPTZ NULL,
+    
+    is_test_user BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+
+    CONSTRAINT uq_users_email UNIQUE (email_normalized),
+    CONSTRAINT fk_users_manager FOREIGN KEY (manager_id) REFERENCES users(id) ON DELETE RESTRICT,
+    CONSTRAINT chk_no_self_manager CHECK (id <> manager_id),
+    CONSTRAINT chk_user_role CHECK (role IN (
+        'admin', 'business_unit_manager', 'first_line_manager', 'rep', 'marketing_manager'
+    ))
+);
+
+-- 3. جدول صلاحيات المستخدم المخصصة (user_permissions)
+CREATE TABLE user_permissions (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+    pages JSONB NOT NULL DEFAULT '[]'::jsonb,
+    can_edit_prices BOOLEAN NOT NULL DEFAULT FALSE,
+    can_approve_invoices BOOLEAN NOT NULL DEFAULT FALSE, -- حصري فقط لدور admin
+    can_export BOOLEAN NOT NULL DEFAULT FALSE,
+    can_delete_data BOOLEAN NOT NULL DEFAULT FALSE,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- 4. جدول دعوات الأدمن (invitations)
+CREATE TABLE invitations (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+    email VARCHAR(255) NOT NULL,
+    token_hash VARCHAR(64) NOT NULL UNIQUE, -- SHA-256 للتوكن الآمن
+    invited_by_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    expires_at TIMESTAMPTZ NOT NULL,
+    accepted_at TIMESTAMPTZ NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- 5. جدول أكواد التحقق للبريد الإلكتروني (email_verification_tokens)
+CREATE TABLE email_verification_tokens (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    code_hmac VARCHAR(64) NOT NULL, -- مشفر بـ HMAC-SHA256 عبر SECRET_KEY
+    attempts_count INT NOT NULL DEFAULT 0,
+    max_attempts INT NOT NULL DEFAULT 5,
+    is_revoked BOOLEAN NOT NULL DEFAULT FALSE,
+    expires_at TIMESTAMPTZ NOT NULL,
+    used_at TIMESTAMPTZ NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);</code></pre>
+
+<div class="page-break"></div>
+
+<!-- القسم الثالث: قواعد العمل والأمان الصارم -->
+<h2 class="section-title">3. القواعد الصارمة للأمان والصلاحيات والتسلسل الإداري</h2>
+
+<h3 class="sub-title">3.1 قاعدة اعتماد الفواتير الحصرية (Invoice Approval Rule)</h3>
+<div class="callout callout-warning">
+  <strong>قاعدة ذهبية لا تقبل الاستثناء:</strong>
+  دور <strong>Admin</strong> هو الدور الوحيد والمنفرد المصرح له باعتماد الفواتير (<code>canApproveInvoices: true</code>). لا يجوز مطلقاً منح هذا الإذن لمدير وحدة الأعمال (BUM) أو مدير الفريق الميداني (FLM) أو المندوب (Rep) أو مدير التسويق (Marketing Manager)، حتى لو قام الأدمن بمحاولة تفعيل خانة الاختيار يدوياً. يقوم الباك إند بإسقاط وتصفير هذا الإذن تلقائياً ورفض الطلب في حال تم تمريره من الواجهة.
+</div>
+
+<h3 class="sub-title">3.2 مصفوفة الصلاحيات الرسمية للأدوار الخمسة (Permission Matrix)</h3>
+<table>
+  <thead>
+    <tr>
+      <th>الدور الوظيفي (Role)</th>
+      <th>الصفحات المصرح بها افتراضياً (Default Pages)</th>
+      <th>اعتماد الفواتير</th>
+      <th>تعديل الأسعار</th>
+      <th>تصدير البيانات</th>
+      <th>حذف البيانات</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><span class="status-tag tag-admin">Admin</span></td>
+      <td>جميع صفحات النظام الـ 21 + كافة صفحات لوحة التحكم الإدارية</td>
+      <td><strong>نعم</strong></td>
+      <td><strong>نعم</strong></td>
+      <td><strong>نعم</strong></td>
+      <td><strong>نعم</strong></td>
+    </tr>
+    <tr>
+      <td><span class="status-tag tag-bum">Business Unit Manager</span></td>
+      <td>Dashboard, Clients, Visits, Sell-out, Analytics, Targets, Reports, Territories</td>
+      <td><strong>ممنوع</strong></td>
+      <td><strong>ممنوع</strong></td>
+      <td>نعم</td>
+      <td><strong>ممنوع</strong></td>
+    </tr>
+    <tr>
+      <td><span class="status-tag tag-flm">First Line Manager</span></td>
+      <td>Dashboard, Clients, Visits, Visit plan, Sell-out, Analytics, Targets, Reports</td>
+      <td><strong>ممنوع</strong></td>
+      <td><strong>ممنوع</strong></td>
+      <td>نعم</td>
+      <td><strong>ممنوع</strong></td>
+    </tr>
+    <tr>
+      <td><span class="status-tag tag-rep">Medical Representative</span></td>
+      <td>Dashboard, Clients, Visits, Invoices, Stock, Warehouses, Cash In, Targets, Reports</td>
+      <td><strong>ممنوع</strong></td>
+      <td><strong>ممنوع</strong></td>
+      <td><strong>ممنوع</strong></td>
+      <td><strong>ممنوع</strong></td>
+    </tr>
+    <tr>
+      <td><span class="status-tag tag-mkt">Marketing Manager</span></td>
+      <td>Dashboard, Reports, Products & Batches, Performance Analytics</td>
+      <td><strong>ممنوع</strong></td>
+      <td><strong>ممنوع</strong></td>
+      <td>نعم</td>
+      <td><strong>ممنوع</strong></td>
+    </tr>
+  </tbody>
+</table>
+
+<h3 class="sub-title">3.3 حماية آخر مسؤول نشط (Last Active Admin Concurrency Protection)</h3>
+<p>
+  لمنع حدوث مشكلة تزامن (Race Condition) عند محاولة اثنين من المسؤولين حذف أو تخفيض رتبة بعضهما البعض في نفس اللحظة (مما قد يترك النظام بدون أي أدمن)، يستخدم الباك إند قفل معاملات حصري على مستوى PostgreSQL:
+</p>
+<pre><code>-- تنفيذ داخل معاملة ذرية (Atomic Transaction)
+SELECT pg_advisory_xact_lock(42424242); -- قفل على مستوى الـ Transaction
+
+SELECT COUNT(*) FROM users 
+WHERE role = 'admin' AND is_active = TRUE AND approval_status = 'approved';
+
+-- إذا كان العدد 1 والمستخدم المراد حذفه/تعطيله هو الأدمن، يتم رفض العملية فوراً:
+-- RAISE EXCEPTION 'Cannot remove, demote, or deactivate the last active Administrator account.';</code></pre>
+
+<h3 class="sub-title">3.4 التسلسل الإداري ومنع الحلقات التكرارية (Reporting Hierarchy)</h3>
+<ul>
+  <li><strong>المسار الافتراضي:</strong> المندوب (Rep) $ightarrow$ يتبع لـ (FLM) $ightarrow$ يتبع لـ (BUM) $ightarrow$ يتبع لـ (Admin).</li>
+  <li><strong>مدير التسويق:</strong> يتبع مباشرة للمسؤول (Admin).</li>
+  <li><strong>استثناء التبعية المباشرة للأدمن:</strong> يسمح لمندوب أو مدير فريق بأن يتبع مباشرة للأدمن فقط في حال قيام الأدمن بتعيين ذلك يدوياً (مثل مناطق جديدة أو هيكلة).</li>
+  <li><strong>فحص الحلقات (Recursive Acyclic Check):</strong> يقوم استعلام CTE تكراري بفحص شجرة الإدارة قبل حفظ أي مستخدم لمنع تبعية المدير لنفسه أو تشكيل حلقات مغلقة (A $ightarrow$ B $ightarrow$ A).</li>
+</ul>
+
+<!-- القسم الرابع: هيكل مشروع الباك إند وخطوات التشغيل -->
+<h2 class="section-title">4. هيكلية ملفات الباك إند (FastAPI Project Structure)</h2>
+
+<p>
+  هذا هو التوزيع المعياري لكافة ملفات الباك إند داخل مجلد <code>backend/</code>:
+</p>
+
+<pre><code>backend/
+├── .env                       # المتغيرات البيئية (DATABASE_URL, SECRET_KEY, SMTP)
+├── alembic.ini                # إعدادات أداة الترحيل
+├── migrations/                # مجلد ترحيلات قاعدة البيانات
+│   ├── env.py                 # نقطة قراءة نماذج SQLAlchemy
+│   └── versions/              # ملفات الـ Migrations المولدة
+├── app/
+│   ├── main.py                # نقطة تشغيل تطبيق FastAPI وإعدادات CORS
+│   ├── core/
+│   │   ├── config.py          # قراءة الإعدادات عبر Pydantic BaseSettings
+│   │   ├── security.py        # دوال تشفير Argon2id وحساب الـ HMAC والـ Cookies
+│   │   └── dependencies.py    # حقن المستخدم الحالي والتحقق من الصلاحيات (get_current_user)
+│   ├── db/
+│   │   ├── base.py            # فئة Base لـ SQLAlchemy Declarative
+│   │   └── session.py         # إنشاء الـ Engine و SessionLocal
+│   ├── models/                # نماذج الجداول (SQLAlchemy Models)
+│   │   ├── user.py            # موديل User
+│   │   ├── permission.py      # موديل UserPermission
+│   │   ├── invitation.py      # موديل Invitation
+│   │   ├── token.py           # موديلي EmailToken و PasswordResetToken
+│   │   └── audit.py           # موديل AuditLog
+│   ├── schemas/               # هياكل التحقق من المدخلات والمخرجات (Pydantic)
+│   │   ├── auth.py            # LoginRequest, RegisterRequest, VerifyRequest
+│   │   ├── admin.py           # InviteRequest, ApproveRequest, UserResponse
+│   │   └── profile.py         # ProfileUpdateRequest
+│   ├── services/              # المنطق البرمجي للأعمال (Business Logic)
+│   │   ├── auth_service.py    # معالجة التسجيل، الدخول، وتوليد الجلسات
+│   │   ├── admin_service.py   # معالجة الدعوات، القبول، الرفض، والتحقق من التسلسل
+│   │   └── email_service.py   # بروتوكول إرسال الإيميلات (Console & SMTP)
+│   ├── api/
+│   │   └── v1/                # مسارات الـ API
+│   │       ├── auth.py        # /api/v1/auth/*
+│   │       ├── admin.py       # /api/v1/admin/*
+│   │       └── profile.py     # /api/v1/profile/*
+│   └── cli/
+│       └── seed_admin.py      # سكريبت إنشاء الأدمن الأولي بشكل آمن</code></pre>
+
+<div class="page-break"></div>
+
+<!-- القسم الخامس: دليل التنفيذ خطوة بخطوة -->
+<h2 class="section-title">5. دليل التنفيذ خطوة بخطوة للتشغيل الفعلي والتخزين الدائم</h2>
+
+<h3 class="sub-title">الخطوة 1: ضبط متغيرات البيئة (.env)</h3>
+<p>
+  يتم إنشاء ملف <code>backend/.env</code> بالقيم الصحيحة الخاصة ببيئة التشغيل:
+</p>
+<pre><code>APP_NAME=Navigen Distribution Suite API
+APP_ENV=development
+DATABASE_URL=postgresql+psycopg://postgres:YOUR_PASSWORD@localhost:5432/navigen_db
+SECRET_KEY=navigen_ultra_secure_secret_key_change_in_production_32chars!
+COOKIE_SECURE=False  # يتم جعلها True في الـ Production (HTTPS)
+EMAIL_PROVIDER=console  # console للتطوير المحلي، أو smtp للإنتاج
+SMTP_HOST=smtp.sendgrid.net
+SMTP_PORT=587
+SMTP_USER=apikey
+SMTP_PASSWORD=your_api_key</code></pre>
+
+<h3 class="sub-title">الخطوة 2: إنشاء نماذج SQLAlchemy وتشغيل الترحيلات (Migrations)</h3>
+<p>
+  يقوم Alembic بقراءة النماذج من <code>app/models/</code> وتوليد وإنشاء الجداول تلقائياً في قاعدة البيانات:
+</p>
+<pre><code># 1. الدخول لمجلد الباك إند
+cd backend
+
+# 2. توليد أول ملف ترحيل (Initial Migration)
+alembic revision --autogenerate -m "create_initial_auth_and_user_tables"
+
+# 3. تطبيق الترحيل وإنشاء كافة الجداول في navigen_db
+alembic upgrade head</code></pre>
+
+<h3 class="sub-title">الخطوة 3: إنشاء حساب المسؤول الأولي (Initial Admin Seeding)</h3>
+<p>
+  بدلاً من كتابة كلمة مرور افتراضية مكشوفة في الكود، يتم تنفيذ أمر الـ Seeding التفاعلي:
+</p>
+<pre><code># تشغيل سكريبت إنشاء الأدمن بشكل تفاعلي آمن
+python -m app.cli.seed_admin
+
+# يطلب السكريبت إدخال البريد الإلكتروني وكلمة المرور دون إظهارها على الشاشة
+# ويقوم بتشفيرها فوراً عبر Argon2id وحفظها كأول أدمن نشط في النظام</code></pre>
+
+<h3 class="sub-title">الخطوة 4: تشغيل خادم FastAPI ومراقبة الـ API</h3>
+<pre><code>uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload</code></pre>
+<p>
+  يمكنك تصفح واجهة التوثيق التفاعلية (Swagger UI) عبر الرابط: <code>http://localhost:8000/docs</code> وتجربة كافة العمليات بشكل مباشر.
+</p>
+
+<h3 class="sub-title">الخطوة 5: ربط واجهة Next.js بالباك إند واستبدال الـ Mock Data</h3>
+<p>
+  في مجلد <code>src/lib/auth/auth-service.ts</code>، نقوم باستبدال الدوال الوهمية بطلبات API ترتبط بالخادم:
+</p>
+<pre><code>// مثال الربط الحقيقي لعملية الدخول (Real Sign In)
+export async function signIn(email: string, password: string): Promise&lt;User&gt; {
+  const response = await fetch('http://localhost:8000/api/v1/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include', // مهم جداً لإرسال واستقبال الكوكيز المحمية تلقائياً
+    body: JSON.stringify({ email: email.trim().toLowerCase(), password }),
+  });
+
+  if (!response.ok) {
+    const errorData = await response.json();
+    // إرجاع نفس الأكواد التي يفهمها LoginForm.tsx
+    throw new Error(errorData.detail || 'Wrong email or password');
+  }
+
+  const data = await response.json();
+  return data.user;
+}</code></pre>
+
+<!-- القسم السادس: مصفوفة الـ API Endpoints -->
+<h2 class="section-title">6. القائمة الرسمية لجميع واجهات الـ API ومطابقتها للشاشات</h2>
+
+<table>
+  <thead>
+    <tr>
+      <th>المسار وطريقة الطلب (Endpoint)</th>
+      <th>الصلاحية المطلوبة</th>
+      <th>المدخلات (Request Payload)</th>
+      <th>المخرجات (Response Payload)</th>
+      <th>الشاشة المستهدفة في الواجهة</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code>POST /api/v1/auth/register</code></td>
+      <td>عام (Public)</td>
+      <td><code>{ full_name, email, password, phone }</code></td>
+      <td><code>{ email, message }</code> (201 Created)</td>
+      <td>شاشة التسجيل الذاتي (Signup Tab)</td>
+    </tr>
+    <tr>
+      <td><code>POST /api/v1/auth/verify-email</code></td>
+      <td>عام (Public)</td>
+      <td><code>{ email, code }</code> (6 digits)</td>
+      <td><code>{ verified: true, message }</code></td>
+      <td>شاشة إدخال رمز التحقق (verify-email)</td>
+    </tr>
+    <tr>
+      <td><code>POST /api/v1/auth/login</code></td>
+      <td>عام (Public)</td>
+      <td><code>{ email, password, remember_me }</code></td>
+      <td><code>{ user: { id, name, role, permissions } }</code> + Cookie</td>
+      <td>شاشة تسجيل الدخول (Login Tab)</td>
+    </tr>
+    <tr>
+      <td><code>GET /api/v1/auth/me</code></td>
+      <td>مسجل دخول</td>
+      <td>لا يوجد (يقرأ الكوكيز)</td>
+      <td>بيانات المستخدم الكاملة وصلاحياته الحالية</td>
+      <td><code>AuthProvider.tsx</code> عند فتح التطبيق</td>
+    </tr>
+    <tr>
+      <td><code>POST /api/v1/auth/logout</code></td>
+      <td>مسجل دخول</td>
+      <td>لا يوجد</td>
+      <td>إلغاء الجلسة في الـ DB ومسح الكوكيز</td>
+      <td>زر تسجيل الخروج في شريط الأدوات</td>
+    </tr>
+    <tr>
+      <td><code>POST /api/v1/admin/invitations</code></td>
+      <td>Admin فقط</td>
+      <td><code>{ full_name, email, role, region, business_unit, manager_id, permissions }</code></td>
+      <td><code>{ invitation_id, email, status }</code> (201)</td>
+      <td>درج إضافة موظف جديد (Add User Drawer)</td>
+    </tr>
+    <tr>
+      <td><code>GET /api/v1/admin/registrations/pending</code></td>
+      <td>Admin فقط</td>
+      <td>لا يوجد</td>
+      <td>قائمة المسجلين ذاتياً المؤكد بريدهم فقط</td>
+      <td>تبويب الطلبات المعلقة (Pending Tab)</td>
+    </tr>
+    <tr>
+      <td><code>POST /api/v1/admin/registrations/{id}/approve</code></td>
+      <td>Admin فقط</td>
+      <td><code>{ role, region, business_unit, manager_id, permissions }</code></td>
+      <td>الملف المعتمد بعد تحديث الحالة إلى <code>Active</code></td>
+      <td>درج موافقة الأدمن (Approve Drawer)</td>
+    </tr>
+    <tr>
+      <td><code>POST /api/v1/admin/registrations/{id}/reject</code></td>
+      <td>Admin فقط</td>
+      <td><code>{ reason }</code> (اختياري)</td>
+      <td>تحديث الحالة إلى <code>Rejected</code></td>
+      <td>نافذة رفض الطلب (Reject Modal)</td>
+    </tr>
+    <tr>
+      <td><code>PUT /api/v1/admin/users/{id}</code></td>
+      <td>Admin فقط</td>
+      <td>تعديل البيانات، الدور، المدير، أو الصلاحيات</td>
+      <td>الملف بعد التعديل والتطهير التلقائي</td>
+      <td>درج تعديل المستخدم (Edit Drawer)</td>
+    </tr>
+    <tr>
+      <td><code>DELETE /api/v1/admin/users/{id}</code></td>
+      <td>Admin فقط</td>
+      <td>لا يوجد</td>
+      <td>حذف نظيف أو تعطيل آمن مع فحص آخر أدمن</td>
+      <td>زر الحذف مع الـ Undo في جدول المستخدمين</td>
+    </tr>
+    <tr>
+      <td><code>GET /api/v1/auth/invitations/validate</code></td>
+      <td>عام (بالتوكن)</td>
+      <td>Query: <code>?token=XYZ</code></td>
+      <td><code>{ valid: true, email, full_name, role }</code></td>
+      <td>صفحة تفعيل الدعوة (<code>/invite</code>)</td>
+    </tr>
+    <tr>
+      <td><code>POST /api/v1/auth/invitations/accept</code></td>
+      <td>عام (بالتوكن)</td>
+      <td><code>{ token, password }</code></td>
+      <td>تفعيل الحساب وتعيين الباسورد بنجاح</td>
+      <td>نموذج تعيين كلمة المرور للدعوة</td>
+    </tr>
+    <tr>
+      <td><code>PUT /api/v1/profile</code></td>
+      <td>المستخدم نفسه</td>
+      <td><code>{ full_name, phone, job_title }</code></td>
+      <td>تحديث بيانات العرض الشخصية</td>
+      <td>صفحة الملف الشخصي والإعدادات</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="callout callout-success" style="margin-top: 24px;">
+  <strong>الخلاصة والجاهزية:</strong>
+  باتباع هذا الدليل ومخطط الجداول وهيكل ملفات الـ FastAPI الموضحة أعلاه، يصبح نظام <strong>Navigen Distribution Suite</strong> جاهزاً تماماً للربط والتشغيل الفعلي. كل الحسابات والصلاحيات والدعوات وحركات الجلسات والتدقيق سيتم حفظها بشكل فوري ودائم ومحمي في قاعدة بيانات PostgreSQL مع الحفاظ الكامل على واجهة المستخدم وتجربة الاستخدام دون أي خلل.
+</div>
+
+</body>
+</html>
