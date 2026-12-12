@@ -251,7 +251,12 @@ def reprocess_hybrid_ocr(
     from app.services.invoice_ocr.gemini_vision import GeminiVisionService
     from app.services.invoice_ocr.reconciler import reconcile_invoice
 
-    gem_res = GeminiVisionService.extract_invoice(file_path.read_bytes(), doc.mime_type)
+    gem_res = GeminiVisionService.extract_invoice(
+        file_path.read_bytes(),
+        doc.mime_type,
+        explicit_opt_in=True,  # guarded above by confirm_external_ai=True
+        document_ref=doc.document_number,
+    )
     easy_hdr = {
         "order_number": doc.order_number,
         "supply_date": str(doc.supply_date) if doc.supply_date else None,
@@ -281,6 +286,8 @@ def reprocess_hybrid_ocr(
     rec = reconcile_invoice(easy_hdr, gem_res, easyocr_lines=easy_lines)
     existing_extra = dict(doc.extra_fields or {})
     existing_extra["reconciliation"] = rec
+    existing_extra["external_used"] = True
+    existing_extra["external_provider"] = "gemini"
     doc.extra_fields = existing_extra
     from sqlalchemy.orm.attributes import flag_modified
     flag_modified(doc, "extra_fields")

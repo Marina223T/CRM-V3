@@ -772,6 +772,36 @@ export function OcrDocumentReviewDrawer({
               </div>
             )}
 
+            {doc?.extra_fields?.engine_used && (
+              <div
+                data-testid="ocr-engine-info"
+                style={{
+                  padding: '6px 16px',
+                  borderBottom: '1px solid var(--border-soft)',
+                  fontSize: '12px',
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  gap: '12px',
+                  background: doc.extra_fields.fallback_reason ? 'rgba(245, 158, 11, 0.12)' : 'transparent',
+                }}
+              >
+                <span><strong>{lang === 'ar' ? 'المحرك' : 'Engine'}</strong> {doc.extra_fields.engine_used}</span>
+                {doc.extra_fields.engine_version && (
+                  <span><strong>{lang === 'ar' ? 'الإصدار' : 'Version'}</strong> {doc.extra_fields.engine_version}</span>
+                )}
+                {doc.extra_fields.fallback_reason && (
+                  <span style={{ color: 'var(--amber-text, #b45309)' }}>
+                    <strong>{lang === 'ar' ? 'تم استخدام محرك بديل' : 'Fallback engine used'}</strong> {doc.extra_fields.fallback_reason}
+                  </span>
+                )}
+                {doc.extra_fields.external_used && (
+                  <span style={{ color: 'var(--rose-text, #ef4444)' }}>
+                    <strong>{lang === 'ar' ? 'ذكاء اصطناعي خارجي' : 'External AI used'}</strong>
+                  </span>
+                )}
+              </div>
+            )}
+
             {paddleError && (
               <div style={{ marginTop: 8, padding: 10, borderRadius: 8, background: 'rgba(239, 68, 68, 0.08)', color: 'var(--rose-text, #ef4444)', fontSize: 12 }}>
                 {paddleError}

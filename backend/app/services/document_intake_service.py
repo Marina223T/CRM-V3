@@ -339,6 +339,9 @@ class DocumentIntakeService:
                     doc.mime_type,
                     backend=settings.OCR_BACKEND,
                     model=settings.OCR_MODEL or None,
+                    # Operator explicitly selected OCR_ENGINE=invoice_ocr (external) for this deployment.
+                    explicit_opt_in=True,
+                    document_ref=doc.document_number,
                 )
                 inv, norm_warnings = normalize(raw_inv)
                 val_errors = validate_invoice(inv)
@@ -361,6 +364,9 @@ class DocumentIntakeService:
                 doc.overall_confidence = None
                 doc.raw_text = raw_inv.model_dump_json().replace("\x00", "")
                 doc.extra_fields = {
+                    "external_used": True,
+                    "external_provider": settings.OCR_BACKEND,
+                    "engine_used": job.ocr_engine,
                     "barcode_number": inv.barcode_number,
                     "employee_name": inv.employee_name,
                     "previous_balance": str(inv.previous_balance) if inv.previous_balance is not None else None,

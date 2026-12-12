@@ -25,7 +25,7 @@ class TestHybridOcrReconciliation(unittest.TestCase):
         settings.GEMINI_ENABLED = False
         settings.GEMINI_API_KEY = ""
         with self.assertRaises(RuntimeError):
-            GeminiVisionService.extract_invoice(b"img", "image/jpeg")
+            GeminiVisionService.extract_invoice(b"img", "image/jpeg", explicit_opt_in=True)
 
     def test_mocked_gemini_valid_json_and_reconciliation_agreement(self):
         settings.OCR_EXTERNAL_ENABLED = True
@@ -57,7 +57,7 @@ class TestHybridOcrReconciliation(unittest.TestCase):
 
         with patch("app.services.invoice_ocr.gemini_vision.httpx.Client") as mock_client:
             mock_client.return_value.__enter__.return_value.post.return_value = mock_resp
-            res = GeminiVisionService.extract_invoice(b"img", "image/jpeg")
+            res = GeminiVisionService.extract_invoice(b"img", "image/jpeg", explicit_opt_in=True)
 
         self.assertEqual(res.order_number, "28731")
         rec = reconcile_invoice({"order_number": "28731", "total_amount": "10800.00"}, res)
@@ -80,14 +80,14 @@ class TestHybridOcrReconciliation(unittest.TestCase):
         with patch("app.services.invoice_ocr.gemini_vision.httpx.Client") as mock_client:
             mock_client.return_value.__enter__.return_value.post.side_effect = httpx.ReadTimeout("timeout")
             with self.assertRaises(RuntimeError) as cm:
-                GeminiVisionService.extract_invoice(b"img", "image/jpeg")
+                GeminiVisionService.extract_invoice(b"img", "image/jpeg", explicit_opt_in=True)
             self.assertNotIn("super-secret-api-key-123", str(cm.exception))
 
         mock_429 = MagicMock(status_code=429)
         with patch("app.services.invoice_ocr.gemini_vision.httpx.Client") as mock_client:
             mock_client.return_value.__enter__.return_value.post.return_value = mock_429
             with self.assertRaises(RuntimeError) as cm:
-                GeminiVisionService.extract_invoice(b"img", "image/jpeg")
+                GeminiVisionService.extract_invoice(b"img", "image/jpeg", explicit_opt_in=True)
             self.assertIn("429", str(cm.exception))
             self.assertNotIn("super-secret-api-key-123", str(cm.exception))
 
@@ -96,4 +96,4 @@ class TestHybridOcrReconciliation(unittest.TestCase):
         with patch("app.services.invoice_ocr.gemini_vision.httpx.Client") as mock_client:
             mock_client.return_value.__enter__.return_value.post.return_value = mock_bad
             with self.assertRaises(RuntimeError):
-                GeminiVisionService.extract_invoice(b"img", "image/jpeg")
+                GeminiVisionService.extract_invoice(b"img", "image/jpeg", explicit_opt_in=True)

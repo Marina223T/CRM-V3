@@ -431,6 +431,42 @@ _EASYOCR_INFERENCE_LOCK = threading.Lock()
 _OCR_CONCURRENCY_SEM = threading.BoundedSemaphore(value=2)
 _EASYOCR_READER: Any = None
 
+# Per-request engine context (thread-local: extract_document and _process_image share one thread).
+_ENGINE_CTX = threading.local()
+
+
+def _ctx_reset() -> None:
+    _ENGINE_CTX.d = {"fallback_reasons": [], "worker_info": None, "engine_version": None}
+
+
+def _ctx() -> Dict[str, Any]:
+    if not hasattr(_ENGINE_CTX, "d"):
+        _ctx_reset()
+    return _ENGINE_CTX.d
+
+
+def _engine_version(engine_used: str) -> str:
+    """Human-readable version string for the engine that really produced the text."""
+    try:
+        if engine_used.startswith("paddle"):
+            wi = _ctx().get("worker_info") or {}
+            return f"paddleocr-{wi['paddleocr']}" if wi.get("paddleocr") else engine_used
+        if engine_used.startswith("easyocr"):
+            import easyocr
+
+            return f"easyocr-{easyocr.__version__}"
+        if engine_used.startswith("pymupdf"):
+            import pymupdf
+
+            return f"pymupdf-{pymupdf.__version__}"
+        if engine_used.startswith("tesseract"):
+            import pytesseract
+
+            return f"pytesseract-{pytesseract.__version__}"
+    except Exception:
+        pass
+    return engine_used
+
 
 class OCREngine:
     """Authoritative 100% local OCR engine supporting Arabic, English, images, and multi-page PDFs."""
@@ -568,6 +604,7 @@ class OCREngine:
 
         t_start = time.perf_counter()
         with _OCR_CONCURRENCY_SEM:
+            _ctx_reset()
             deps = cls.check_dependencies(settings.OCR_ENGINE)
             is_pdf = mime_type == "application/pdf" or filename.lower().endswith(".pdf")
 
@@ -676,8 +713,30 @@ class OCREngine:
             "parse_validate": parse_ms,
             "total": int((time.perf_counter() - t_start) * 1000),
         }
+        cls._attach_engine_metadata(parsed, engine_used)
         OCR_CACHE.put(key, copy.deepcopy(parsed))
         return parsed
+
+    @classmethod
+    def _attach_engine_metadata(cls, parsed: ExtractedInvoiceData, engine_used: str) -> None:
+        """Phase 0.3/0.4: record which engine really produced the text, and force review on fallback."""
+        ctx = _ctx()
+        ef = parsed.extra_fields
+        reasons = list(dict.fromkeys(ctx.get("fallback_reasons") or []))
+        ef["engine_used"] = engine_used
+        ef["engine_version"] = _engine_version(engine_used)
+        ef["fallback_reason"] = "; ".join(reasons) if reasons else None
+        ef["external_used"] = False
+        wi = ctx.get("worker_info")
+        if wi:
+            ef["engine_worker_info"] = {
+                k: wi.get(k) for k in ("pid", "python", "paddleocr", "paddlepaddle", "venv") if k in wi
+            }
+        if reasons:
+            ef["needs_review"] = True
+            msg = f"fallback engine used: {ef['fallback_reason']}"
+            if msg not in parsed.validation_warnings:
+                parsed.validation_warnings.append(msg)
 
     @classmethod
     def _parse_structured_spreadsheet(
@@ -1398,6 +1457,7 @@ class OCREngine:
             try:
                 from app.services.invoice_ocr.paddle_worker_adapter import PaddleWorkerAdapter
                 res = PaddleWorkerAdapter.run_ocr(image_bytes, suffix=".png", lang="ar", timeout_s=45)
+                _ctx()["worker_info"] = res.get("worker_info") or _ctx().get("worker_info")
                 p_tokens: List[OCRToken] = []
                 p_confs: List[float] = []
                 for tok in res.get("tokens", []):
@@ -1455,12 +1515,18 @@ class OCREngine:
                         )
                         line_strs.append(" ".join(x.text for x in ordered if x.text))
                     return _ret(("\n".join(line_strs), "paddleocr-2.9.1", p_confs, p_tokens))
+                paddle_failure = "paddle returned no tokens"
             except Exception as exc:
-                import logging
-                logging.getLogger("navigen.ocr").warning("PaddleOCR failed, falling back to EasyOCR: %s", exc)
-                if deps["easyocr"]:
-                    txt, _, confs, toks = cls._run_easyocr(rgb_arr, page_num=page_num, run_refine=run_refine)
-                    return _ret((txt, "easyocr(fallback)", confs, toks))
+                paddle_failure = f"{type(exc).__name__}: {str(exc)[:160]}"
+            # Loud, never silent: log (no document content), record reason, force review downstream.
+            import logging
+            logging.getLogger("navigen.ocr").warning(
+                "ENGINE_FALLBACK paddle -> easyocr reason=%s", paddle_failure
+            )
+            _ctx()["fallback_reasons"].append(f"paddle unavailable ({paddle_failure}); easyocr used")
+            if deps["easyocr"]:
+                txt, _, confs, toks = cls._run_easyocr(rgb_arr, page_num=page_num, run_refine=run_refine)
+                return _ret((txt, "easyocr(fallback)", confs, toks))
         if prefer_tesseract and deps["tesseract"]:
             return _ret(cls._run_tesseract(rgb_arr, deps["tesseract_cmd"]))
 

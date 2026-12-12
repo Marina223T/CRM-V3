@@ -58,8 +58,25 @@ class GeminiVisionService:
             raise RuntimeError("GEMINI_API_KEY is not configured.")
 
     @classmethod
-    def extract_invoice(cls, file_bytes: bytes, mime_type: str) -> GeminiInvoiceExtraction:
+    def extract_invoice(
+        cls,
+        file_bytes: bytes,
+        mime_type: str,
+        *,
+        explicit_opt_in: bool = False,
+        document_ref: Optional[str] = None,
+    ) -> GeminiInvoiceExtraction:
+        from app.services.external_guard import authorize_external_call
+
         cls.ensure_enabled()
+        authorize_external_call(
+            "gemini",
+            "hybrid_vision_extraction",
+            len(file_bytes),
+            explicit_opt_in=explicit_opt_in,
+            requires_gemini_flag=True,
+            document_ref=document_ref,
+        )
         model = settings.GEMINI_MODEL or "gemini-2.5-flash"
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         timeout = min(float(settings.OCR_TIMEOUT_SECONDS), 30.0)

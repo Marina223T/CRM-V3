@@ -30,6 +30,26 @@ def _run_one(ocr_ar: PaddleOCR, ocr_en: PaddleOCR, img_path: str, lang: str) -> 
     return {"engine": "paddleocr-2.9.1", "lang": lang, "time_s": dt, "tokens": tokens}
 
 
+def _info() -> dict:
+    import os
+    import platform
+    from importlib import metadata
+
+    def _v(pkg: str) -> str:
+        try:
+            return metadata.version(pkg)
+        except Exception:
+            return "unknown"
+
+    return {
+        "pid": os.getpid(),
+        "python": platform.python_version(),
+        "venv": sys.prefix,
+        "paddleocr": _v("paddleocr"),
+        "paddlepaddle": _v("paddlepaddle"),
+    }
+
+
 def main() -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -46,6 +66,14 @@ def main() -> None:
                 continue
             try:
                 req = json.loads(line)
+                if req.get("cmd") == "ping":
+                    sys.stdout.write(json.dumps({"status": "pong"}) + "\n")
+                    sys.stdout.flush()
+                    continue
+                if req.get("cmd") == "info":
+                    sys.stdout.write(json.dumps(_info()) + "\n")
+                    sys.stdout.flush()
+                    continue
                 res = _run_one(ocr_ar, ocr_en, req["image_path"], req.get("lang", "ar"))
                 sys.stdout.write(json.dumps(res, ensure_ascii=True) + "\n")
             except Exception as exc:
