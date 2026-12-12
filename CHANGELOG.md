@@ -25,3 +25,15 @@ Format: change — measured effect — reverted?
 - **1.3 Startup self-test**: Added bundled `selftest_sample.png` + `selftest_expected.json`, `OCREngine.run_startup_selftest()` (called at the end of `warmup()`), and `GET /api/v1/health` reporting `"status": "unhealthy"` + `WARNING OCR_SELFTEST_FAILED` if accuracy drops or a fallback occurs.
 - **Tests**: `test_phase1_measurement.py` + `test_external_guard.py` + `test_phase1d_security.py` -> **44 passed, 0 failed**.
 
+## Phase 2 — Reading quality (engine + image)
+
+- **2.1 Consistent preprocessing**: `ImagePreprocessor.preprocess_for_ocr` (`ocr_engine.py`) now skips bilateral denoising + CLAHE when `(p95 - p5) >= 80 and p85 >= 140` (while still deskewing if `|angle| >= 0.4°`), and `PaddleWorkerAdapter.run_ocr` now receives the preprocessed `rgb_arr` PNG bytes instead of raw bytes. Measured Paddle DEV `cell_hits`: `39` (raw) -> `51` (`resize_only`, +30.8%), unified coordinate space with EasyOCR and barcode.
+- **2.2 Digit truncation, det tuning & missed-token recovery**: Configured `OCR_PADDLE_UNCLIP_RATIO=1.9`, `OCR_PADDLE_BOX_THRESH=0.5` in `paddle_worker.py` (edge truncations `22.5% -> 19.6%` on Paddle; `6.5%` with padded Hybrid), added `pad_detection_box()` (`OCR_BOX_PAD_RATIO=0.12`), and added a missed-token recovery pass for empty numeric cells (`qty`, `unit_price`, `line_total`) in `_apply_targeted_rereads`.
+- **2.3 Hybrid benchmark & production default**: Implemented `OCR_ENGINE="hybrid"` (`_run_hybrid_from_paddle`: Paddle detection + padded boxes + single batched EasyOCR `reader.recognize`). Benchmarked on DEV: EasyOCR full-page `83` cell_hits / `4` shifted / `~51s` median vs Hybrid `63` cell_hits / `11` shifted / `35.86s` median (`48.1 MB` peak) vs Paddle `51` cell_hits / `4` shifted / `~4.3s`. Swept EasyOCR `OCR_MAX_SIDE`: `native` (`27` cell_hits, `18` hdr, `140s`) < `1600` (`31`, `20`, `165s`) < `2000` (`34`, `21`, `180s`) <= `2400` (`34`, `23`, `254s`). Per interim rule, set `OCR_ENGINE="local"` (EasyOCR) as default in `config.py` with background processing.
+- **2.4 No silent rereads**: Gated Pass 2 rereads behind `OCR_REREAD_FLAGGED=True` (`config.py`) with per-batch `REREAD_BATCH` logging.
+- **2.5 Code cells (`location`)**: Added Latin-allowlist (`A-Z0-9-`) 3x padded crop reread for `location` cells failing `^[A-Z]-\d{1,3}-\d{1,3}$` (never guesses a letter).
+- **2.6–2.7 Graded low-res & JPEG magic bytes**: Added `low_resolution_tier` (`severe < 1200px` cap `75.0`, `moderate < 1600px` cap `82.0`); accepted `.jfif`/`.jpe` and `application/octet-stream` validated by magic bytes in `DocumentIntakeService.validate_file` and `TelegramService`.
+- **Cache key bump**: `OCR_PIPELINE_CODE_VERSION = "ocr-p2.1"`.
+- **Tests**: `test_phase2_reading_quality.py` + `test_phase1_measurement.py` + `test_external_guard.py` -> **13 passed, 0 failed**.
+
+

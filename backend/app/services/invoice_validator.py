@@ -323,7 +323,9 @@ def validate_invoice(
         final_conf = min(avg, weakest, 69.0 if errors else avg)
 
     if extra.get("low_resolution"):
-        final_conf = min(final_conf, 82.0)
+        tier = extra.get("low_resolution_tier", "moderate")
+        cap = 75.0 if tier == "severe" else 82.0
+        final_conf = min(final_conf, cap)
 
     threshold = REVIEW_CONF_THRESHOLD if review_conf_threshold is None else float(review_conf_threshold)
     ord_num = getattr(data, "order_number", None) or getattr(data, "invoice_number", None)

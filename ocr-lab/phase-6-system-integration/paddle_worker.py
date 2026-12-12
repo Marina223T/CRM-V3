@@ -56,8 +56,17 @@ def main() -> None:
     if hasattr(sys.stdin, "reconfigure"):
         sys.stdin.reconfigure(encoding="utf-8")
     if len(sys.argv) >= 2 and sys.argv[1] == "--serve":
-        ocr_ar = PaddleOCR(lang="ar", use_angle_cls=True, show_log=False)
-        ocr_en = PaddleOCR(lang="en", use_angle_cls=True, show_log=False)
+        import os
+        unclip = float(os.environ.get("OCR_PADDLE_UNCLIP_RATIO", "1.9"))
+        box_th = float(os.environ.get("OCR_PADDLE_BOX_THRESH", "0.5"))
+        ocr_ar = PaddleOCR(
+            lang="ar", use_angle_cls=True, show_log=False,
+            det_db_unclip_ratio=unclip, det_db_box_thresh=box_th,
+        )
+        ocr_en = PaddleOCR(
+            lang="en", use_angle_cls=True, show_log=False,
+            det_db_unclip_ratio=unclip, det_db_box_thresh=box_th,
+        )
         sys.stdout.write(json.dumps({"status": "ready"}) + "\n")
         sys.stdout.flush()
         for line in sys.stdin:

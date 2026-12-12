@@ -68,7 +68,7 @@ class DocumentIntakeService:
 
     @classmethod
     def validate_file(cls, file_bytes: bytes, filename: str, mime_type: str) -> Tuple[str, str]:
-        """Validates file format, magic bytes, size, and filename security."""
+        """Validates file format by magic bytes/content, size, and filename security."""
         if not file_bytes:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded file is empty.")
 
@@ -78,42 +78,54 @@ class DocumentIntakeService:
                 detail=f"File exceeds maximum allowed size of {MAX_FILE_SIZE_BYTES // (1024 * 1024)} MB.",
             )
 
-        # Sanitize extension
+        # Sanitize extension (accept .jfif/.jpe as JPEG)
         _, ext = os.path.splitext(filename)
         ext = ext.lower().strip()
-        if ext not in [".pdf", ".jpg", ".jpeg", ".png", ".csv", ".xlsx"]:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Unsupported file extension '{ext}'. Allowed extensions: .pdf, .jpg, .jpeg, .png, .csv, .xlsx",
-            )
+        allowed_exts = {".pdf", ".jpg", ".jpeg", ".jfif", ".jpe", ".png", ".csv", ".xlsx"}
 
-        # Normalize and verify MIME type
+        # Detect authoritative type from magic bytes first (never trust client MIME/extension blindly)
+        detected_mime: Optional[str] = None
+        if file_bytes.startswith(b"%PDF"):
+            detected_mime = "application/pdf"
+        elif file_bytes.startswith(b"\xff\xd8\xff"):
+            detected_mime = "image/jpeg"
+        elif file_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+            detected_mime = "image/png"
+        elif file_bytes.startswith(b"PK\x03\x04") and ext == ".xlsx":
+            detected_mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
         normalized_mime = mime_type.lower().split(";")[0].strip()
         if normalized_mime == "image/jpg":
             normalized_mime = "image/jpeg"
-        if normalized_mime == "application/csv" or (ext == ".csv" and normalized_mime in ("text/plain", "application/octet-stream", "application/vnd.ms-excel")):
-            normalized_mime = "text/csv"
-        if ext == ".xlsx" and normalized_mime == "application/octet-stream":
-            normalized_mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
-        if normalized_mime not in ALLOWED_MIME_TYPES:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Unsupported MIME type '{mime_type}'.",
-            )
-
-        # Magic bytes content validation (client-provided MIME type is untrusted)
-        signatures = ALLOWED_MIME_TYPES[normalized_mime]
-        if signatures:
-            valid_signature = any(file_bytes.startswith(sig) for sig in signatures)
+        if detected_mime is not None:
+            # Signature matched a known safe binary format; allow generic/alias extensions & MIME
+            if ext and ext not in allowed_exts:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Unsupported file extension '{ext}'. Allowed extensions: .pdf, .jpg, .jpeg, .jfif, .jpe, .png, .csv, .xlsx",
+                )
+            normalized_mime = detected_mime
         else:
-            # CSV text validation: must decode cleanly and contain no NUL bytes
-            valid_signature = b"\x00" not in file_bytes[:4096]
-        if not valid_signature:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="File content does not match the expected file signature/magic bytes.",
-            )
+            if ext not in allowed_exts:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Unsupported file extension '{ext}'. Allowed extensions: .pdf, .jpg, .jpeg, .jfif, .jpe, .png, .csv, .xlsx",
+                )
+            if normalized_mime == "application/csv" or (
+                ext == ".csv" and normalized_mime in ("text/plain", "application/octet-stream", "application/vnd.ms-excel")
+            ):
+                normalized_mime = "text/csv"
+            if normalized_mime not in ALLOWED_MIME_TYPES:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Unsupported MIME type '{mime_type}'.",
+                )
+            if normalized_mime != "text/csv" or b"\x00" in file_bytes[:4096]:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="File content does not match the expected file signature/magic bytes.",
+                )
 
         # Clean filename to prevent path traversal
         safe_filename = re.sub(r"[^A-Za-z0-9_.\-]", "_", os.path.basename(filename))

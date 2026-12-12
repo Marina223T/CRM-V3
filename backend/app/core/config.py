@@ -75,8 +75,12 @@ class Settings(BaseSettings):
     SESSION_ABSOLUTE_TIMEOUT_SECONDS: int = 604800  # 7 days
 
     # OCR Pipeline
-    OCR_ENGINE: Literal["local", "easyocr", "tesseract", "invoice_ocr", "hybrid", "paddle"] = "paddle"
+    OCR_ENGINE: Literal["local", "easyocr", "tesseract", "invoice_ocr", "hybrid", "paddle"] = "local"
     OCR_TABLE_PARSER: Literal["legacy", "new"] = "legacy"
+    OCR_REREAD_FLAGGED: bool = True
+    OCR_BOX_PAD_RATIO: float = 0.12
+    OCR_PADDLE_UNCLIP_RATIO: float = 1.9
+    OCR_PADDLE_BOX_THRESH: float = 0.5
     OCR_BACKEND: Literal["groq", "gemini", "claude"] = "groq"
     OCR_MODEL: str = ""
     OCR_EXTERNAL_ENABLED: bool = False

@@ -110,6 +110,8 @@ def _get_or_start_worker() -> subprocess.Popen:
         "PATH": os.environ.get("PATH", ""),
         "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"),
         "USERPROFILE": os.environ.get("USERPROFILE", ""),
+        "OCR_PADDLE_UNCLIP_RATIO": str(getattr(settings, "OCR_PADDLE_UNCLIP_RATIO", 1.9)),
+        "OCR_PADDLE_BOX_THRESH": str(getattr(settings, "OCR_PADDLE_BOX_THRESH", 0.5)),
     }
     _STDOUT_Q = queue.Queue()
     proc = subprocess.Popen(
@@ -178,7 +180,7 @@ def health_check(timeout_s: float = 10.0) -> Dict[str, Any]:
 class PaddleWorkerAdapter:
     @staticmethod
     def run_ocr(file_bytes: bytes, suffix: str = ".png", lang: str = "ar", timeout_s: int = 45) -> Dict[str, Any]:
-        if not settings.PADDLE_TEST_ENABLED and settings.OCR_ENGINE != "paddle":
+        if not settings.PADDLE_TEST_ENABLED and settings.OCR_ENGINE not in ("paddle", "hybrid"):
             raise RuntimeError("PaddleOCR worker is disabled.")
         if not PADDLE_PYTHON.exists() or not PADDLE_WORKER.exists():
             raise RuntimeError("Isolated PaddleOCR Python 3.12 worker is not available.")

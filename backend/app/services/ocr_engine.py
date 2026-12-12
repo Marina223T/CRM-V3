@@ -348,10 +348,12 @@ class ImagePreprocessor:
             img = img.convert("RGB")
 
         arr = np.array(img)
+        long_orig = max(img.width, img.height)
         meta: Dict[str, Any] = {
             "original_size": (img.width, img.height),
             "skew_angle": 0.0,
-            "low_resolution": max(img.width, img.height) < 1600,
+            "low_resolution": long_orig < 1600,
+            "low_resolution_tier": "severe" if long_orig < 1200 else ("moderate" if long_orig < 1600 else "none"),
         }
 
         try:
@@ -368,8 +370,14 @@ class ImagePreprocessor:
             p5, p85, p95 = np.percentile(gray, [5, 85, 95])
             skew_angle = ImagePreprocessor._estimate_skew_angle(gray, cv2)
 
-            if (p95 - p5) >= 100 and p85 >= 165 and abs(skew_angle) < 0.4:
-                # High-contrast, bright, crisp image (e.g. ERP invoice capture): preserve exact strokes
+            if (p95 - p5) >= 80 and p85 >= 140:
+                if abs(skew_angle) >= 0.4:
+                    center = (w // 2, h // 2)
+                    mat = cv2.getRotationMatrix2D(center, skew_angle, 1.0)
+                    arr = cv2.warpAffine(
+                        arr, mat, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE
+                    )
+                    meta["skew_angle"] = round(skew_angle, 2)
                 meta["clahe_skipped"] = True
                 return arr, meta
 
@@ -715,6 +723,7 @@ class OCREngine:
         )
         if not is_pdf and img_meta.get("low_resolution"):
             parsed.extra_fields["low_resolution"] = True
+            parsed.extra_fields["low_resolution_tier"] = img_meta.get("low_resolution_tier", "moderate")
             from app.services.invoice_validator import apply_validation
             apply_validation(
                 parsed,
@@ -722,7 +731,7 @@ class OCREngine:
                 critical_conf_threshold=settings.OCR_CRITICAL_FIELD_CONF_THRESHOLD,
             )
             parsed.validation_warnings.append(
-                "low_resolution: image long side < 1600px (compressed photo); upload original file for best accuracy."
+                f"low_resolution ({parsed.extra_fields['low_resolution_tier']}): image long side < 1600px (compressed photo); upload original file for best accuracy."
             )
         ocr_pass = "fast"
 
@@ -732,10 +741,7 @@ class OCREngine:
                 import cv2
                 from app.services.ocr_patches import decode_invoice_barcode
 
-                bc_img = rgb_for_reread
-                if engine_used.startswith("paddle"):
-                    bc_img = np.array(Image.open(io.BytesIO(file_bytes)).convert("RGB"))
-                bc_val = decode_invoice_barcode(bc_img, cv2)
+                bc_val = decode_invoice_barcode(rgb_for_reread, cv2)
                 if bc_val:
                     parsed.extra_fields["barcode_value"] = bc_val
                     if not (parsed.order_number or parsed.invoice_number):
@@ -744,14 +750,24 @@ class OCREngine:
             except Exception:
                 pass
 
-        # Two-pass strategy: run batched targeted rereads when reconciliation, balance, format, or key fields are flagged
+        # Two-pass strategy: run batched targeted rereads when enabled & flagged
         ef = parsed.extra_fields or {}
+        has_bad_loc = any(
+            ln.location and not re.fullmatch(r"^[A-Z]-\d{1,3}-\d{1,3}$", str(ln.location).strip())
+            for ln in parsed.lines
+        )
+        has_missing_num = any(
+            ln.quantity is None or ln.unit_price is None or ln.line_total is None
+            for ln in parsed.lines
+        )
         needs_targeted = (
             ef.get("totals_reconciled") is not True
             or ef.get("balance_reconciled") is False
             or bool(parsed.validation_errors)
             or bool(ef.get("format_issues"))
             or bool(ef.get("low_confidence_critical_fields"))
+            or has_bad_loc
+            or has_missing_num
             or not ef.get("supplier_code")
             or len(re.sub(r"\D", "", str(ef.get("supplier_code") or ""))) < 3
             or not (parsed.order_number or parsed.invoice_number)
@@ -760,14 +776,14 @@ class OCREngine:
                 for ln in parsed.lines
             )
         )
-        if not is_pdf and rgb_for_reread is not None and needs_targeted:
+        if not is_pdf and rgb_for_reread is not None and needs_targeted and settings.OCR_REREAD_FLAGGED:
             ocr_pass = "heavy"
             if tokens and deps.get("easyocr"):
                 cls._apply_targeted_rereads(
                     parsed,
                     rgb_for_reread,
                     tokens,
-                    orig_bytes=file_bytes if engine_used.startswith("paddle") else None,
+                    orig_bytes=None,
                 )
 
         bc_val = parsed.extra_fields.get("barcode_value")
@@ -1106,6 +1122,7 @@ class OCREngine:
             low_crit = set(ef.get("low_confidence_critical_fields") or [])
             numeric_crops: List[Tuple[str, np.ndarray]] = []
             text_crops: List[Tuple[str, np.ndarray]] = []
+            code_crops: List[Tuple[str, np.ndarray]] = []
 
             sup_code = ef.get("supplier_code")
             if (
@@ -1182,6 +1199,10 @@ class OCREngine:
 
             be_hdr = next((t for t in tokens if cls._classify_col_header(t.text) == "batch_expiry"), None)
             disc_hdr = next((t for t in tokens if cls._classify_col_header(t.text) == "discount"), None)
+            loc_hdr = next((t for t in tokens if cls._classify_col_header(t.text) == "location"), None)
+            qty_hdr = next((t for t in tokens if cls._classify_col_header(t.text) == "qty"), None)
+            price_hdr = next((t for t in tokens if cls._classify_col_header(t.text) == "price"), None)
+            total_hdr = next((t for t in tokens if cls._classify_col_header(t.text) == "total"), None)
             item_hdr = next((t for t in tokens if cls._classify_col_header(t.text) == "item"), None)
 
             for idx, ln in enumerate(parsed.lines):
@@ -1207,6 +1228,44 @@ class OCREngine:
                             if dx1 - dx0 >= 12 and dy1 - dy0 >= 8:
                                 numeric_crops.append((f"line_{idx}_discount", target_rgb[dy0:dy1, dx0:dx1]))
 
+                # Phase 2.5: Code cells (location B-12-4 / C-07-1) — Latin-capable allowlist on padded crop
+                if loc_hdr is not None and (
+                    not ln.location
+                    or not re.fullmatch(r"^[A-Z]-\d{1,3}-\d{1,3}$", str(ln.location).strip())
+                ):
+                    row_anchor = None
+                    if ln.location:
+                        row_anchor = next((t for t in tokens if str(ln.location).strip() in (t.text or "")), None)
+                    if row_anchor is None and ln.quantity is not None:
+                        row_anchor = next((t for t in tokens if str(int(ln.quantity)) == (t.text or "").strip()), None)
+                    if row_anchor is not None:
+                        lx0 = max(0, int(loc_hdr.x_min - 24))
+                        lx1 = min(iw, int(loc_hdr.x_max + 24))
+                        ly0 = max(0, int(row_anchor.y_min - 10))
+                        ly1 = min(ih, int(row_anchor.y_max + 10))
+                        if lx1 - lx0 >= 16 and ly1 - ly0 >= 8:
+                            code_crops.append((f"line_{idx}_location", target_rgb[ly0:ly1, lx0:lx1]))
+
+                # Phase 2.2: Missed-token recovery pass on empty numeric cells
+                row_y_tok = None
+                if ln.line_total is not None:
+                    row_y_tok = next((t for t in tokens if str(int(ln.line_total)) in (t.text or "")), None)
+                if row_y_tok is None and ln.quantity is not None:
+                    row_y_tok = next((t for t in tokens if str(int(ln.quantity)) == (t.text or "").strip()), None)
+                if row_y_tok is not None:
+                    for col_name, hdr_tok, val in (
+                        ("qty", qty_hdr, ln.quantity),
+                        ("unit_price", price_hdr, ln.unit_price),
+                        ("line_total", total_hdr, ln.line_total),
+                    ):
+                        if val is None and hdr_tok is not None:
+                            cx0 = max(0, int(hdr_tok.x_min - 24))
+                            cx1 = min(iw, int(hdr_tok.x_max + 24))
+                            cy0 = max(0, int(row_y_tok.y_min - 10))
+                            cy1 = min(ih, int(row_y_tok.y_max + 10))
+                            if cx1 - cx0 >= 12 and cy1 - cy0 >= 8:
+                                numeric_crops.append((f"line_{idx}_{col_name}", target_rgb[cy0:cy1, cx0:cx1]))
+
                 if ln.description:
                     anchor_toks = [t for t in tokens if any(w in (t.text or "") for w in ln.description.split()[:2])]
                     if anchor_toks:
@@ -1226,12 +1285,17 @@ class OCREngine:
                             if rx1 - rx0 >= 24 and ry1 - ry0 >= 10:
                                 text_crops.append((f"line_{idx}_desc", target_rgb[ry0:ry1, rx0:rx1]))
 
-            if not numeric_crops and not text_crops:
+            if not numeric_crops and not text_crops and not code_crops:
                 return
 
+            logger.info(
+                "REREAD_BATCH engine=easyocr numeric=%d text=%d code=%d",
+                len(numeric_crops), len(text_crops), len(code_crops),
+            )
             reader = cls._get_easyocr_reader()
             num_res: Dict[str, Tuple[str, float]] = {}
             txt_res: Dict[str, Tuple[str, float]] = {}
+            code_res: Dict[str, Tuple[str, float]] = {}
             with _EASYOCR_INFERENCE_LOCK, torch.inference_mode():
                 if numeric_crops:
                     num_res = batched_recognize_crops(
@@ -1239,6 +1303,10 @@ class OCREngine:
                     )
                 if text_crops:
                     txt_res = batched_recognize_crops(reader, text_crops, cv2, allowlist=None, scale=3)
+                if code_crops:
+                    code_res = batched_recognize_crops(
+                        reader, code_crops, cv2, allowlist="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-", scale=3
+                    )
 
             consensus_log: Dict[str, Dict[str, Any]] = dict(ef.get("consensus") or {})
             agreed_all = True
@@ -1390,6 +1458,27 @@ class OCREngine:
                         ln.product_name = ln.description
                         changed = True
 
+                loc_key = f"line_{idx}_location"
+                if loc_key in code_res:
+                    sec_txt, _ = code_res[loc_key]
+                    cand_loc = re.sub(r"\s+", "", (sec_txt or "").strip().upper())
+                    if re.fullmatch(r"^[A-Z]-\d{1,3}-\d{1,3}$", cand_loc):
+                        _record(loc_key, ln.location, cand_loc, cand_loc, "code_cell_secondary")
+                        ln.location = cand_loc
+                        changed = True
+                    else:
+                        _record(loc_key, ln.location, cand_loc or None, ln.location, "code_cell_keep_raw")
+
+                for col_name, attr in (("qty", "quantity"), ("unit_price", "unit_price"), ("line_total", "line_total")):
+                    m_key = f"line_{idx}_{col_name}"
+                    if m_key in num_res and getattr(ln, attr) is None:
+                        sec_txt, _ = num_res[m_key]
+                        recovered = clean_amount_str(sec_txt) if col_name != "qty" else clean_qty_str(sec_txt)
+                        if recovered is not None and recovered > 0:
+                            setattr(ln, attr, recovered)
+                            _record(m_key, None, recovered, recovered, "missed_token_recovery")
+                            changed = True
+
             parsed.extra_fields["consensus"] = consensus_log
             parsed.extra_fields["consensus_agreed"] = agreed_all and bool(consensus_log)
             parsed.extra_fields["consensus_disagreed"] = disagreed_any
@@ -1532,11 +1621,15 @@ class OCREngine:
             return res_tuple
 
         from app.core.config import settings
-        if settings.OCR_ENGINE == "paddle":
+        if settings.OCR_ENGINE in ("paddle", "hybrid"):
             try:
                 from app.services.invoice_ocr.paddle_worker_adapter import PaddleWorkerAdapter
-                res = PaddleWorkerAdapter.run_ocr(image_bytes, suffix=".png", lang="ar", timeout_s=45)
+                pre_buf = io.BytesIO()
+                Image.fromarray(rgb_arr).save(pre_buf, format="PNG")
+                res = PaddleWorkerAdapter.run_ocr(pre_buf.getvalue(), suffix=".png", lang="ar", timeout_s=45)
                 _ctx()["worker_info"] = res.get("worker_info") or _ctx().get("worker_info")
+                if settings.OCR_ENGINE == "hybrid" and deps["easyocr"]:
+                    return _ret(cls._run_hybrid_from_paddle(rgb_arr, res, page_num=page_num))
                 p_tokens: List[OCRToken] = []
                 p_confs: List[float] = []
                 for tok in res.get("tokens", []):
@@ -1600,9 +1693,9 @@ class OCREngine:
             # Loud, never silent: log (no document content), record reason, force review downstream.
             import logging
             logging.getLogger("navigen.ocr").warning(
-                "ENGINE_FALLBACK paddle -> easyocr reason=%s", paddle_failure
+                "ENGINE_FALLBACK %s -> easyocr reason=%s", settings.OCR_ENGINE, paddle_failure
             )
-            _ctx()["fallback_reasons"].append(f"paddle unavailable ({paddle_failure}); easyocr used")
+            _ctx()["fallback_reasons"].append(f"{settings.OCR_ENGINE} unavailable ({paddle_failure}); easyocr used")
             if deps["easyocr"]:
                 txt, _, confs, toks = cls._run_easyocr(rgb_arr, page_num=page_num, run_refine=run_refine)
                 return _ret((txt, "easyocr(fallback)", confs, toks))
@@ -1674,6 +1767,97 @@ class OCREngine:
             if text and str(text).strip():
                 out[meta[idx]] = (str(text).strip(), round(float(conf) * 100.0, 2))
         return out, round(time.perf_counter() - t0, 3)
+
+    @classmethod
+    def _run_hybrid_from_paddle(
+        cls,
+        rgb_arr: np.ndarray,
+        paddle_res: Dict[str, Any],
+        page_num: int = 1,
+    ) -> Tuple[str, str, List[float], List[OCRToken]]:
+        """Phase 2.3 Hybrid: Paddle detection boxes (padded) + one batched EasyOCR recognition call."""
+        import gc
+        import torch
+        from app.core.config import settings
+        from app.services.ocr_patches import pad_detection_box
+
+        h, w = rgb_arr.shape[:2]
+        pad_ratio = float(getattr(settings, "OCR_BOX_PAD_RATIO", 0.12))
+        h_boxes: List[List[int]] = []
+        for tok in paddle_res.get("tokens", []):
+            poly = tok.get("bbox") or []
+            if len(poly) < 4:
+                continue
+            xs = [float(pt[0]) for pt in poly]
+            ys = [float(pt[1]) for pt in poly]
+            x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+            txt = (tok.get("normalized_text") or tok.get("text") or "").strip()
+            is_num_or_code = bool(re.search(r"[\d٠-٩۰-۹A-Za-z]", txt))
+            bx0, bx1, by0, by1 = pad_detection_box(
+                x0, x1, y0, y1, w, h, is_numeric_or_code=is_num_or_code, pad_ratio=pad_ratio
+            )
+            if bx1 - bx0 >= 4 and by1 - by0 >= 4:
+                h_boxes.append([bx0, bx1, by0, by1])
+
+        if not h_boxes:
+            return "", "hybrid(paddle_det+easyocr_rec)", [], []
+
+        reader = cls._get_easyocr_reader()
+        with _EASYOCR_INFERENCE_LOCK, torch.inference_mode():
+            results = reader.recognize(rgb_arr, horizontal_list=h_boxes, free_list=[], batch_size=64, detail=1)
+        gc.collect()
+
+        tokens: List[OCRToken] = []
+        confs: List[float] = []
+        for bbox, text, conf in results or []:
+            clean_txt = (text or "").strip()
+            if not clean_txt:
+                continue
+            xs = [float(pt[0]) for pt in bbox]
+            ys = [float(pt[1]) for pt in bbox]
+            x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+            cp = round(float(conf) * 100.0, 2)
+            confs.append(cp)
+            tokens.append(
+                OCRToken(
+                    text=clean_txt,
+                    x_min=x0,
+                    x_max=x1,
+                    y_min=y0,
+                    y_max=y1,
+                    y_mid=(y0 + y1) / 2.0,
+                    conf=cp,
+                    page=page_num,
+                )
+            )
+        if not tokens:
+            return "", "hybrid(paddle_det+easyocr_rec)", [], []
+
+        heights = [max(8.0, t.y_max - t.y_min) for t in tokens]
+        y_tol = max(10.0, float(np.median(heights)) * 0.6)
+        sorted_t = sorted(tokens, key=lambda t: t.y_mid)
+        bands: List[List[OCRToken]] = []
+        cur_band: List[OCRToken] = [sorted_t[0]]
+        cur_y = sorted_t[0].y_mid
+        for tok in sorted_t[1:]:
+            if abs(tok.y_mid - cur_y) <= y_tol:
+                cur_band.append(tok)
+                cur_y = sum(x.y_mid for x in cur_band) / len(cur_band)
+            else:
+                bands.append(cur_band)
+                cur_band = [tok]
+                cur_y = tok.y_mid
+        bands.append(cur_band)
+        line_strs: List[str] = []
+        for band in bands:
+            ar_cnt = sum(1 for x in band if re.search(r"[\u0600-\u06FF]", x.text))
+            ordered = (
+                sorted(band, key=lambda x: x.x_min, reverse=True)
+                if ar_cnt >= len(band) / 2.0
+                else sorted(band, key=lambda x: x.x_min)
+            )
+            line_strs.append(" ".join(x.text for x in ordered if x.text))
+        return "\n".join(line_strs), "hybrid(paddle_det+easyocr_rec)", confs, tokens
 
     @classmethod
     def _run_easyocr(

@@ -222,7 +222,12 @@ class TelegramService:
             file_id = doc_meta["file_id"]
             filename = doc_meta.get("file_name", "invoice_document")
             mime_type = doc_meta.get("mime_type", "application/octet-stream")
-            if mime_type not in ("application/pdf", "image/jpeg", "image/jpg", "image/png"):
+            ext = os.path.splitext(filename)[1].lower()
+            allowed_doc_mimes = ("application/pdf", "image/jpeg", "image/jpg", "image/png")
+            allowed_doc_exts = (".pdf", ".jpg", ".jpeg", ".jfif", ".jpe", ".png")
+            if mime_type not in allowed_doc_mimes and not (
+                mime_type == "application/octet-stream" and ext in allowed_doc_exts
+            ):
                 await cls._send_message(
                     chat_id,
                     "⚠️ نوع الملف غير مدعوم. يرجى إرسال صورة (JPEG/PNG) أو ملف PDF.\nUnsupported file type. Please send a JPEG/PNG image or PDF.",

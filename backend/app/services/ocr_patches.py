@@ -165,7 +165,32 @@ class _LRU:
 
 
 OCR_CACHE = _LRU()
-OCR_PIPELINE_CODE_VERSION = "ocr-p1.1"
+OCR_PIPELINE_CODE_VERSION = "ocr-p2.1"
+
+
+def pad_detection_box(
+    x0: float,
+    x1: float,
+    y0: float,
+    y1: float,
+    img_w: int,
+    img_h: int,
+    *,
+    is_numeric_or_code: bool = False,
+    pad_ratio: float = 0.12,
+) -> Tuple[int, int, int, int]:
+    """Pads a detection bbox by a fraction of box height (larger for numeric/date/code tokens)."""
+    bh = max(8.0, y1 - y0)
+    ry = max(pad_ratio, 0.15) if is_numeric_or_code else pad_ratio
+    rx = max(pad_ratio * 2.0, 0.25) if is_numeric_or_code else pad_ratio
+    px = bh * rx
+    py = bh * ry
+    return (
+        max(0, int(round(x0 - px))),
+        min(img_w, int(round(x1 + px))),
+        max(0, int(round(y0 - py))),
+        min(img_h, int(round(y1 + py))),
+    )
 
 
 def _engine_model_version(engine: str) -> str:
@@ -196,6 +221,10 @@ def _settings_hash(settings_obj: Any) -> str:
         "OCR_PDF_MAX_PAGES": getattr(settings_obj, "OCR_PDF_MAX_PAGES", None),
         "OCR_REVIEW_CONFIDENCE_THRESHOLD": getattr(settings_obj, "OCR_REVIEW_CONFIDENCE_THRESHOLD", None),
         "OCR_CRITICAL_FIELD_CONF_THRESHOLD": getattr(settings_obj, "OCR_CRITICAL_FIELD_CONF_THRESHOLD", None),
+        "OCR_REREAD_FLAGGED": getattr(settings_obj, "OCR_REREAD_FLAGGED", None),
+        "OCR_BOX_PAD_RATIO": getattr(settings_obj, "OCR_BOX_PAD_RATIO", None),
+        "OCR_PADDLE_UNCLIP_RATIO": getattr(settings_obj, "OCR_PADDLE_UNCLIP_RATIO", None),
+        "OCR_PADDLE_BOX_THRESH": getattr(settings_obj, "OCR_PADDLE_BOX_THRESH", None),
     }
     raw = json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()[:12]

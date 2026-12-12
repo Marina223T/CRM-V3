@@ -187,6 +187,78 @@ def evaluate(parsed: Any, gt: Dict[str, Any]) -> Dict[str, Any]:
     )
     row["crit_ok"] = crit_ok
     row["wbu"] = 1 if (not crit_ok and not needs_review) else 0
+
+    # Cell-level flagging metrics (independent of document-level needs_review)
+    val_errs = list(parsed.validation_errors or [])
+    val_warns = list(parsed.validation_warnings or [])
+    fmt_issues = [str(x) for x in (ef.get("format_issues") or [])]
+    low_crit = [str(x) for x in (ef.get("low_confidence_critical_fields") or [])]
+    role_aliases = {
+        "qty": {"qty", "quantity"},
+        "unit_price": {"unit_price", "price", "public_price"},
+        "discount": {"discount", "discount_percent", "discount_value"},
+        "line_total": {"line_total", "total"},
+        "batch_number": {"batch_number", "batch", "batch_expiry"},
+        "expiry_date": {"expiry_date", "expiry", "batch_expiry"},
+        "location": {"location"},
+    }
+    wf = wnf = cff = 0
+    for i, g in enumerate(gl):
+        ln_num = i + 1
+        line_low = any(x.startswith(f"line_{ln_num}(") or x == f"line_{ln_num}" for x in low_crit)
+        line_arith_err = any(e.startswith(f"line {ln_num}:") for e in val_errs)
+        it = items[i] if i < len(items) else None
+        it_ef = (it.extra_fields or {}) if it is not None else {}
+        cw_keys = set((it_ef.get("cell_warnings") or {}).keys())
+        mc_keys = set(it_ef.get("missing_cells") or [])
+        mf_keys = set(it_ef.get("missing_fields") or [])
+        line_nr = bool(it_ef.get("needs_review"))
+
+        checks = [
+            ("qty", it is not None and eq_num(it.quantity, g.get("quantity"))),
+            ("unit_price", it is not None and eq_num(it.unit_price, g.get("unit_price"))),
+            (
+                "discount",
+                it is not None
+                and eq_num(
+                    it.discount_value if it.discount_value is not None else it.discount,
+                    g.get("discount_percent") if g.get("discount_percent") is not None else g.get("discount_amount"),
+                ),
+            ),
+            ("line_total", it is not None and eq_num(it.line_total, g.get("line_total"))),
+        ]
+        if g.get("batch_number") is not None:
+            checks.append(("batch_number", it is not None and eq_str(it.batch_number, g.get("batch_number"))))
+        if g.get("expiry_date") is not None:
+            checks.append(
+                (
+                    "expiry_date",
+                    it is not None
+                    and eq_str(it.expiry_date.isoformat() if it.expiry_date else "", g.get("expiry_date")),
+                )
+            )
+        if g.get("location") is not None:
+            checks.append(("location", it is not None and eq_str(it.location, g.get("location"))))
+
+        for role, is_ok in checks:
+            aliases = role_aliases[role]
+            cell_specific = bool(aliases & (cw_keys | mc_keys | mf_keys)) or any(
+                f"line {ln_num}" in fi and any(a in fi for a in aliases) for fi in (fmt_issues + val_warns)
+            )
+            is_flagged = cell_specific or line_nr or line_low or (
+                line_arith_err and role in ("qty", "unit_price", "discount", "line_total")
+            )
+            if not is_ok:
+                if is_flagged:
+                    wf += 1
+                else:
+                    wnf += 1
+            elif cell_specific:
+                cff += 1
+
+    row["cell_wrong_flagged"] = wf
+    row["cell_wrong_not_flagged"] = wnf
+    row["cell_correct_falsely_flagged"] = cff
     return row
 
 
@@ -273,19 +345,26 @@ def run_engine(engine: str, only: Optional[str]) -> List[Dict[str, Any]]:
 
 def markdown(rows: List[Dict[str, Any]], label: str) -> str:
     h = (
-        "| image | engine | engine_used | worker_pid | parser | price_basis | lines | qty | price | disc | batch | expiry | loc | total | header | inv | barcode | shifted | needs_review | WBU | ocr_time_s | total_time_s | kind |\n"
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n"
+        "| image | engine | engine_used | worker_pid | parser | price_basis | lines | qty | price | disc | batch | expiry | loc | total | header | inv | barcode | shifted | needs_review | WBU | cell_wf/wnf/cff | ocr_time_s | total_time_s | kind |\n"
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n"
     )
     out = [f"# DEV table — {label}\n", "cache OFF (bypass_cache=True); cold = first call of the engine in the process; warm = real recompute\n", h]
     for r in rows:
+        c_str = f"{r.get('cell_wrong_flagged', 0)}/{r.get('cell_wrong_not_flagged', 0)}/{r.get('cell_correct_falsely_flagged', 0)}"
         out.append(
             f"| {r['image']} | {r['engine']} | {r['engine_used']} | {r['worker_pid']} | {r['parser']} | {r['price_basis']} | {r['lines']} | {r['qty']} | {r['price']} | {r['disc']} | "
             f"{r['batch']} | {r['expiry']} | {r['loc']} | {r['total']} | {r['header']} | {_fmt_flag(r['inv_ok'])} | "
-            f"{_fmt_flag(r['barcode_ok'])} | {r['shifted']} | {r['needs_review']} | {r['wbu']} | {r['ocr_time_s']} | {r['total_time_s']} | {r['latency_kind']} |\n"
+            f"{_fmt_flag(r['barcode_ok'])} | {r['shifted']} | {r['needs_review']} | {r['wbu']} | {c_str} | {r['ocr_time_s']} | {r['total_time_s']} | {r['latency_kind']} |\n"
         )
     tot_wbu = sum(r["wbu"] for r in rows)
     tot_shift = sum(r["shifted"] for r in rows)
-    out.append(f"\nGATES: wrong-but-unflagged total = {tot_wbu}; shifted cells total = {tot_shift}\n")
+    tot_wf = sum(r.get("cell_wrong_flagged", 0) for r in rows)
+    tot_wnf = sum(r.get("cell_wrong_not_flagged", 0) for r in rows)
+    tot_cff = sum(r.get("cell_correct_falsely_flagged", 0) for r in rows)
+    out.append(
+        f"\nGATES: wrong-but-unflagged total = {tot_wbu}; shifted cells total = {tot_shift}; "
+        f"cell_wrong_flagged = {tot_wf}, cell_wrong_not_flagged = {tot_wnf}, cell_correct_falsely_flagged = {tot_cff}\n"
+    )
     return "".join(out)
 
 
