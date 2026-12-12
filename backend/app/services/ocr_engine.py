@@ -370,14 +370,8 @@ class ImagePreprocessor:
             p5, p85, p95 = np.percentile(gray, [5, 85, 95])
             skew_angle = ImagePreprocessor._estimate_skew_angle(gray, cv2)
 
-            if (p95 - p5) >= 80 and p85 >= 140:
-                if abs(skew_angle) >= 0.4:
-                    center = (w // 2, h // 2)
-                    mat = cv2.getRotationMatrix2D(center, skew_angle, 1.0)
-                    arr = cv2.warpAffine(
-                        arr, mat, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE
-                    )
-                    meta["skew_angle"] = round(skew_angle, 2)
+            if (p95 - p5) >= 100 and p85 >= 165 and abs(skew_angle) < 0.4:
+                # High-contrast, bright, crisp image (e.g. ERP invoice capture): preserve exact strokes
                 meta["clahe_skipped"] = True
                 return arr, meta
 
