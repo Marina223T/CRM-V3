@@ -532,8 +532,12 @@ class OCREngine:
                     import torch
                     from app.core.config import settings
 
-                    cpu_cnt = os.cpu_count() or 4
-                    torch.set_num_threads(min(8, cpu_cnt))
+                    try:
+                        import psutil
+                        phys_cnt = psutil.cpu_count(logical=False) or 4
+                    except Exception:
+                        phys_cnt = min(4, os.cpu_count() or 4)
+                    torch.set_num_threads(max(1, phys_cnt))
                     langs = [l.strip() for l in settings.OCR_LANGUAGES.split(",") if l.strip()]
                     if not langs:
                         langs = ["ar", "en"]

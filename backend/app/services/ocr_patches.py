@@ -165,7 +165,7 @@ class _LRU:
 
 
 OCR_CACHE = _LRU()
-OCR_PIPELINE_CODE_VERSION = "ocr-p3.2"
+OCR_PIPELINE_CODE_VERSION = "ocr-p3.4"
 
 
 def pad_detection_box(
@@ -444,47 +444,29 @@ def detect_low_recognize_high(
 def decode_invoice_barcode(rgb_arr: np.ndarray, cv2_mod: Any) -> Optional[str]:
     """
     Decodes 1D/2D barcode from the invoice image 100% locally.
-    Tries full grayscale, then bottom-half / bottom-left crops upscaled 2x and 3x.
+    Runs a quick 1x first pass (zxingcpp then pyzbar) and stops if nothing is found.
     """
     if rgb_arr is None:
         return None
     gray = cv2_mod.cvtColor(rgb_arr, cv2_mod.COLOR_RGB2GRAY) if len(rgb_arr.shape) == 3 else rgb_arr
-    h, w = gray.shape[:2]
-
-    candidates = [
-        gray,
-        gray[int(h * 0.50):, : int(w * 0.55)],
-        gray[int(h * 0.55):, :],
-    ]
 
     try:
         import zxingcpp  # type: ignore
 
-        for idx, roi in enumerate(candidates):
-            scales = (1, 2, 3) if idx > 0 else (1, 2)
-            for sc in scales:
-                im = roi if sc == 1 else cv2_mod.resize(roi, None, fx=sc, fy=sc, interpolation=cv2_mod.INTER_CUBIC)
-                res = zxingcpp.read_barcodes(im)
-                for b in res:
-                    txt = (b.text or "").strip()
-                    if txt:
-                        return txt
-    except ImportError:
-        pass
+        for b in zxingcpp.read_barcodes(gray):
+            txt = (b.text or "").strip()
+            if txt:
+                return txt
     except Exception:
         pass
 
     try:
         from pyzbar import pyzbar  # type: ignore
 
-        for roi in candidates:
-            for sc in (1, 2, 3):
-                im = roi if sc == 1 else cv2_mod.resize(roi, None, fx=sc, fy=sc, interpolation=cv2_mod.INTER_CUBIC)
-                res = pyzbar.decode(im)
-                for b in res:
-                    txt = b.data.decode("utf-8", errors="ignore").strip()
-                    if txt:
-                        return txt
+        for b in pyzbar.decode(gray):
+            txt = b.data.decode("utf-8", errors="ignore").strip()
+            if txt:
+                return txt
     except Exception:
         pass
 

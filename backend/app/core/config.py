@@ -90,7 +90,7 @@ class Settings(BaseSettings):
     OCR_LANGUAGES: str = "ar,en"
     OCR_PDF_MAX_PAGES: int = 20
     OCR_PDF_DPI: int = 220
-    OCR_MAX_SIDE: int = 2400
+    OCR_MAX_SIDE: int = 2000
     OCR_MAX_CONCURRENCY: int = 2
     OCR_REVIEW_CONFIDENCE_THRESHOLD: float = 70.0
     OCR_CRITICAL_FIELD_CONF_THRESHOLD: float = 80.0
