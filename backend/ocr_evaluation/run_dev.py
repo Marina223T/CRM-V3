@@ -164,9 +164,12 @@ def evaluate(parsed: Any, gt: Dict[str, Any]) -> Dict[str, Any]:
     ef = parsed.extra_fields or {}
     bc = ef.get("barcode_value")
     gt_inv = gt.get("header", {}).get("invoice_number")
-    row["inv_ok"] = eq_str(parsed.order_number or parsed.invoice_number, gt_inv)
+    has_bc = gt.get("has_barcode")
+    if has_bc is None:
+        has_bc = "barcode" in " ".join(gt.get("layout_notes") or []).lower()
+    row["inv_ok"] = None if not gt_inv else eq_str(parsed.order_number or parsed.invoice_number, gt_inv)
     row["barcode"] = bc
-    row["barcode_ok"] = (bc is not None and eq_str(bc, gt_inv))
+    row["barcode_ok"] = None if not has_bc else (bc is not None and eq_str(bc, gt_inv))
     row["shifted"] = shifted
 
     needs_review = bool(
@@ -179,7 +182,7 @@ def evaluate(parsed: Any, gt: Dict[str, Any]) -> Dict[str, Any]:
     crit_ok = (
         len(items) == n
         and all(row[k].split("/")[0] == row[k].split("/")[1] for k in ("qty", "price", "disc", "total"))
-        and row["inv_ok"]
+        and (row["inv_ok"] is not False)
         and hc.get("total_amount", True)
     )
     row["crit_ok"] = crit_ok
@@ -195,7 +198,29 @@ def parser_path(parsed: Any) -> str:
     return settings.OCR_TABLE_PARSER if parsed.lines else "none"
 
 
+def price_basis_of(parsed: Any) -> str:
+    bases = []
+    for it in parsed.lines:
+        ef = it.extra_fields or {}
+        b = ef.get("price_basis") or ef.get("price_source")
+        if b:
+            bases.append(str(b))
+        elif it.unit_price is not None:
+            bases.append("unit_price")
+    if not bases:
+        return "none"
+    return ",".join(dict.fromkeys(bases))
+
+
+def _fmt_flag(val: Optional[bool]) -> str:
+    if val is None:
+        return "n/a"
+    return "OK" if val else "X"
+
+
 def run_engine(engine: str, only: Optional[str]) -> List[Dict[str, Any]]:
+    if engine == "invoice_ocr" or settings.OCR_EXTERNAL_ENABLED or settings.GEMINI_ENABLED:
+        raise RuntimeError("Evaluation / DEV runs must never use external AI services.")
     settings.OCR_ENGINE = engine
     rows: List[Dict[str, Any]] = []
     first = True
@@ -209,6 +234,9 @@ def run_engine(engine: str, only: Optional[str]) -> List[Dict[str, Any]]:
         dt = time.perf_counter() - t0
         row = evaluate(parsed, gt)
         ef = parsed.extra_fields or {}
+        timings = ef.get("timings_ms") or {}
+        ocr_s = round(float(timings.get("ocr", 0)) / 1000.0, 2)
+        wi = ef.get("engine_worker_info") or {}
         row.update(
             image=item["name"],
             engine=engine,
@@ -216,11 +244,15 @@ def run_engine(engine: str, only: Optional[str]) -> List[Dict[str, Any]]:
             engine_version=ef.get("engine_version"),
             fallback_reason=ef.get("fallback_reason"),
             external_used=ef.get("external_used"),
+            worker_pid=wi.get("pid") or "-",
             parser=parser_path(parsed),
+            price_basis=price_basis_of(parsed),
             ocr_pass=ef.get("ocr_pass"),
+            ocr_time_s=ocr_s,
+            total_time_s=round(dt, 2),
             latency_s=round(dt, 2),
             latency_kind="cold" if first else "warm",
-            timings_ms=ef.get("timings_ms"),
+            timings_ms=timings,
             conf=float(parsed.overall_confidence) if parsed.overall_confidence is not None else None,
             warnings=list(parsed.validation_warnings or []),
             errors=list(parsed.validation_errors or []),
@@ -228,10 +260,10 @@ def run_engine(engine: str, only: Optional[str]) -> List[Dict[str, Any]]:
         first = False
         rows.append(row)
         print(
-            f"{row['image']:34s} {engine:6s} {row['latency_kind']:4s} {row['latency_s']:7.2f}s "
-            f"lines={row['lines']} q={row['qty']} p={row['price']} d={row['disc']} b={row['batch']} "
-            f"e={row['expiry']} l={row['loc']} t={row['total']} hdr={row['header']} "
-            f"inv={'OK' if row['inv_ok'] else 'X'}/bc={'OK' if row['barcode_ok'] else 'X'} "
+            f"{row['image']:34s} {engine:6s} {row['latency_kind']:4s} ocr={row['ocr_time_s']:5.2f}s tot={row['total_time_s']:5.2f}s "
+            f"pid={str(row['worker_pid']):6s} lines={row['lines']} q={row['qty']} p={row['price']} d={row['disc']} b={row['batch']} "
+            f"e={row['expiry']} l={row['loc']} t={row['total']} basis={row['price_basis']} hdr={row['header']} "
+            f"inv={_fmt_flag(row['inv_ok'])}/bc={_fmt_flag(row['barcode_ok'])} "
             f"shift={row['shifted']} nr={row['needs_review']} wbu={row['wbu']} "
             f"eng={row['engine_used']} parser={row['parser']}",
             flush=True,
@@ -241,15 +273,15 @@ def run_engine(engine: str, only: Optional[str]) -> List[Dict[str, Any]]:
 
 def markdown(rows: List[Dict[str, Any]], label: str) -> str:
     h = (
-        "| image | engine | engine_used | parser | lines | qty | price | disc | batch | expiry | loc | total | header | inv | barcode | shifted | needs_review | WBU | latency (s) | kind |\n"
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n"
+        "| image | engine | engine_used | worker_pid | parser | price_basis | lines | qty | price | disc | batch | expiry | loc | total | header | inv | barcode | shifted | needs_review | WBU | ocr_time_s | total_time_s | kind |\n"
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n"
     )
     out = [f"# DEV table — {label}\n", "cache OFF (bypass_cache=True); cold = first call of the engine in the process; warm = real recompute\n", h]
     for r in rows:
         out.append(
-            f"| {r['image']} | {r['engine']} | {r['engine_used']} | {r['parser']} | {r['lines']} | {r['qty']} | {r['price']} | {r['disc']} | "
-            f"{r['batch']} | {r['expiry']} | {r['loc']} | {r['total']} | {r['header']} | {'OK' if r['inv_ok'] else 'X'} | "
-            f"{'OK' if r['barcode_ok'] else 'X'} | {r['shifted']} | {r['needs_review']} | {r['wbu']} | {r['latency_s']} | {r['latency_kind']} |\n"
+            f"| {r['image']} | {r['engine']} | {r['engine_used']} | {r['worker_pid']} | {r['parser']} | {r['price_basis']} | {r['lines']} | {r['qty']} | {r['price']} | {r['disc']} | "
+            f"{r['batch']} | {r['expiry']} | {r['loc']} | {r['total']} | {r['header']} | {_fmt_flag(r['inv_ok'])} | "
+            f"{_fmt_flag(r['barcode_ok'])} | {r['shifted']} | {r['needs_review']} | {r['wbu']} | {r['ocr_time_s']} | {r['total_time_s']} | {r['latency_kind']} |\n"
         )
     tot_wbu = sum(r["wbu"] for r in rows)
     tot_shift = sum(r["shifted"] for r in rows)

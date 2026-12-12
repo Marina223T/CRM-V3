@@ -106,6 +106,15 @@ class Settings(BaseSettings):
     )
 
     @model_validator(mode="after")
+    def validate_ocr_configuration(self) -> "Settings":
+        """Disallow external-AI OCR_ENGINE unless OCR_EXTERNAL_ENABLED is explicitly true."""
+        if self.OCR_ENGINE == "invoice_ocr" and not self.OCR_EXTERNAL_ENABLED:
+            raise ValueError(
+                "OCR_ENGINE='invoice_ocr' cannot be selected unless OCR_EXTERNAL_ENABLED=true."
+            )
+        return self
+
+    @model_validator(mode="after")
     def validate_production_configuration(self) -> "Settings":
         """Fail startup in production when required secrets are missing, weak, or default."""
         if self.APP_ENV == "production":

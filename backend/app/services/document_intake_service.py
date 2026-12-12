@@ -325,6 +325,10 @@ class DocumentIntakeService:
 
             from app.core.config import settings
             if settings.OCR_ENGINE == "invoice_ocr":
+                if not settings.OCR_EXTERNAL_ENABLED:
+                    raise RuntimeError(
+                        "OCR_ENGINE='invoice_ocr' is disabled by OCR_EXTERNAL_ENABLED=false."
+                    )
                 from app.services.invoice_ocr.extractor import extract, DEFAULT_MODELS
                 from app.services.invoice_ocr.normalize import normalize
                 from app.services.invoice_ocr.invoice_schema import validate as validate_invoice

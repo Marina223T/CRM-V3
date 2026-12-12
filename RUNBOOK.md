@@ -16,3 +16,9 @@ Off by default (`OCR_EXTERNAL_ENABLED=false`, `GEMINI_ENABLED=false`). Any call 
 
 ## DEV set
 `cd backend; .venv\Scripts\python -m ocr_evaluation.run_dev --engines paddle,local --label <name>` (cache bypassed; output in `ocr_evaluation/benchmark_results/dev_<name>.md|json`).
+
+## Cache & Self-test
+- **Clear OCR cache (CLI / in-process):** `cd backend; .venv\Scripts\python -m ocr_evaluation.clear_cache`
+- **Clear OCR cache (live API, admin):** `POST /api/v1/ocr/cache/clear` (or pass `--api-url http://127.0.0.1:8000/api/v1 --token <admin_jwt>` to `clear_cache.py`).
+- **Startup self-test:** Runs automatically in the background `ocr-warmup` thread on startup using `app/services/invoice_ocr/selftest_sample.png`. Check `GET /api/v1/health` (`ocr` / `ocr_selftest` fields); `"unhealthy"` indicates an OCR accuracy drop or unexpected fallback.
+

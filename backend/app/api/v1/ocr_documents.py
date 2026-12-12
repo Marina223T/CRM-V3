@@ -79,6 +79,16 @@ def _check_document_scoping(document: InvoiceDocument, current_user: User, db: S
             )
 
 
+@router.post("/cache/clear")
+def clear_ocr_cache(current_user: User = Depends(get_current_user)):
+    """Clears the in-memory OCR result cache (admin only)."""
+    if current_user.role != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin role required.")
+    from app.services.ocr_engine import OCREngine
+    cleared = OCREngine.clear_cache()
+    return {"status": "cleared", "entries_cleared": cleared}
+
+
 # ── 1. Document Upload ────────────────────────────────────────────────────────
 
 @router.post("/upload", response_model=InvoiceDocumentDetailResponse, status_code=status.HTTP_201_CREATED)

@@ -153,12 +153,68 @@ class _LRU:
             while len(self._d) > self._size:
                 self._d.popitem(last=False)
 
+    def clear(self) -> int:
+        with self._lock:
+            n = len(self._d)
+            self._d.clear()
+            return n
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._d)
+
 
 OCR_CACHE = _LRU()
+OCR_PIPELINE_CODE_VERSION = "ocr-p1.1"
 
 
-def cache_key(file_bytes: bytes, engine: str) -> str:
-    return f"{engine}:{hashlib.sha256(file_bytes).hexdigest()}"
+def _engine_model_version(engine: str) -> str:
+    try:
+        if engine == "paddle":
+            from app.services.invoice_ocr.paddle_worker_adapter import worker_info
+            wi = worker_info()
+            return f"paddleocr-{wi['paddleocr']}" if wi.get("paddleocr") else "paddleocr-2.9.1"
+        if engine in ("local", "easyocr", "hybrid"):
+            import easyocr
+            return f"easyocr-{easyocr.__version__}"
+        if engine == "tesseract":
+            import pytesseract
+            return f"pytesseract-{pytesseract.__version__}"
+    except Exception:
+        pass
+    return engine
+
+
+def _settings_hash(settings_obj: Any) -> str:
+    import json
+    payload = {
+        "OCR_ENGINE": getattr(settings_obj, "OCR_ENGINE", None),
+        "OCR_LANGUAGES": getattr(settings_obj, "OCR_LANGUAGES", None),
+        "OCR_MAX_SIDE": getattr(settings_obj, "OCR_MAX_SIDE", None),
+        "OCR_TABLE_PARSER": getattr(settings_obj, "OCR_TABLE_PARSER", None),
+        "OCR_PDF_DPI": getattr(settings_obj, "OCR_PDF_DPI", None),
+        "OCR_PDF_MAX_PAGES": getattr(settings_obj, "OCR_PDF_MAX_PAGES", None),
+        "OCR_REVIEW_CONFIDENCE_THRESHOLD": getattr(settings_obj, "OCR_REVIEW_CONFIDENCE_THRESHOLD", None),
+        "OCR_CRITICAL_FIELD_CONF_THRESHOLD": getattr(settings_obj, "OCR_CRITICAL_FIELD_CONF_THRESHOLD", None),
+    }
+    raw = json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:12]
+
+
+def cache_key(
+    file_bytes: bytes,
+    engine: str,
+    settings_obj: Any = None,
+    code_version: str = OCR_PIPELINE_CODE_VERSION,
+) -> str:
+    if settings_obj is None:
+        from app.core.config import settings as settings_obj
+    file_hash = hashlib.sha256(file_bytes).hexdigest()
+    model_ver = _engine_model_version(engine)
+    max_side = getattr(settings_obj, "OCR_MAX_SIDE", 2400)
+    table_parser = getattr(settings_obj, "OCR_TABLE_PARSER", "legacy")
+    s_hash = _settings_hash(settings_obj)
+    return f"{file_hash}:{engine}:{model_ver}:{max_side}:{table_parser}:{code_version}:{s_hash}"
 
 
 # ─── 5. Safer Arabic label normalization (whole-word, longest first) ─────────

@@ -430,6 +430,7 @@ _EASYOCR_LOCK = threading.Lock()
 _EASYOCR_INFERENCE_LOCK = threading.Lock()
 _OCR_CONCURRENCY_SEM = threading.BoundedSemaphore(value=2)
 _EASYOCR_READER: Any = None
+_SELFTEST_STATUS: Dict[str, Any] = {"ok": True, "status": "pending", "failures": []}
 
 # Per-request engine context (thread-local: extract_document and _process_image share one thread).
 _ENGINE_CTX = threading.local()
@@ -562,9 +563,82 @@ class OCREngine:
                     warmed = True
                 except Exception as pexc:
                     logger.warning(f"PaddleOCR warmup skipped: {pexc}")
+            cls.run_startup_selftest()
         except Exception as exc:
             logger.warning(f"OCR warmup skipped: {exc}")
         return warmed
+
+    @classmethod
+    def get_selftest_status(cls) -> Dict[str, Any]:
+        return dict(_SELFTEST_STATUS)
+
+    @classmethod
+    def run_startup_selftest(cls) -> Dict[str, Any]:
+        """Runs the tiny bundled sample through the real OCR engine and flags health red on drop."""
+        global _SELFTEST_STATUS
+        import json
+        from pathlib import Path
+        from app.core.config import settings
+
+        sample_dir = Path(__file__).resolve().parent / "invoice_ocr"
+        img_path = sample_dir / "selftest_sample.png"
+        exp_path = sample_dir / "selftest_expected.json"
+        if not img_path.exists() or not exp_path.exists():
+            _SELFTEST_STATUS = {"ok": False, "status": "unhealthy", "failures": ["selftest sample missing"]}
+            logger.warning("OCR_SELFTEST_FAILED reason=selftest_sample_missing")
+            return dict(_SELFTEST_STATUS)
+
+        t0 = time.perf_counter()
+        failures: List[str] = []
+        engine_used = "unknown"
+        try:
+            exp = json.loads(exp_path.read_text(encoding="utf-8"))
+            parsed = cls.extract_document(
+                file_bytes=img_path.read_bytes(),
+                mime_type="image/png",
+                filename="selftest_sample.png",
+                bypass_cache=True,
+            )
+            ef = parsed.extra_fields or {}
+            engine_used = parsed.engine_used or settings.OCR_ENGINE
+            if ef.get("fallback_reason"):
+                failures.append(f"fallback_used:{ef['fallback_reason']}")
+            if (parsed.order_number or parsed.invoice_number) != exp.get("order_number"):
+                failures.append(f"order_number:{parsed.order_number}!={exp.get('order_number')}")
+            if exp.get("total_amount") is not None:
+                if parsed.total_amount is None or Decimal(str(parsed.total_amount)) != Decimal(str(exp["total_amount"])):
+                    failures.append(f"total_amount:{parsed.total_amount}!={exp['total_amount']}")
+            if len(parsed.lines) != int(exp["line_count"]):
+                failures.append(f"line_count:{len(parsed.lines)}!={exp['line_count']}")
+            elif parsed.lines:
+                ln = parsed.lines[0]
+                if exp.get("line1_qty") is not None and (ln.quantity is None or Decimal(str(ln.quantity)) != Decimal(str(exp["line1_qty"]))):
+                    failures.append(f"line1_qty:{ln.quantity}!={exp['line1_qty']}")
+                if exp.get("line1_unit_price") is not None and (ln.unit_price is None or Decimal(str(ln.unit_price)) != Decimal(str(exp["line1_unit_price"]))):
+                    failures.append(f"line1_unit_price:{ln.unit_price}!={exp['line1_unit_price']}")
+                if exp.get("line1_total") is not None and (ln.line_total is None or Decimal(str(ln.line_total)) != Decimal(str(exp["line1_total"]))):
+                    failures.append(f"line1_total:{ln.line_total}!={exp['line1_total']}")
+        except Exception as exc:
+            failures.append(f"exception:{type(exc).__name__}:{str(exc)[:120]}")
+
+        dt_ms = int((time.perf_counter() - t0) * 1000)
+        ok = len(failures) == 0
+        _SELFTEST_STATUS = {
+            "ok": ok,
+            "status": "healthy" if ok else "unhealthy",
+            "engine_configured": settings.OCR_ENGINE,
+            "engine_used": engine_used,
+            "latency_ms": dt_ms,
+            "failures": failures,
+        }
+        if not ok:
+            logger.warning(
+                "OCR_SELFTEST_FAILED engine=%s engine_used=%s failures=%s",
+                settings.OCR_ENGINE,
+                engine_used,
+                ";".join(failures),
+            )
+        return dict(_SELFTEST_STATUS)
 
     @classmethod
     def extract_document(
@@ -581,7 +655,7 @@ class OCREngine:
         from app.core.config import settings
         from app.services.ocr_patches import OCR_CACHE, cache_key
 
-        key = cache_key(file_bytes, settings.OCR_ENGINE)
+        key = cache_key(file_bytes, settings.OCR_ENGINE, settings_obj=settings)
         if not bypass_cache:
             hit = OCR_CACHE.get(key)
             if hit is not None:
@@ -716,6 +790,11 @@ class OCREngine:
         cls._attach_engine_metadata(parsed, engine_used)
         OCR_CACHE.put(key, copy.deepcopy(parsed))
         return parsed
+
+    @classmethod
+    def clear_cache(cls) -> int:
+        from app.services.ocr_patches import OCR_CACHE
+        return OCR_CACHE.clear()
 
     @classmethod
     def _attach_engine_metadata(cls, parsed: ExtractedInvoiceData, engine_used: str) -> None:

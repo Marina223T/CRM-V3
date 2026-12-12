@@ -16,3 +16,12 @@ Format: change — measured effect — reverted?
 - **0.4 Engine metadata**: `engine_used`, `engine_version`, `fallback_reason`, `engine_worker_info` (pid, python, paddleocr, paddlepaddle, venv) in `extra_fields`; shown in the review drawer (amber when a fallback happened).
 - **Tests**: `tests/test_paddle_worker_adapter.py` had 3 pre-existing failures (stale: asserted old default, mocked a function the adapter no longer used, depended on a gitignored upload). Replaced with tests that exercise the real worker on a bundled fixture.
 - **Tooling**: `python -m ocr_evaluation.run_dev` (first version) produces the standard DEV table with the cache bypassed.
+
+## Phase 1 — Trustworthy measurement
+
+- **External AI enforcement**: `Settings.validate_ocr_configuration` (`config.py`) and `DocumentIntakeService.process_ocr_job` (`document_intake_service.py`) now reject `OCR_ENGINE='invoice_ocr'` unless `OCR_EXTERNAL_ENABLED=true`. `run_dev.py` refuses external engines and asserts `OCR_EXTERNAL_ENABLED=false` and `GEMINI_ENABLED=false`.
+- **1.1 Complete cache key + clear**: `cache_key()` (`ocr_patches.py`) now includes `sha256(file_bytes)`, `engine`, `engine/model version`, `OCR_MAX_SIDE`, `OCR_TABLE_PARSER`, `OCR_PIPELINE_CODE_VERSION`, and a 12-char hash of OCR settings. Added `OCR_CACHE.clear()`, `OCREngine.clear_cache()`, `POST /api/v1/ocr/cache/clear` (admin-only), and CLI `python -m ocr_evaluation.clear_cache`.
+- **1.2 DEV measurement table fixes**: Kept `dev_phase0.md` intact; updated `run_dev.py` to distinguish `"n/a"` vs `"X"` for barcode and invoice_number, added `worker_pid`, `price_basis`, `ocr_time_s`, and `total_time_s`, and verified all evaluation scripts pass `bypass_cache=True`.
+- **1.3 Startup self-test**: Added bundled `selftest_sample.png` + `selftest_expected.json`, `OCREngine.run_startup_selftest()` (called at the end of `warmup()`), and `GET /api/v1/health` reporting `"status": "unhealthy"` + `WARNING OCR_SELFTEST_FAILED` if accuracy drops or a fallback occurs.
+- **Tests**: `test_phase1_measurement.py` + `test_external_guard.py` + `test_phase1d_security.py` -> **44 passed, 0 failed**.
+
