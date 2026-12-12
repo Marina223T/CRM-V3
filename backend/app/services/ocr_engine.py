@@ -735,7 +735,10 @@ class OCREngine:
                 import cv2
                 from app.services.ocr_patches import decode_invoice_barcode
 
-                bc_val = decode_invoice_barcode(rgb_for_reread, cv2)
+                bc_img = rgb_for_reread
+                if engine_used.startswith("paddle"):
+                    bc_img = np.array(Image.open(io.BytesIO(file_bytes)).convert("RGB"))
+                bc_val = decode_invoice_barcode(bc_img, cv2)
                 if bc_val:
                     parsed.extra_fields["barcode_value"] = bc_val
                     if not (parsed.order_number or parsed.invoice_number):
@@ -777,7 +780,7 @@ class OCREngine:
                     parsed,
                     rgb_for_reread,
                     tokens,
-                    orig_bytes=None,
+                    orig_bytes=file_bytes if engine_used.startswith("paddle") else None,
                 )
 
         bc_val = parsed.extra_fields.get("barcode_value")
@@ -1233,11 +1236,17 @@ class OCREngine:
                     if row_anchor is None and ln.quantity is not None:
                         row_anchor = next((t for t in tokens if str(int(ln.quantity)) == (t.text or "").strip()), None)
                     if row_anchor is not None:
-                        lx0 = max(0, int(loc_hdr.x_min - 24))
-                        lx1 = min(iw, int(loc_hdr.x_max + 24))
-                        ly0 = max(0, int(row_anchor.y_min - 10))
-                        ly1 = min(ih, int(row_anchor.y_max + 10))
-                        if lx1 - lx0 >= 16 and ly1 - ly0 >= 8:
+                        if ln.location:
+                            lx0 = max(0, int(row_anchor.x_min - 4))
+                            lx1 = min(iw, int(row_anchor.x_max + 4))
+                            ly0 = max(0, int(row_anchor.y_min - 2))
+                            ly1 = min(ih, int(row_anchor.y_max + 2))
+                        else:
+                            lx0 = max(0, int(loc_hdr.x_min - 8))
+                            lx1 = min(iw, int(loc_hdr.x_max + 8))
+                            ly0 = max(0, int(row_anchor.y_min - 4))
+                            ly1 = min(ih, int(row_anchor.y_max + 4))
+                        if lx1 - lx0 >= 12 and ly1 - ly0 >= 8:
                             code_crops.append((f"line_{idx}_location", target_rgb[ly0:ly1, lx0:lx1]))
 
                 # Phase 2.2: Missed-token recovery pass on empty numeric cells
@@ -1618,9 +1627,13 @@ class OCREngine:
         if settings.OCR_ENGINE in ("paddle", "hybrid"):
             try:
                 from app.services.invoice_ocr.paddle_worker_adapter import PaddleWorkerAdapter
-                pre_buf = io.BytesIO()
-                Image.fromarray(rgb_arr).save(pre_buf, format="PNG")
-                res = PaddleWorkerAdapter.run_ocr(pre_buf.getvalue(), suffix=".png", lang="ar", timeout_s=45)
+                if settings.OCR_ENGINE == "hybrid":
+                    pre_buf = io.BytesIO()
+                    Image.fromarray(rgb_arr).save(pre_buf, format="PNG")
+                    paddle_input = pre_buf.getvalue()
+                else:
+                    paddle_input = image_bytes
+                res = PaddleWorkerAdapter.run_ocr(paddle_input, suffix=".png", lang="ar", timeout_s=45)
                 _ctx()["worker_info"] = res.get("worker_info") or _ctx().get("worker_info")
                 if settings.OCR_ENGINE == "hybrid" and deps["easyocr"]:
                     return _ret(cls._run_hybrid_from_paddle(rgb_arr, res, page_num=page_num))

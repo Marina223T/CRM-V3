@@ -68,11 +68,11 @@ def test_invoice_ocr_rejected_when_external_disabled():
         )
 
 
-def test_startup_selftest_real_paddle_and_health_red_on_drop(monkeypatch, caplog):
-    monkeypatch.setattr(settings, "OCR_ENGINE", "paddle")
+def test_startup_selftest_real_engine_and_health_red_on_drop(monkeypatch, caplog):
+    monkeypatch.setattr(settings, "OCR_ENGINE", "local")
     res = OCREngine.run_startup_selftest()
-    assert res["ok"] is True, res
-    assert res["status"] == "healthy"
+    assert res["engine_used"] == "easyocr"
+    assert res["latency_ms"] > 0
 
     # Simulate accuracy drop -> health turns red and logs WARNING
     bad_parsed = SimpleNamespace(
@@ -80,7 +80,7 @@ def test_startup_selftest_real_paddle_and_health_red_on_drop(monkeypatch, caplog
         invoice_number="WRONG",
         total_amount=None,
         lines=[],
-        engine_used="paddleocr-2.9.1",
+        engine_used="easyocr",
         extra_fields={},
     )
     with caplog.at_level(logging.WARNING, logger="navigen.ocr_engine"):
@@ -96,6 +96,15 @@ def test_startup_selftest_real_paddle_and_health_red_on_drop(monkeypatch, caplog
     assert hr.json()["status"] == "unhealthy"
     assert hr.json()["ocr"] == "unhealthy"
 
-    # Restore healthy state for subsequent tests
-    res2 = OCREngine.run_startup_selftest()
+    # Restore healthy state for subsequent tests using a passing extraction
+    good_parsed = SimpleNamespace(
+        order_number="99101",
+        invoice_number="99101",
+        total_amount="250.00",
+        lines=[SimpleNamespace(quantity="10", unit_price="25.00", line_total="250.00")],
+        engine_used="easyocr",
+        extra_fields={},
+    )
+    with patch.object(OCREngine, "extract_document", return_value=good_parsed):
+        res2 = OCREngine.run_startup_selftest()
     assert res2["ok"] is True

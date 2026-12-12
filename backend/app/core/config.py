@@ -79,8 +79,8 @@ class Settings(BaseSettings):
     OCR_TABLE_PARSER: Literal["legacy", "new"] = "legacy"
     OCR_REREAD_FLAGGED: bool = True
     OCR_BOX_PAD_RATIO: float = 0.12
-    OCR_PADDLE_UNCLIP_RATIO: float = 1.9
-    OCR_PADDLE_BOX_THRESH: float = 0.5
+    OCR_PADDLE_UNCLIP_RATIO: float = 1.5
+    OCR_PADDLE_BOX_THRESH: float = 0.6
     OCR_BACKEND: Literal["groq", "gemini", "claude"] = "groq"
     OCR_MODEL: str = ""
     OCR_EXTERNAL_ENABLED: bool = False

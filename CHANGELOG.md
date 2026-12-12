@@ -36,4 +36,16 @@ Format: change — measured effect — reverted?
 - **Cache key bump**: `OCR_PIPELINE_CODE_VERSION = "ocr-p2.1"`.
 - **Tests**: `test_phase2_reading_quality.py` + `test_phase1_measurement.py` + `test_external_guard.py` -> **13 passed, 0 failed**.
 
+### Phase 2 Fix Round
+
+- **Paddle regression fix**: Restored `PaddleWorkerAdapter.run_ocr` input to `image_bytes` (only `hybrid` uses preprocessed `rgb_arr`) and restored `OCR_PADDLE_UNCLIP_RATIO=1.5`, `OCR_PADDLE_BOX_THRESH=0.6` defaults in `config.py`.
+- **Cell-level flagging (`cell_wrong_not_flagged`)**: Updated `invoice_validator.py` to store `low_confidence_critical_fields` in `extra_fields`, mark lines with `conf < 80%` as `needs_review=True`, flag invalid `location` cells in `cell_warnings["location"]`, and flag missing `expiry_date` when `MM/YYYY` appears in `raw_row_text`.
+- **Location crop**: Tightened `location` reread crop in `_apply_targeted_rereads` (`[x0-4..x1+4, y0-2..y1+2]`) to exclude table gridlines; verified `D-34-3` and `B-12-4` crops visually (`easyocr` `['en']` also reads `0-34-3`, so invalid `location` stays raw and is flagged).
+- **Self-test**: Restored `99101` in `selftest_sample.png` (`960x380`, `24px`); ran on default `local` engine (reports `line1_unit_price:None`, `line1_total:None`).
+- **Background & Telegram E2E**: Added `tests/test_phase2_background_e2e.py` (`2 passed`) proving `queued -> processing -> needs_review`, failure state, `recover_interrupted_jobs`, and Telegram ingestion.
+- **Full pytest suite**: `467 passed, 6 failed, 0 skipped` (5 pre-existing header/real-invoice accuracy assertions + 1 Telegram test double fixed immediately after in `test_phase2_background_e2e.py`, re-verified `2 passed`).
+- **Memory (RSS)**: `18.9 MB` base -> `729.3 MB` after EasyOCR (`local`), `716.5 MB` in Paddle worker (`PID 3504`).
+- **Cache key bump**: `OCR_PIPELINE_CODE_VERSION = "ocr-p2.2"`.
+
+
 

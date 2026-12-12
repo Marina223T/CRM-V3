@@ -1,9 +1,9 @@
 # Real invoice 28731 - field diff (OCR_ENGINE=local)
 
-- status: `needs_review`  overall_confidence: `78.48`  pass: `heavy`
-- timings_ms: `{'ocr': 57578, 'total': 64628, 'parse_validate': 6995}`
+- status: `needs_review`  overall_confidence: `69.73`  pass: `heavy`
+- timings_ms: `{'ocr': 40795, 'total': 43902, 'parse_validate': 3081}`
 - validation_errors: `[]`
-- validation_warnings: `['Customer / account was not confidently matched to an active customer record — select the customer before approval and Cash-In.', "Employee 'د/شيرين على' could not be matched automatically to an active user.", "Order / Invoice number '28731' previously submitted in document DOC-20261211-7C70D745."]`
+- validation_warnings: `["format check: line 1 location '0-34-3' fails format ^[A-Z]-\\d{1,3}-\\d{1,3}$", 'account balances inconsistent: previous 25972.75 and total 10800.00 do not give current 46773.75 (possible misread amount or decimal separator)', 'low-confidence critical fields (<80%): order_number(77%), invoice_number(77%), supply_date(70%), invoice_date(70%), buyer_name(72%), total_amount(78%), previous_account_balance(75%), current_account_balance(75%)', 'low_resolution (moderate): image long side < 1600px (compressed photo); upload original file for best accuracy.', 'Customer / account was not confidently matched to an active customer record — select the customer before approval and Cash-In.', "Employee 'د/شيرين على' could not be matched automatically to an active user.", 'Account balance check: Previous balance (25972.75) +/- invoice total (10800.00) differs from printed current balance (46773.75).', 'Low OCR confidence (69.73%): Human verification required.']`
 
 | field | expected | got | result |
 |---|---|---|---|
@@ -18,8 +18,8 @@
 | buyer_name (customer_name) | `مخزن جراند هاجر وشروق لتجارة وتوزيع الأدوية` | `مخزن براند مابر وشروق لتجارة وتوذيع الأدوية` | **FAIL** |
 | currency | `EGP` | `EGP` | PASS |
 | total_amount | `10800.00` | `10800.00` | PASS |
-| tax_amount | `0.00` | `5.55` | **FAIL** |
-| previous_account_balance | `35973.75` | `35973.75` | PASS |
+| tax_amount | `0.00` | `0.04` | **FAIL** |
+| previous_account_balance | `35973.75` | `25972.75` | **FAIL** |
 | previous_account_balance_side (extra) | `دائن` | `دائن` | PASS |
 | current_account_balance | `46773.75` | `46773.75` | PASS |
 | line_count | `1` | `1` | PASS |
@@ -33,9 +33,9 @@
 | line1.discount_type | `percentage` | `percentage` | PASS |
 | line1.line_total | `10800.00` | `10800.00` | PASS |
 | barcode == invoice_number (extra.barcode_value) | `28731` | `28731` | PASS |
-| needs_review | `False` | `False` | PASS |
+| needs_review | `False` | `True` | **FAIL** |
 | totals_reconciled | `True` | `True` | PASS |
-| balance_reconciled | `True` | `True` | PASS |
+| balance_reconciled | `True` | `False` | **FAIL** |
 | validation_errors | `[]` | `[]` | PASS |
 
-**26/30 fields pass**
+**23/30 fields pass**

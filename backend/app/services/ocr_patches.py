@@ -165,7 +165,7 @@ class _LRU:
 
 
 OCR_CACHE = _LRU()
-OCR_PIPELINE_CODE_VERSION = "ocr-p2.1"
+OCR_PIPELINE_CODE_VERSION = "ocr-p2.2"
 
 
 def pad_detection_box(

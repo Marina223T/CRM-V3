@@ -233,6 +233,25 @@ def validate_invoice(
         loc = getattr(line, "location", None)
         if loc and not _LOCATION_RE.match(str(loc).strip()):
             format_issues.append(f"line {line.line_number} location '{loc}' fails format ^[A-Z]-\\d{{1,3}}-\\d{{1,3}}$")
+            try:
+                ex = getattr(line, "extra_fields", None)
+                if ex is not None:
+                    ex.setdefault("cell_warnings", {})["location"] = f"location '{loc}' fails ^[A-Z]-\\d{{1,3}}-\\d{{1,3}}$"
+                    ex["needs_review"] = True
+            except Exception:
+                pass
+        raw_row = str((getattr(line, "extra_fields", None) or {}).get("raw_row_text") or "")
+        if getattr(line, "expiry_date", None) is None and re.search(r"\b\d{1,2}/\d{4}\b", raw_row):
+            try:
+                ex = getattr(line, "extra_fields", None)
+                if ex is not None:
+                    mc = list(ex.get("missing_cells") or [])
+                    if "expiry_date" not in mc:
+                        mc.append("expiry_date")
+                    ex["missing_cells"] = mc
+                    ex["needs_review"] = True
+            except Exception:
+                pass
         batch = getattr(line, "batch_number", None)
         if batch and not _BATCH_RE.match(str(batch).strip()):
             format_issues.append(f"line {line.line_number} batch_number '{batch}' has implausible format")
@@ -309,8 +328,18 @@ def validate_invoice(
         critical.append(lc)
         if lc < crit_thresh:
             low_crit_fields.append(f"line_{l.line_number}({lc:.0f}%)")
+            try:
+                ex = getattr(l, "extra_fields", None)
+                if ex is not None:
+                    ex["needs_review"] = True
+            except Exception:
+                pass
     if low_crit_fields:
         warnings.append(f"low-confidence critical fields (<{crit_thresh:.0f}%): {', '.join(low_crit_fields)}")
+    try:
+        data.extra_fields["low_confidence_critical_fields"] = low_crit_fields
+    except Exception:
+        pass
 
     weakest = min(critical) if critical else 0.0
 
