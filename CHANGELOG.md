@@ -47,5 +47,20 @@ Format: change — measured effect — reverted?
 - **Memory (RSS)**: `18.9 MB` base -> `729.3 MB` after EasyOCR (`local`), `716.5 MB` in Paddle worker (`PID 3504`).
 - **Cache key bump**: `OCR_PIPELINE_CODE_VERSION = "ocr-p2.2"`.
 
+## Phase 3 — Table parsing, semantics, and live-test fixes
+
+- **Default parser switched to `new`**: `OCR_TABLE_PARSER="new"` in `config.py` (`OCR_PIPELINE_CODE_VERSION = "ocr-p3.2"`). On default `local` (EasyOCR), `new` is `>= legacy` on every DEV case with strict gains on `A_phone_photo_rotated` (`p=0/2->2/2, d=0/2->2/2, t=0/2->2/2, shifted=2->0`), `C_english_ltr_layout` (`t=0/2->2/2, e=0/2->2/2`), `real_14294` (`lines=2/1->1/1, p=0/1->1/1`), and `real_25529` (`lines=4/2->2/2, q=0/2->2/2, p=0/2->2/2, d=0/2->2/2, shifted=2->0`).
+- **Pre-Phase-3 fixes & DEV expansion**:
+  - Fixed `99101` self-test on `local` (`_norm_digits` & `_first_numeric_text` collapse spaced decimals like `'25. 00'`); restored `assert res["ok"] is True` on real `local` in `tests/test_phase1_measurement.py`.
+  - Updated `ocr_evaluation/run_dev.py` (`cell_correct_falsely_flagged` counts line-level flags; `eq_date` matches `YYYY-MM` expiry strings) and added `real_invoice_3015.jpeg` + `real_invoice_3015.json` to DEV (now 11 invoices).
+- **Table bounds & header/column semantics**:
+  - `ocr_dictionaries.py` + `table_understanding.py`: Added `"company"` role (prevents company text leaking into `location`), added Arabic totals keywords (`اجمالي الفاتور`, `اجمالي اصناف`, `عدد الاصناف`) with fuzzy stop check, merged adjacent split header tokens (`"اسم" + "الصنف"`, `"الشر" + "كة"` without merging separate columns), inferred widest `unknown_*` as `"item"`, inferred numeric columns by row arithmetic (`_infer_unknown_columns`), separated absorbed date/batch tokens out of numeric cells (`real_28731`), merged separate `Expiry` unknown columns into `batch_expiry` (`C_english_ltr_layout`), and dropped non-numeric trailing footer rows (`real_25529`).
+- **Arithmetic & missing-value semantics**:
+  - `ocr_engine.py`: `ExtractedLineItem.discount` defaults to `None` (unread stays `None`); `public_price` selected as `unit_price` with `extra_fields["price_basis"]` when arithmetic reconciles (or when no `unit_price` column exists); split decimals (`1031 40 -> 1031.40`) merge ONLY when arithmetic error improves over single token (preventing `2700 25 -> 2700.25`); added `%m/%Y` date parsing (`_parse_date_safe`), cross-row batch format consistency check, and Egyptian mobile header fallback for `whatsapp`; `document_validation_service.py` flags unmatched `product_name` in `cell_warnings["product_name"]`; `OcrDocumentReviewDrawer.tsx` falls back to `jobs[0].ocr_engine` if `extra_fields.engine_used` is absent.
+- **Gates & Tests**:
+  - **DEV gates**: `shifted_cells = 0` (down from 7), `WBU = 0`, `cell_wrong_not_flagged = 0` on all 11 `local` cases (`3` on `paddle`: `C_english` 2, `real_28731` 1).
+  - **Tests**: Added `tests/test_phase3_table_parsing.py` (`6 passed`). Full suite: **474 passed, 5 failed (exact 5 pre-existing failures proven on `dc699ab`), 0 skipped**.
+
+
 
 

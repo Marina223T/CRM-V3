@@ -35,7 +35,9 @@ def _norm_ar(text: str) -> str:
 
 def _norm_digits(text: str) -> str:
     trans = str.maketrans("٠١٢٣٤٥٦٧٨٩٫٬", "0123456789.,")
-    return (text or "").translate(trans)
+    s = (text or "").translate(trans)
+    # Collapse OCR-inserted spaces around decimal/thousands separators (e.g. "25. 00" -> "25.00")
+    return re.sub(r"(?<=\d)\s*([.,])\s*(?=\d)", r"\1", s)
 
 
 def parse_compound_quantity(raw: Optional[str]) -> Tuple[Optional[Decimal], Optional[Decimal]]:
@@ -78,7 +80,7 @@ def classify_header(text: str) -> Optional[str]:
                 if abs(len(low) - len(an)) > 5:
                     continue
                 ratio = SequenceMatcher(None, low, an).ratio()
-                if ratio >= 0.78 and ratio > best_ratio:
+                if ratio >= 0.72 and ratio > best_ratio:
                     best_ratio = ratio
                     best_role = role
         if best_role:
@@ -154,7 +156,11 @@ def _cell_matches_role(role: str, val: str) -> bool:
     if role == "location":
         return bool(_LOC_LIKE_RE.match(v))
     if role == "batch_expiry":
-        return bool(_DATE_LIKE_RE.match(v) or re.match(r"^[A-Za-z0-9\-/]{2,30}$", v))
+        parts = [p for p in v.split() if p]
+        return bool(parts) and all(
+            _DATE_LIKE_RE.match(p) or re.match(r"^[A-Za-z0-9\-/]{2,30}$", p)
+            for p in parts
+        )
     return True
 
 
@@ -201,7 +207,7 @@ def _split_spanning_token(
         role, lb, rb, hdr = _assign_token_to_intervals(tok.x_min, tok.x_max, active_bounds)
         return [(tok.text, role, lb, rb, hdr, "geometry")]
 
-    parts = [p for p in re.split(r"\s+", (tok.text or "").strip()) if p]
+    parts = [p.strip("^") for p in re.split(r"[\s^]+", (tok.text or "").strip()) if p.strip("^")]
     if len(parts) < 2:
         # Also try separating embedded date from batch/numbers (e.g., "2611/01/05/2028" or "261101/05/2028")
         m_date = re.search(r"(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{1,2}[/-]\d{2,4})", tok.text or "")
@@ -296,6 +302,118 @@ def _check_and_reconcile_row(
     for role in list(row.cells.keys()):
         if role.startswith("unknown_") or role == "item":
             continue
+        # If a numeric cell absorbed date/batch tokens (e.g. missing batch_expiry column header), separate them out
+        if role in ("unit_price", "public_price", "qty", "discount", "total") and len(row.cells.get(role, [])) >= 2:
+            cell_toks = row.cells[role]
+            has_date_tok = any(_DATE_LIKE_RE.match(_norm_digits(c.original_text).strip()) for c in cell_toks)
+            if has_date_tok:
+                keep_toks: List[TableCell] = []
+                be_toks: List[TableCell] = []
+                for c in cell_toks:
+                    cv = _norm_digits(c.original_text).strip()
+                    if _DATE_LIKE_RE.match(cv):
+                        be_toks.append(c)
+                    elif _cell_matches_role(role, cv) and not keep_toks:
+                        keep_toks.append(c)
+                    elif re.match(r"^[A-Za-z0-9\-/]{2,30}$", cv):
+                        be_toks.append(c)
+                    else:
+                        keep_toks.append(c)
+                if keep_toks and be_toks:
+                    trial_cells = {k: list(v) for k, v in row.cells.items()}
+                    trial_cells[role] = keep_toks
+                    if _row_reconciles(trial_cells) or len(keep_toks) == 1:
+                        row.cells[role] = keep_toks
+                        for bc in be_toks:
+                            bc.column_role = "batch_expiry"
+                            bc.assigned_by = "separated_date_batch"
+                        row.cells.setdefault("batch_expiry", []).extend(be_toks)
+        # If a numeric cell holds 2+ space-separated numbers (e.g. "25.000 360.000") and an adjacent role is empty, split if arithmetic reconciles
+        if role in ("unit_price", "public_price", "discount", "total", "qty") and len(row.cells.get(role, [])) >= 1:
+            joined = row.joined_text(role) or ""
+            parts = [p.strip("^") for p in re.split(r"[\s^]+", joined.strip()) if p.strip("^")]
+            if len(parts) == 2 and all(_INT_OR_DEC_RE.match(_norm_digits(p).replace(",", "")) for p in parts):
+                # If another column (e.g. discount) already captured one of these two numbers and the other reconciles, drop the stray duplicate
+                if role in ("total", "unit_price", "public_price") and "discount" in row.cells:
+                    disc_norm = _to_dec(row.joined_text("discount"))
+                    for keep_i, stray_i in ((0, 1), (1, 0)):
+                        stray_dec = _to_dec(parts[stray_i])
+                        if disc_norm is not None and stray_dec is not None and stray_dec == disc_norm:
+                            orig_tok = row.cells[role][0]
+                            c_keep = TableCell(
+                                original_text=parts[keep_i], normalized_text=_norm_digits(parts[keep_i]).strip(),
+                                bbox=list(orig_tok.bbox), page=orig_tok.page, confidence=orig_tok.confidence,
+                                row_index=orig_tok.row_index, column_role=role, header_text=orig_tok.header_text,
+                                band_interval=list(orig_tok.band_interval), assigned_by="dedup_reconciled",
+                            )
+                            trial_cells = {k: list(v) for k, v in row.cells.items()}
+                            trial_cells[role] = [c_keep]
+                            if _row_reconciles(trial_cells):
+                                row.cells[role] = [c_keep]
+                                break
+                idx_r = role_to_idx.get(role)
+                if idx_r is not None:
+                    for adj_idx, keep_idx, move_idx in ((idx_r - 1, 1, 0), (idx_r + 1, 0, 1)):
+                        if 0 <= adj_idx < len(active_bounds):
+                            adj_role, adj_lb, adj_rb, adj_hdr = active_bounds[adj_idx]
+                            if adj_role.startswith("unknown_") or adj_role in row.cells or not _cell_matches_role(adj_role, parts[move_idx]):
+                                continue
+                            orig_tok = row.cells[role][0]
+                            c_keep = TableCell(
+                                original_text=parts[keep_idx],
+                                normalized_text=_norm_digits(parts[keep_idx]).strip(),
+                                bbox=list(orig_tok.bbox),
+                                page=orig_tok.page,
+                                confidence=orig_tok.confidence,
+                                row_index=orig_tok.row_index,
+                                column_role=role,
+                                header_text=orig_tok.header_text,
+                                band_interval=list(orig_tok.band_interval),
+                                assigned_by="split_reconciled",
+                            )
+                            c_move = TableCell(
+                                original_text=parts[move_idx],
+                                normalized_text=_norm_digits(parts[move_idx]).strip(),
+                                bbox=list(orig_tok.bbox),
+                                page=orig_tok.page,
+                                confidence=orig_tok.confidence,
+                                row_index=orig_tok.row_index,
+                                column_role=adj_role,
+                                header_text=adj_hdr,
+                                band_interval=[adj_lb, adj_rb],
+                                assigned_by="split_reconciled",
+                            )
+                            trial_cells = {k: list(v) for k, v in row.cells.items()}
+                            trial_cells[role] = [c_keep]
+                            trial_cells[adj_role] = [c_move]
+                            if _row_reconciles(trial_cells):
+                                row.cells[role] = [c_keep]
+                                row.cells[adj_role] = [c_move]
+                                break
+                # Fallback: if discount column wasn't identified by header, still split 2-part price+discount if arithmetic reconciles
+                if len(row.cells.get(role, [])) == 1 and "discount" not in row.cells and role in ("unit_price", "public_price"):
+                    for keep_i, disc_i in ((1, 0), (0, 1)):
+                        if _cell_matches_role(role, parts[keep_i]) and _cell_matches_role("discount", parts[disc_i]):
+                            orig_tok = row.cells[role][0]
+                            c_keep = TableCell(
+                                original_text=parts[keep_i], normalized_text=_norm_digits(parts[keep_i]).strip(),
+                                bbox=list(orig_tok.bbox), page=orig_tok.page, confidence=orig_tok.confidence,
+                                row_index=orig_tok.row_index, column_role=role, header_text=orig_tok.header_text,
+                                band_interval=list(orig_tok.band_interval), assigned_by="split_reconciled",
+                            )
+                            c_disc = TableCell(
+                                original_text=parts[disc_i], normalized_text=_norm_digits(parts[disc_i]).strip(),
+                                bbox=list(orig_tok.bbox), page=orig_tok.page, confidence=orig_tok.confidence,
+                                row_index=orig_tok.row_index, column_role="discount", header_text="",
+                                band_interval=list(orig_tok.band_interval), assigned_by="split_reconciled",
+                            )
+                            trial_cells = {k: list(v) for k, v in row.cells.items()}
+                            trial_cells[role] = [c_keep]
+                            trial_cells["discount"] = [c_disc]
+                            if _row_reconciles(trial_cells):
+                                row.cells[role] = [c_keep]
+                                row.cells["discount"] = [c_disc]
+                                break
         val = row.joined_text(role)
         if val is None or _cell_matches_role(role, val):
             continue
@@ -382,6 +500,11 @@ def _is_totals_or_stop_band(
     ltr_text = _norm_ar(" ".join(t.text for t in sorted(band, key=lambda x: x.x_min))).lower()
     rtl_text = _norm_ar(" ".join(t.text for t in sorted(band, key=lambda x: x.x_min, reverse=True))).lower()
     is_totals = any(k in ltr_text or k in rtl_text for k in totals_kws_norm)
+    if not is_totals:
+        for line_txt in (ltr_text, rtl_text):
+            if any(SequenceMatcher(None, line_txt, k).ratio() >= 0.82 for k in totals_kws_norm if len(k) >= 6):
+                is_totals = True
+                break
     is_stop = is_totals or any(k in ltr_text or k in rtl_text for k in stop_kws_norm)
     return is_stop, is_totals
 
@@ -402,6 +525,63 @@ def _infer_unknown_columns(
         return []
 
     inferred_warnings: List[str] = []
+    # Arithmetic pass first: if qty & total exist and unit_price (or discount) is missing, test unknown_* numeric columns
+    def _num_val(s: Optional[str]) -> Optional[Decimal]:
+        if not s:
+            return None
+        c = _norm_digits(s).replace(",", "").replace("%", "").strip()
+        try:
+            return Decimal(c)
+        except InvalidOperation:
+            return None
+
+    num_unknowns = [
+        unk for unk in list(unk_roles)
+        if [r.joined_text(unk) for r in rows if r.joined_text(unk)]
+        and all(_INT_OR_DEC_RE.match(_norm_digits(r.joined_text(unk)).strip().replace(",", "")) for r in rows if r.joined_text(unk))
+    ]
+    if "qty" in existing_roles and "total" in existing_roles and "unit_price" not in existing_roles and num_unknowns:
+        for cand_p in list(num_unknowns):
+            rest_unk = [u for u in num_unknowns if u != cand_p]
+            disc_cands: List[Optional[str]] = rest_unk + ([None] if "discount" in existing_roles else [None])
+            matched_disc: Optional[str] = None
+            reconciled_cnt = 0
+            for r in rows:
+                q_val, _ = parse_compound_quantity(r.joined_text("qty"))
+                p_val = _num_val(r.joined_text(cand_p))
+                t_val = _num_val(r.joined_text("total"))
+                if q_val is None or p_val is None or t_val is None or q_val <= 0 or p_val <= 0 or t_val <= 0:
+                    continue
+                gross = q_val * p_val
+                if "discount" in existing_roles:
+                    d_val = _num_val(r.joined_text("discount")) or Decimal("0")
+                    if abs(gross * (Decimal("1") - d_val / Decimal("100")) - t_val) <= Decimal("2.0") or abs(gross - d_val - t_val) <= Decimal("2.0"):
+                        reconciled_cnt += 1
+                else:
+                    for dc in disc_cands:
+                        d_val = (_num_val(r.joined_text(dc)) if dc else None) or Decimal("0")
+                        if abs(gross * (Decimal("1") - d_val / Decimal("100")) - t_val) <= Decimal("2.0") or abs(gross - d_val - t_val) <= Decimal("2.0"):
+                            reconciled_cnt += 1
+                            if dc and matched_disc is None:
+                                matched_disc = dc
+                            break
+            if reconciled_cnt >= 1 and reconciled_cnt == sum(1 for r in rows if r.joined_text("total")):
+                for target_r, unk_col in [("unit_price", cand_p)] + ([("discount", matched_disc)] if matched_disc and "discount" not in existing_roles else []):
+                    existing_roles.add(target_r)
+                    if unk_col in unk_roles:
+                        unk_roles.remove(unk_col)
+                    for r in rows:
+                        if unk_col in r.cells:
+                            moved = r.cells.pop(unk_col)
+                            for c in moved:
+                                c.column_role = target_r
+                                c.assigned_by = "inferred_from_arithmetic"
+                            r.cells.setdefault(target_r, []).extend(moved)
+                            if target_r in r.missing_cells:
+                                r.missing_cells.remove(target_r)
+                    inferred_warnings.append(f"unfamiliar/uncertain column role inferred: {target_r}")
+                break
+
     for unk in unk_roles:
         vals = [r.joined_text(unk) for r in rows if r.joined_text(unk)]
         if not vals:
@@ -409,7 +589,9 @@ def _infer_unknown_columns(
         norm_vals = [_norm_digits(v).strip() for v in vals]
 
         target_role: Optional[str] = None
-        if any(_DATE_LIKE_RE.match(p) for v in norm_vals for p in v.split()) and "batch_expiry" not in existing_roles:
+        if all(_DATE_LIKE_RE.match(p) for v in norm_vals for p in v.split()):
+            target_role = "batch_expiry"
+        elif any(_DATE_LIKE_RE.match(p) for v in norm_vals for p in v.split()) and "batch_expiry" not in existing_roles:
             target_role = "batch_expiry"
         elif all(_LOC_LIKE_RE.match(v) or re.match(r"^[0-9A-Za-z]-\d{1,3}-\d{1,3}$", v) for v in norm_vals) and "location" not in existing_roles:
             target_role = "location"
@@ -436,8 +618,9 @@ def _infer_unknown_columns(
                     r.cells.setdefault(target_role, []).extend(moved)
                     if target_role in r.missing_cells:
                         r.missing_cells.remove(target_role)
-                    r.needs_review = True
-                    r.cell_warnings[target_role] = f"Column role '{target_role}' inferred from cell content (header unreadable)"
+                    if target_role not in ("batch_expiry", "unit_price", "public_price", "total", "qty", "discount"):
+                        r.needs_review = True
+                        r.cell_warnings[target_role] = f"Column role '{target_role}' inferred from cell content (header unreadable)"
             inferred_warnings.append(f"unfamiliar/uncertain column role inferred: {target_role}")
 
     return inferred_warnings
@@ -480,10 +663,52 @@ def extract_table_rows(
         row_idx = 0
 
         for b_idx, band in enumerate(bands):
+            # Merge horizontally adjacent tokens on the band when their combined text is a known header (e.g. "اسم" + "الصنف", "الشر" + "كة")
+            band_ltr = sorted(band, key=lambda t: t.x_min)
+            merged_band: List[Any] = []
+            bi = 0
+            while bi < len(band_ltr):
+                cur_t = band_ltr[bi]
+                if bi + 1 < len(band_ltr):
+                    nxt_t = band_ltr[bi + 1]
+                    gap = nxt_t.x_min - cur_t.x_max
+                    if gap <= median_h * 1.4:
+                        comb_ltr = f"{cur_t.text} {nxt_t.text}"
+                        comb_rtl = f"{nxt_t.text} {cur_t.text}"
+                        comb_tight = f"{nxt_t.text}{cur_t.text}"
+                        exact_aliases = {
+                            _norm_ar(a).lower()
+                            for _, aliases in HEADER_ALIASES
+                            for a in aliases
+                        }
+                        chosen_comb = None
+                        for cand_c in (comb_rtl, comb_ltr, comb_tight):
+                            if classify_header(cand_c) is not None and (
+                                (classify_header(cur_t.text) is None and classify_header(nxt_t.text) is None)
+                                or _norm_ar(cand_c).lower() in exact_aliases
+                            ):
+                                chosen_comb = cand_c
+                                break
+                        if chosen_comb is not None:
+                            merged_band.append(type(cur_t)(
+                                text=chosen_comb,
+                                x_min=min(cur_t.x_min, nxt_t.x_min),
+                                x_max=max(cur_t.x_max, nxt_t.x_max),
+                                y_min=min(cur_t.y_min, nxt_t.y_min),
+                                y_max=max(cur_t.y_max, nxt_t.y_max),
+                                y_mid=(cur_t.y_mid + nxt_t.y_mid) / 2.0,
+                                conf=min(float(getattr(cur_t, "conf", 0.0)), float(getattr(nxt_t, "conf", 0.0))),
+                                page=cur_t.page,
+                            ))
+                            bi += 2
+                            continue
+                merged_band.append(cur_t)
+                bi += 1
+
             hdr_cols: List[Tuple[str, float, float, str]] = []
             unknown_candidates: List[Tuple[str, float, float, str]] = []
             unk_i = 0
-            for tok in band:
+            for tok in merged_band:
                 role = classify_header(tok.text)
                 if role:
                     hdr_cols.append((role, tok.x_min, tok.x_max, tok.text))
@@ -509,6 +734,12 @@ def extract_table_rows(
                                 unk_i += 1
                                 unknown_candidates.append((f"unknown_{unk_i}", tok.x_min, tok.x_max, tok.text))
                         distinct_roles = {r for r, _, _, _ in hdr_cols}
+            if "item" not in distinct_roles and len(distinct_roles) >= 3 and unknown_candidates:
+                # Infer widest text unknown_* column as 'item' when item header had heavy OCR noise
+                widest = max(unknown_candidates, key=lambda c: c[2] - c[1])
+                unknown_candidates.remove(widest)
+                hdr_cols.append(("item", widest[1], widest[2], widest[3]))
+                distinct_roles = {r for r, _, _, _ in hdr_cols}
             if "item" in distinct_roles and len(distinct_roles) >= 3:
                 combined_hdr = hdr_cols + unknown_candidates
                 combined_hdr.sort(key=lambda c: c[1])
@@ -605,14 +836,22 @@ def extract_table_rows(
 
         if last_table_bounds or all_rows:
             inferred_warnings.extend(_infer_unknown_columns(all_rows, last_table_bounds or active_bounds))
-            # Filter out any trailing footer/tax row that still has zero known numeric columns after inference
+            # Filter out any trailing footer/tax row that still has zero valid numeric cells after inference
             all_rows = [
                 r for r in all_rows
-                if any(k in r.cells for k in ("qty", "unit_price", "public_price", "total"))
+                if any(
+                    k in r.cells
+                    and any(_cell_matches_role(k, c.normalized_text) for c in r.cells[k])
+                    for k in ("qty", "unit_price", "public_price", "total")
+                )
             ]
         else:
-            # Task 3c: Header row unreadable -> derive column bands from consistent x-clusters across >=2 rows
-            multi_tok_bands = [b for b in bands if len(b) >= 3]
+            # Task 3c: Header row unreadable -> derive column bands from consistent x-clusters across >=2 numeric rows
+            multi_tok_bands = [
+                b for b in bands
+                if len(b) >= 3
+                and sum(1 for t in b if _INT_OR_DEC_RE.match(_norm_digits(t.text).strip().replace(",", ""))) >= 2
+            ]
             if len(multi_tok_bands) >= 2:
                 x_centers = sorted((t.x_min + t.x_max) / 2.0 for b in multi_tok_bands for t in b)
                 x_clusters: List[List[float]] = [[x_centers[0]]]
@@ -630,6 +869,9 @@ def extract_table_rows(
                         rb = 1e9 if idx == len(mids) - 1 else (m + mids[idx + 1]) / 2.0
                         unlabeled_bounds.append((f"unknown_{idx + 1}", lb, rb, ""))
                     for b in multi_tok_bands:
+                        b_stop, b_tot = _is_totals_or_stop_band(b, stop_kws_norm, totals_kws_norm)
+                        if b_tot or b_stop:
+                            break
                         rc: Dict[str, List[TableCell]] = {}
                         for tok in b:
                             role, lb, rb, _ = _assign_token_to_intervals(tok.x_min, tok.x_max, unlabeled_bounds)

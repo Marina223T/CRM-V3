@@ -489,4 +489,7 @@ class DocumentValidationService:
                     doc_ex["suggested_product_match"] = True
                     doc_ex["needs_review"] = True
                     document.extra_fields = doc_ex
+            if line.matched_product_id is None:
+                ln_ex.setdefault("cell_warnings", {})["product_name"] = "Product name not confidently matched to catalog"
+                ln_ex["needs_review"] = True
             line.extra_fields = ln_ex

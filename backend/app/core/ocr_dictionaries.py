@@ -62,6 +62,15 @@ HEADER_ALIASES: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
         ),
     ),
     (
+        "company",
+        (
+            "الشركة",        # Manufacturer/company column (must never leak into location)
+            "الشركه",        # Normalized taa-marbuta variant
+            "company",       # English LTR
+            "vendor",        # English LTR
+        ),
+    ),
+    (
         "qty",
         (
             "الكمية المطلوبة",  # Purchase-order requested qty
@@ -150,6 +159,10 @@ TOTALS_STOP_KEYWORDS: Tuple[str, ...] = (
     "اجمالي الفاتوره",
     "اجمالي الفانوره",
     "اجمالي الفتوره",
+    "اجمالي الفاتور",
+    "اجمالي اصناف",
+    "اجمالي اصنان",
+    "عدد الاصناف",
     "الاجمالي",
     "الصافي",
     "ضريبه",

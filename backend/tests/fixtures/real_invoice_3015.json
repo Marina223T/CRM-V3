@@ -1,0 +1,32 @@
+{
+  "id": "real_3015_navigen_awael",
+  "source_image": "WhatsApp_Image_2026-11-09_at_10.20.05_PM.jpeg",
+  "document_type": "طلب شراء",
+  "has_barcode": false,
+  "layout_notes": [
+    "Buyer name in top-center header: شركة الاوائل لتجاره و توزيع الادوية",
+    "Table has 'الشركة' column ('شركه مالتى') next to empty 'الموقع' column",
+    "Public price column 'جمهور' (360) is the price basis; discount 'الخصم' 30 is percent: 50 * 360 * 0.70 = 12600",
+    "Grand total box 'اجمالى الفاتورة' = 12600"
+  ],
+  "header": {
+    "invoice_number": "3015",
+    "supplier_name": "شركه نافوجين",
+    "employee_name": "T.ELNAJA",
+    "invoice_date": "2026-11-08",
+    "print_time": "03:29:53",
+    "buyer_name": "شركة الاوائل لتجاره و توزيع الادوية",
+    "currency": "EGP",
+    "total_amount": "12600.00"
+  },
+  "lines": [
+    {
+      "line_number": 1,
+      "description": "بيفاتو اقراص سعر ٣٦٠ج",
+      "quantity": "50",
+      "unit_price": "360",
+      "discount_percent": "30",
+      "line_total": "12600"
+    }
+  ]
+}

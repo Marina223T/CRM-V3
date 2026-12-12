@@ -772,7 +772,7 @@ export function OcrDocumentReviewDrawer({
               </div>
             )}
 
-            {doc?.extra_fields?.engine_used && (
+            {(doc?.extra_fields?.engine_used || (doc as any)?.jobs?.[0]?.ocr_engine) && (
               <div
                 data-testid="ocr-engine-info"
                 style={{
@@ -782,11 +782,11 @@ export function OcrDocumentReviewDrawer({
                   display: 'flex',
                   flexWrap: 'wrap',
                   gap: '12px',
-                  background: doc.extra_fields.fallback_reason ? 'rgba(245, 158, 11, 0.12)' : 'transparent',
+                  background: doc?.extra_fields?.fallback_reason ? 'rgba(245, 158, 11, 0.12)' : 'transparent',
                 }}
               >
-                <span><strong>{lang === 'ar' ? 'المحرك' : 'Engine'}</strong> {doc.extra_fields.engine_used}</span>
-                {doc.extra_fields.engine_version && (
+                <span><strong>{lang === 'ar' ? 'المحرك' : 'Engine'}</strong> {doc?.extra_fields?.engine_used || (doc as any)?.jobs?.[0]?.ocr_engine}</span>
+                {doc?.extra_fields?.engine_version && (
                   <span><strong>{lang === 'ar' ? 'الإصدار' : 'Version'}</strong> {doc.extra_fields.engine_version}</span>
                 )}
                 {doc.extra_fields.fallback_reason && (

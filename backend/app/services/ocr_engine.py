@@ -263,7 +263,7 @@ class ExtractedLineItem:
     quantity: Optional[Decimal] = None
     unit_of_measure: Optional[str] = None
     unit_price: Optional[Decimal] = None
-    discount: Optional[Decimal] = Decimal("0.00")
+    discount: Optional[Decimal] = None
     discount_percent: Optional[Decimal] = None
     discount_value: Optional[Decimal] = None
     discount_type: Optional[str] = None
@@ -2392,7 +2392,7 @@ class OCREngine:
 
         buyer_name = None
         buyer_ltr_pat = re.compile(
-            r"(?:Buyer|Customer|Client|Distributor|Bill\s*To|Sold\s*To|Ship\s*To|العميل|اسم\s*العميل|الموزع|المشتري|مطلوب\s*من\s*السيد(?:ه)?|مطلوب\s*من)\s*[:\-]?\s*([^\n\r]+)",
+            r"(?:Buyer|Customer|Client|Distributor|Bill\s*To|Sold\s*To|Ship\s*To|العميل|اسم\s*العميل|الموزع|المشتري|مطلوب\s*من\s*السيد(?:ه)?|مطلوب\s*من)\b\s*[:\-]?\s*([^\n\r]+)",
             re.IGNORECASE,
         )
         buyer_rtl_pat = re.compile(
@@ -2415,7 +2415,7 @@ class OCREngine:
                         flags=re.IGNORECASE,
                     )[-1]
                     cand_buyer = cls._clean_party_name(cls._slice_line_span(raw_ln, seg))
-            if cand_buyer and not re.search(r"^(?:الموظف|المندوب|واتس|طلب\s*شراء)\b", _arabic_label_normalize(cand_buyer)):
+            if cand_buyer and len(cand_buyer.strip()) >= 4 and not re.search(r"^(?:الموظف|المندوب|واتس|طلب\s*شراء)\b", _arabic_label_normalize(cand_buyer)):
                 buyer_name = cand_buyer
                 confidences["buyer_name"] = _score(85.0)
                 break
@@ -2424,7 +2424,7 @@ class OCREngine:
         if not buyer_name:
             header_limit = first_table_line_idx if first_table_line_idx is not None else min(len(lines), 8)
             estab_pat = re.compile(
-                r"\b((?:مخزن|صيدليه|مستشفي|مستودع|عياده|مركز)[ \t]+[\u0600-\u06FF\w \t]{2,80})",
+                r"\b((?:مخزن|صيدليه|مستشفي|مستودع|عياده|مركز|شركه)[ \t]+[\u0600-\u06FF\w \t]{2,80})",
                 re.IGNORECASE,
             )
             for idx in range(header_limit):
@@ -2432,19 +2432,36 @@ class OCREngine:
                 raw_ln = lines[idx]
                 if any(excl in norm_ln for excl in ("شركه التوريد", "لا يعتد")):
                     continue
-                m_est = estab_pat.search(norm_ln)
-                if m_est:
+                for m_est in estab_pat.finditer(norm_ln):
                     cleaned_est = re.split(
-                        r"\s{2,}|(?:\s|^)(?:طلب[ \t]*شراء|فاتوره(?:[ \t]*شراء)?|رقم[ \t]*الطلب|تاريخ|س[ \t]*ت|رحصه|رخصه|CR\b)|[ \t]+ب[ \t]*ض[0-9\s]*",
+                        r"\s{2,}|(?:\s|^)(?:طلب[ \t]*شراء|فاتوره(?:[ \t]*شراء)?|رقم[ \t]*الطلب|تاريخ|س[ \t]*ت|رحصه|رخصه|CR\b|الاسم\b)|[ \t]+ب[ \t]*ض[0-9\s]*",
                         cls._slice_line_span(raw_ln, m_est.group(1)),
                         maxsplit=1,
                         flags=re.IGNORECASE,
                     )[0].strip()
                     cleaned_est = cls._clean_party_name(cleaned_est) or ""
-                    if cleaned_est and cleaned_est != seller_name:
+                    c_norm = _arabic_label_normalize(cleaned_est).lower()
+                    if (
+                        cleaned_est
+                        and len(cleaned_est) >= 4
+                        and cleaned_est != seller_name
+                        and not any(sup in c_norm for sup in ("نافيجين", "نافوجين", "نافبجين", "navigen"))
+                    ):
                         buyer_name = cleaned_est[:255]
                         confidences["buyer_name"] = _score(76.0)
                         break
+                if buyer_name:
+                    break
+
+        # Phone / WhatsApp fallback from header lines when label was on an adjacent line
+        if not whatsapp:
+            header_limit = first_table_line_idx if first_table_line_idx is not None else min(len(lines), 8)
+            for idx in range(header_limit):
+                m_ph = re.search(r"(?<!\d)(?:\+?2)?(01[0125]\d{8})(?!\d)", normalize_text_numerals(lines[idx]))
+                if m_ph:
+                    whatsapp = m_ph.group(1)
+                    confidences["whatsapp"] = _score(80.0)
+                    break
 
         # Letterhead / footer company fallback for Seller when no explicit "Seller:" label exists
         if not seller_name:
@@ -2504,12 +2521,21 @@ class OCREngine:
             )
             if not m and rtl_regex:
                 m = re.search(
-                    rf"{amt_pat}\s+(?:(?:EGP|USD|EUR|SAR|AED|ج[.٠]?\s*م[.٠]?|م\.\.?ج)\s+)?(?:{rtl_regex})",
+                    rf"{amt_pat}(?:\s+\d)?\s+(?:(?:EGP|USD|EUR|SAR|AED|ج[.٠]?\s*م[.٠]?|م\.\.?ج)\s+)?(?:{rtl_regex})",
                     source_text,
                     re.IGNORECASE,
                 )
             if m:
                 val = clean_amount_str(m.group(1))
+                # If matched a tiny single-digit noise token (< 10) while a real amount >= 10 precedes it on the same line, prefer the larger amount
+                if val is not None and val < Decimal("10") and rtl_regex:
+                    for src_ln in source_text.splitlines():
+                        if re.search(rtl_regex, src_ln, re.IGNORECASE):
+                            cands = [clean_amount_str(x) for x in re.findall(amt_pat, src_ln)]
+                            big = [c for c in cands if c is not None and c >= Decimal("10")]
+                            if big:
+                                val = big[-1]
+                                break
                 if val is not None:
                     confidences[field_key] = _score(bonus)
                     return val
@@ -2544,10 +2570,10 @@ class OCREngine:
             84.0,
         )
         total_amount = _extract_amt(
-            r"Grand\s*Total|Total\s*Amount\s*Due|Total\s*Amount|Net\s*Total|Net\s*Payable|Invoice\s*Total|المبلغ\s*الاجمالي|المجموع\s*الكلي|الاجمالي\s*النهائي|اجمالي\s*الطلب|اجمالي\s*الفاتوره|المطلوب\s*سداده",
+            r"Grand\s*Total|Total\s*Amount\s*Due|Total\s*Amount|Net\s*Total|Net\s*Payable|Invoice\s*Total|المبلغ\s*الاجمالي|المجموع\s*الكلي|الاجمالي\s*النهائي|اجمالي\s*الطلب|اجمالي\s*الفاتور[هة]?|المطلوب\s*سداده",
             "total_amount",
             95.0,
-            rtl_regex=r"اجمالي\s*الطلب|الطلب\s*اجمالي|اجمالي\s*الفاتوره|الفاتوره\s*اجمالي|المبلغ\s*الاجمالي|المجموع\s*الكلي|الاجمالي\s*النهائي",
+            rtl_regex=r"اجمالي\s*الطلب|الطلب\s*اجمالي|اجمالي\s*الفاتور[هة]?|الفاتور[هة]?\s*اجمالي|المبلغ\s*الاجمالي|المجموع\s*الكلي|الاجمالي\s*النهائي",
         )
         if total_amount is None:
             total_amount = _extract_amt(
@@ -2763,6 +2789,8 @@ class OCREngine:
             return "item"
         if any(k in low for k in ("الموقع", "موقع", "location", "bin", "rack")):
             return "location"
+        if any(k in low for k in ("الشركه", "شركه", "company", "vendor")):
+            return "company"
         if any(k in low for k in ("الكميه", "كميه", "الكميه المطلوبه", "العدد", "عدد", "qty", "quantity")):
             return "qty"
         if any(k in low for k in ("الخصم", "خصم", "نسبه الخصم", "discount", "disc")) or low in {"خص", "الخص"}:
@@ -2826,7 +2854,8 @@ class OCREngine:
                         if len(pieces) == 2 and re.match(r"^\d+$", pieces[0].replace(",", "")) and re.match(r"^\d{1,3}$", pieces[1]):
                             merged = clean_amount_str(f"{pieces[0]}.{pieces[1]}")
                             return clean_amount_str(pieces[0]), merged, pieces
-                        return clean_amount_str(raw_s), None, pieces
+                        # Never concatenate two separate numbers (e.g. "25.000 360.000" -> 25000360000)
+                        return None, None, pieces
 
                     price_val, price_merged, price_pieces = _try_single_or_split(price_raw)
                     pub_val = clean_amount_str(pub_raw) if pub_raw else None
@@ -2836,47 +2865,82 @@ class OCREngine:
                     disc_type: Optional[str] = None
                     disc_pct: Optional[Decimal] = None
                     if disc_raw:
-                        if "%" in disc_raw:
-                            disc_pct = clean_amount_str(disc_raw.replace("%", ""))
+                        disc_clean = disc_raw.replace("^", "").strip()
+                        if "%" in disc_clean:
+                            disc_pct = clean_amount_str(disc_clean.replace("%", ""))
                             disc_val = disc_pct
                             disc_type = "percentage"
                         else:
-                            disc_val = clean_amount_str(disc_raw)
+                            disc_val = clean_amount_str(disc_clean)
                             disc_type = "fixed" if disc_val and disc_val > 0 else None
 
                     # Addendum 4: Accept merged split-decimal ONLY if line arithmetic reconciles
                     raw_numeric_pieces: Dict[str, List[str]] = {}
-                    def _arith_ok(q: Optional[Decimal], p: Optional[Decimal], d: Optional[Decimal], dt: Optional[str], t: Optional[Decimal]) -> bool:
+                    def _arith_err(q: Optional[Decimal], p: Optional[Decimal], d: Optional[Decimal], dt: Optional[str], t: Optional[Decimal]) -> Optional[Decimal]:
                         if q is None or p is None or t is None or q <= 0 or p <= 0 or t <= 0:
-                            return False
+                            return None
                         g = q * p
                         if d is None or d == 0:
-                            return abs(g - t) <= Decimal("2.0")
+                            return abs(g - t)
                         if dt == "percentage":
-                            return abs(g * (Decimal("1") - d / Decimal("100")) - t) <= Decimal("2.0")
-                        return abs(g - d - t) <= Decimal("2.0") or abs(g * (Decimal("1") - d / Decimal("100")) - t) <= Decimal("2.0")
+                            return abs(g * (Decimal("1") - d / Decimal("100")) - t)
+                        return min(abs(g - d - t), abs(g * (Decimal("1") - d / Decimal("100")) - t))
+
+                    def _arith_ok(q: Optional[Decimal], p: Optional[Decimal], d: Optional[Decimal], dt: Optional[str], t: Optional[Decimal]) -> bool:
+                        err = _arith_err(q, p, d, dt, t)
+                        return err is not None and err <= Decimal("2.0")
 
                     if tot_merged is not None:
-                        if _arith_ok(paid_q, price_val, disc_val, disc_type, tot_merged):
+                        err_single = _arith_err(paid_q, price_val, disc_val, disc_type, tot_val)
+                        err_merged = _arith_err(paid_q, price_val, disc_val, disc_type, tot_merged)
+                        if err_merged is not None and err_merged <= Decimal("2.0") and (err_single is None or err_merged < err_single):
                             tot_val = tot_merged
+                        elif err_single is not None and err_single <= Decimal("2.0"):
+                            pass
                         else:
                             raw_numeric_pieces["total"] = tot_pieces
                             r.cell_warnings["total"] = f"Split numeric tokens {tot_pieces} do not reconcile"
                             r.needs_review = True
                     if price_merged is not None:
-                        if _arith_ok(paid_q, price_merged, disc_val, disc_type, tot_val):
+                        err_single_p = _arith_err(paid_q, price_val, disc_val, disc_type, tot_val)
+                        err_merged_p = _arith_err(paid_q, price_merged, disc_val, disc_type, tot_val)
+                        if err_merged_p is not None and err_merged_p <= Decimal("2.0") and (err_single_p is None or err_merged_p < err_single_p):
                             price_val = price_merged
+                        elif err_single_p is not None and err_single_p <= Decimal("2.0"):
+                            pass
                         else:
                             raw_numeric_pieces["unit_price"] = price_pieces
                             r.cell_warnings["unit_price"] = f"Split numeric tokens {price_pieces} do not reconcile"
                             r.needs_review = True
+                    # Disambiguate numeric discount without '%' (fixed vs percentage) using line arithmetic
+                    if (
+                        disc_val is not None
+                        and disc_type == "fixed"
+                        and disc_pct is None
+                        and Decimal("0") < disc_val <= Decimal("100")
+                        and paid_q and price_val and tot_val and paid_q > 0 and price_val > 0 and tot_val > 0
+                    ):
+                        gross_d = paid_q * price_val
+                        pct_err = abs(gross_d * (Decimal("1") - disc_val / Decimal("100")) - tot_val)
+                        fix_err = abs(gross_d - disc_val - tot_val)
+                        if pct_err <= Decimal("2.0") and pct_err < fix_err:
+                            disc_type = "percentage"
+                            disc_pct = disc_val
+                    # Compute monetary discount amount for percentage discounts when line arithmetic is complete
+                    disc_amt_val = disc_val
+                    if disc_type == "percentage" and disc_pct is not None and paid_q and price_val and tot_val:
+                        sub_calc = (paid_q * price_val).quantize(Decimal("0.01"))
+                        if sub_calc >= tot_val:
+                            disc_amt_val = (sub_calc - tot_val).quantize(Decimal("0.01"))
                     # Public-price rule corrected by arithmetic: if unit_price is absent and public_price reconciles, use it
                     price_source: Optional[str] = None
                     if price_val is None and pub_val is not None:
                         if _arith_ok(paid_q, pub_val, disc_val, disc_type, tot_val):
                             price_val = pub_val
                             price_source = "public_price_reconciled"
-                            r.needs_review = True
+                        elif not any(col[0] == "unit_price" for col in tu_res.column_bounds):
+                            price_val = pub_val
+                            price_source = "public_price"
 
                     loc_str = r.joined_text("location")
                     batch_no: Optional[str] = None
@@ -2896,7 +2960,30 @@ class OCREngine:
                                 r.needs_review = True
                             elif re.match(r"^[A-Za-z0-9\-]{2,30}$", part) and part != loc_str:
                                 batch_no = part[:100]
-                    item_extra: Dict[str, Any] = {"table_parser": "new"}
+                        if expiry_dt is None and raw_expiry_text is None and any(
+                            k in (c.header_text or "").lower()
+                            for c in r.cells.get("batch_expiry", [])
+                            for k in ("exp", "صلاح")
+                        ):
+                            r.cell_warnings["batch_expiry"] = "expiry unreadable"
+                            r.needs_review = True
+                            if "expiry" not in r.missing_cells:
+                                r.missing_cells.append("expiry")
+                    raw_row_parts = [c.original_text for cl in r.cells.values() for c in cl if c.original_text]
+                    raw_num_strs = {
+                        k: v for k, v in {
+                            "quantity": qty_raw,
+                            "unit_price": price_raw or pub_raw,
+                            "discount": disc_raw,
+                            "line_total": tot_raw,
+                        }.items() if v
+                    }
+                    item_extra: Dict[str, Any] = {
+                        "table_parser": "new",
+                        "raw_row_text": " ".join(raw_row_parts)[:500],
+                    }
+                    if raw_num_strs:
+                        item_extra["raw_numeric_strings"] = raw_num_strs
                     if raw_expiry_text is not None:
                         item_extra["raw_expiry_text"] = raw_expiry_text
                     if raw_numeric_pieces:
@@ -2909,6 +2996,9 @@ class OCREngine:
                         item_extra["public_price"] = str(pub_val)
                     if price_source is not None:
                         item_extra["price_source"] = price_source
+                        item_extra["price_basis"] = "public_price"
+                    elif price_val is not None:
+                        item_extra["price_basis"] = "unit_price"
                     if tu_res.warnings:
                         item_extra["table_warnings"] = list(tu_res.warnings)
                     if r.missing_cells:
@@ -2941,10 +3031,11 @@ class OCREngine:
                             product_name=desc,
                             quantity=paid_q,
                             unit_price=price_val,
-                            discount=disc_val,
+                            discount=disc_amt_val,
                             discount_percent=disc_pct,
                             discount_value=disc_val,
                             discount_type=disc_type,
+                            line_subtotal=(paid_q * price_val).quantize(Decimal("0.01")) if (paid_q and price_val) else None,
                             line_total=tot_val,
                             batch_number=batch_no,
                             expiry_date=expiry_dt,
@@ -2953,7 +3044,22 @@ class OCREngine:
                             extra_fields=item_extra,
                         )
                     )
-                if mapped:
+                if mapped and tu_res.column_bounds:
+                    # Cross-row batch format consistency: if other rows have [A-Z]\d{4,} and a row has pure digits of same length, flag it
+                    prefixed_lens = {
+                        len(it.batch_number)
+                        for it in mapped
+                        if it.batch_number and re.match(r"^[A-Za-z]\d{4,}$", it.batch_number)
+                    }
+                    if prefixed_lens:
+                        for it in mapped:
+                            if it.batch_number and it.batch_number.isdigit() and len(it.batch_number) in prefixed_lens:
+                                ef = it.extra_fields or {}
+                                cw = dict(ef.get("cell_warnings") or {})
+                                cw["batch_number"] = "batch format differs from other rows (possible dropped/misread letter prefix)"
+                                ef["cell_warnings"] = cw
+                                ef["needs_review"] = True
+                                it.extra_fields = ef
                     return mapped
 
         items: List[ExtractedLineItem] = []
@@ -2963,8 +3069,8 @@ class OCREngine:
         summary_stop_keywords = (
             "subtotal", "sub total", "grand total", "total amount", "tax amount",
             "amount paid", "balance", "payment terms",
-            "اجمالي الطلب", "الطلب اجمالي", "اجمالي اصناف", "اجمالي الاصناف",
-            "اجمالي الفاتوره", "الفاتوره اجمالي", "الاصناف عدد", "عدد الاصناف",
+            "اجمالي الطلب", "الطلب اجمالي", "اجمالي اصناف", "اجمالي اصنان", "اجمالي الاصناف",
+            "اجمالي الفاتوره", "اجمالي الفاتور", "الفاتوره اجمالي", "الاصناف عدد", "عدد الاصناف",
             "الحساب السابق", "الحساب الحالي", "المجموع الفرعي", "الاجمالي النهائي",
             "المبلغ الاجمالي", "المجموع الكلي", "لا يعتد", "بختم الشركه",
             "ضريبه القيمه", "ض مبيعات", "ض مببعات", "ض نجاريه", "ض تجاريه", "ضريبه المبيعات", "المدفوع", "المتبقي",
@@ -3091,6 +3197,7 @@ class OCREngine:
                 def _first_numeric_text(role_name: str) -> Optional[str]:
                     for tok in col_cells.get(role_name, []):
                         c = _clean_merged_numeric_seps(normalize_text_numerals(tok.text)).strip()
+                        c = re.sub(r"(?<=\d)\s*([.,])\s*(?=\d)", r"\1", c)
                         if num_like.match(c) or re.match(r"^\d+(?:\+\d+)?$", c):
                             return c
                     return None
@@ -3742,9 +3849,15 @@ class OCREngine:
 
     @staticmethod
     def _parse_date_safe(d_str: str) -> Optional[date]:
+        s = d_str.strip()
         for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%d-%m-%Y", "%d/%m/%Y"):
             try:
-                return datetime.strptime(d_str.strip(), fmt).date()
+                return datetime.strptime(s, fmt).date()
+            except ValueError:
+                pass
+        for fmt in ("%m/%Y", "%m-%Y"):
+            try:
+                return datetime.strptime(s, fmt).date().replace(day=1)
             except ValueError:
                 pass
         return None

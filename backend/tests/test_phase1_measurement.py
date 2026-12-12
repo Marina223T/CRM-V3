@@ -71,6 +71,8 @@ def test_invoice_ocr_rejected_when_external_disabled():
 def test_startup_selftest_real_engine_and_health_red_on_drop(monkeypatch, caplog):
     monkeypatch.setattr(settings, "OCR_ENGINE", "local")
     res = OCREngine.run_startup_selftest()
+    assert res["ok"] is True
+    assert res["status"] == "healthy"
     assert res["engine_used"] == "easyocr"
     assert res["latency_ms"] > 0
 

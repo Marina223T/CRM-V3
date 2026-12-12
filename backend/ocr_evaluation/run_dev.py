@@ -47,7 +47,7 @@ def dev_set() -> List[Dict[str, Any]]:
     items = []
     for p in sorted((FIX / "synthetic").glob("*.jpg")):
         items.append({"name": p.stem, "image": p, "gt": p.with_suffix(".json")})
-    for n in ("28731", "14294", "25529"):
+    for n in ("28731", "14294", "25529", "3015"):
         items.append({"name": f"real_{n}", "image": FIX / f"real_invoice_{n}.jpeg", "gt": FIX / f"real_invoice_{n}.json"})
     return items
 
@@ -70,6 +70,18 @@ def eq_num(a: Any, b: Any) -> bool:
         return Decimal(str(a)) == Decimal(str(b))
     except Exception:
         return str(a).strip() == str(b).strip()
+
+
+def eq_date(a: Any, b: Any) -> bool:
+    if a is None and b is None:
+        return True
+    if a is None or b is None:
+        return False
+    sa = a.isoformat() if hasattr(a, "isoformat") else str(a).strip()
+    sb = str(b).strip()
+    if len(sb) == 7 and len(sa) >= 7:
+        return sa[:7] == sb
+    return eq_str(sa, sb)
 
 
 def eq_str(a: Any, b: Any) -> bool:
@@ -153,7 +165,7 @@ def evaluate(parsed: Any, gt: Dict[str, Any]) -> Dict[str, Any]:
     if nb:
         row["batch"] = f"{cnt(lambda it, g: g.get('batch_number') is not None and eq_str(it.batch_number, g.get('batch_number')))}/{nb}"
     if ne:
-        row["expiry"] = f"{cnt(lambda it, g: g.get('expiry_date') is not None and eq_str(it.expiry_date.isoformat() if it.expiry_date else '', g.get('expiry_date')))}/{ne}"
+        row["expiry"] = f"{cnt(lambda it, g: g.get('expiry_date') is not None and eq_date(it.expiry_date, g.get('expiry_date')))}/{ne}"
     if nl:
         row["loc"] = f"{cnt(lambda it, g: g.get('location') is not None and eq_str(it.location, g.get('location')))}/{nl}"
 
@@ -234,7 +246,7 @@ def evaluate(parsed: Any, gt: Dict[str, Any]) -> Dict[str, Any]:
                 (
                     "expiry_date",
                     it is not None
-                    and eq_str(it.expiry_date.isoformat() if it.expiry_date else "", g.get("expiry_date")),
+                    and eq_date(it.expiry_date, g.get("expiry_date")),
                 )
             )
         if g.get("location") is not None:
@@ -253,7 +265,7 @@ def evaluate(parsed: Any, gt: Dict[str, Any]) -> Dict[str, Any]:
                     wf += 1
                 else:
                     wnf += 1
-            elif cell_specific:
+            elif is_flagged:
                 cff += 1
 
     row["cell_wrong_flagged"] = wf

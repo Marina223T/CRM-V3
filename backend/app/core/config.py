@@ -76,7 +76,7 @@ class Settings(BaseSettings):
 
     # OCR Pipeline
     OCR_ENGINE: Literal["local", "easyocr", "tesseract", "invoice_ocr", "hybrid", "paddle"] = "local"
-    OCR_TABLE_PARSER: Literal["legacy", "new"] = "legacy"
+    OCR_TABLE_PARSER: Literal["legacy", "new"] = "new"
     OCR_REREAD_FLAGGED: bool = True
     OCR_BOX_PAD_RATIO: float = 0.12
     OCR_PADDLE_UNCLIP_RATIO: float = 1.5
