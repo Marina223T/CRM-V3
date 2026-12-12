@@ -3045,22 +3045,29 @@ class OCREngine:
                         )
                     )
                 if mapped and tu_res.column_bounds:
-                    # Cross-row batch format consistency: if other rows have [A-Z]\d{4,} and a row has pure digits of same length, flag it
-                    prefixed_lens = {
-                        len(it.batch_number)
-                        for it in mapped
-                        if it.batch_number and re.match(r"^[A-Za-z]\d{4,}$", it.batch_number)
-                    }
-                    if prefixed_lens:
-                        for it in mapped:
-                            if it.batch_number and it.batch_number.isdigit() and len(it.batch_number) in prefixed_lens:
-                                ef = it.extra_fields or {}
-                                cw = dict(ef.get("cell_warnings") or {})
-                                cw["batch_number"] = "batch format differs from other rows (possible dropped/misread letter prefix)"
-                                ef["cell_warnings"] = cw
-                                ef["needs_review"] = True
-                                it.extra_fields = ef
-                    return mapped
+                    n_tok_pages = len({t.page for t in tokens})
+                    n_row_pages = len({c.page for r in tu_res.rows for cl in r.cells.values() for c in cl})
+                    if not (
+                        n_tok_pages > 1
+                        and n_row_pages < n_tok_pages
+                        and any("header unreadable" in w for w in (tu_res.warnings or []))
+                    ):
+                        # Cross-row batch format consistency: if other rows have [A-Z]\d{4,} and a row has pure digits of same length, flag it
+                        prefixed_lens = {
+                            len(it.batch_number)
+                            for it in mapped
+                            if it.batch_number and re.match(r"^[A-Za-z]\d{4,}$", it.batch_number)
+                        }
+                        if prefixed_lens:
+                            for it in mapped:
+                                if it.batch_number and it.batch_number.isdigit() and len(it.batch_number) in prefixed_lens:
+                                    ef = it.extra_fields or {}
+                                    cw = dict(ef.get("cell_warnings") or {})
+                                    cw["batch_number"] = "batch format differs from other rows (possible dropped/misread letter prefix)"
+                                    ef["cell_warnings"] = cw
+                                    ef["needs_review"] = True
+                                    it.extra_fields = ef
+                        return mapped
 
         items: List[ExtractedLineItem] = []
         line_num = 1

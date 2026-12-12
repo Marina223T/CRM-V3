@@ -129,6 +129,7 @@ export function UploadInvoiceModal({
   const [ocrValidationWarnings, setOcrValidationWarnings] = useState<string[]>([])
   const [ocrRawText, setOcrRawText] = useState<string>('')
   const [showRawText, setShowRawText] = useState(false)
+  const [showTechnicalDebug] = useState(false)
   const [extractedHeaderTotal, setExtractedHeaderTotal] = useState<number | null>(null)
 
   const [orderNumber, setOrderNumber] = useState('')
@@ -1099,7 +1100,7 @@ export function UploadInvoiceModal({
             </div>
 
             {/* Validation Errors, Warnings & Raw OCR Text */}
-            {(ocrValidationErrors.length > 0 || ocrValidationWarnings.length > 0 || Boolean(ocrRawText)) && (
+            {(ocrValidationErrors.length > 0 || ocrValidationWarnings.length > 0 || (showTechnicalDebug && Boolean(ocrRawText))) && (
               <div
                 style={{
                   padding: '10px 14px',
@@ -1142,7 +1143,7 @@ export function UploadInvoiceModal({
                     )}
                   </div>
                 )}
-                {ocrRawText && (
+                {showTechnicalDebug && ocrRawText && (
                   <div style={{ marginTop: '4px' }}>
                     <button
                       type="button"
@@ -1528,7 +1529,7 @@ export function UploadInvoiceModal({
                             <td colSpan={8} style={{ textAlign: 'center', padding: '24px', color: 'var(--muted-text)', fontSize: '14px' }}>
                               {lang === 'ar'
                                 ? 'لم يتم اكتشاف بنود آلياً. يمكنك فحص النص المستخرج الخام أو الضغط على "+ إضافة صنف".'
-                                : 'No line items were automatically detected. Inspect Raw OCR Text or click "+ Add Line Item" to enter manually.'}
+                                : 'No line items were automatically detected. Click "+ Add Line Item" to enter manually.'}
                             </td>
                           </tr>
                         ) : (

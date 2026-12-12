@@ -98,7 +98,9 @@ export default function SellOutPage({
           reporting_month: monthFilter,
         }),
         sellOutApi.listDistributorWarehouses(),
-        fetch('/api/v1/products')
+        fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api/v1'}/products?page_size=100`, {
+          credentials: 'include',
+        })
           .then((r) => (r.ok ? r.json() : { items: [] }))
           .catch(() => ({ items: [] })),
       ])

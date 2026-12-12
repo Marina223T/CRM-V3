@@ -160,6 +160,7 @@ export function OcrDocumentReviewDrawer({
   const [geminiError, setGeminiError] = useState<string | null>(null)
   const [paddleLoading, setPaddleLoading] = useState(false)
   const [paddleError, setPaddleError] = useState<string | null>(null)
+  const [showTechnicalDebug, setShowTechnicalDebug] = useState(false)
 
   const handleReprocessPaddle = async () => {
     if (!doc) return
@@ -487,16 +488,18 @@ export function OcrDocumentReviewDrawer({
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
               {canReview && doc.status === 'needs_review' && (
                 <>
-                  <Button
-                    variant="secondary"
-                    type="button"
-                    onClick={handleReprocessPaddle}
-                    disabled={actionLoading || geminiLoading || paddleLoading}
-                    loading={paddleLoading}
-                  >
-                    <RefreshCw size={14} data-icon="inline-start" />
-                    {lang === 'ar' ? 'إعادة المعالجة بـ PaddleOCR (تجريبي)' : 'Reprocess with PaddleOCR (Test)'}
-                  </Button>
+                  {showTechnicalDebug && (
+                    <Button
+                      variant="secondary"
+                      type="button"
+                      onClick={handleReprocessPaddle}
+                      disabled={actionLoading || geminiLoading || paddleLoading}
+                      loading={paddleLoading}
+                    >
+                      <RefreshCw size={14} data-icon="inline-start" />
+                      {lang === 'ar' ? 'إعادة المعالجة بـ PaddleOCR (تجريبي)' : 'Reprocess with PaddleOCR (Test)'}
+                    </Button>
+                  )}
                   <Button
                     variant="secondary"
                     type="button"
@@ -772,7 +775,7 @@ export function OcrDocumentReviewDrawer({
               </div>
             )}
 
-            {(doc?.extra_fields?.engine_used || (doc as any)?.jobs?.[0]?.ocr_engine) && (
+            {showTechnicalDebug && (doc?.extra_fields?.engine_used || (doc as any)?.jobs?.[0]?.ocr_engine) && (
               <div
                 data-testid="ocr-engine-info"
                 style={{
@@ -807,7 +810,7 @@ export function OcrDocumentReviewDrawer({
                 {paddleError}
               </div>
             )}
-            {doc.extra_fields?.paddle_test && (
+            {showTechnicalDebug && doc.extra_fields?.paddle_test && (
               <div style={{ marginTop: 12, padding: 12, borderRadius: 8, border: '1px solid var(--border-soft)', background: 'var(--surface-raised)' }}>
                 <div style={{ fontWeight: 600, marginBottom: 6, fontSize: 13 }}>
                   {lang === 'ar' ? 'نتيجة PaddleOCR 2.9.1 (تجريبي)' : 'PaddleOCR 2.9.1 Result (Test)'} — {doc.extra_fields.paddle_test.time_s}s
@@ -821,7 +824,7 @@ export function OcrDocumentReviewDrawer({
                 </div>
               </div>
             )}
-            {doc.extra_fields?.reconciliation && (
+            {showTechnicalDebug && doc.extra_fields?.reconciliation && (
               <div style={{ marginTop: 12, padding: 12, borderRadius: 8, border: '1px solid var(--border-soft)', background: 'var(--surface-raised)' }}>
                 <div style={{ fontWeight: 600, marginBottom: 8, fontSize: 13 }}>
                   {lang === 'ar' ? 'مقارنة EasyOCR مع Gemini (تتطلب مراجعة بشرية)' : 'EasyOCR vs. Gemini Comparison (Human Review Required)'}
@@ -1284,15 +1287,15 @@ export function OcrDocumentReviewDrawer({
                                         {warn || (lang === 'ar' ? 'خلية مفقودة' : 'Missing cell')}
                                       </div>
                                     )}
-                                    {(rawTxt || (docImgUrl && firstBbox)) && (
-                                      <div style={{ marginTop: '4px', display: 'flex', flexDirection: 'column', gap: '2px' }} title={rawTxt ? `OCR raw: ${rawTxt}` : undefined}>
-                                        {rawTxt && (
+                                    {((showTechnicalDebug && rawTxt) || (docImgUrl && firstBbox)) && (
+                                      <div style={{ marginTop: '4px', display: 'flex', flexDirection: 'column', gap: '2px' }} title={showTechnicalDebug && rawTxt ? `OCR raw: ${rawTxt}` : undefined}>
+                                        {showTechnicalDebug && rawTxt && (
                                           <span style={{ fontSize: '10px', color: 'var(--muted-text)', fontFamily: 'monospace' }}>
                                             raw: {rawTxt}
                                           </span>
                                         )}
                                         {docImgUrl && firstBbox && (
-                                          <BboxCrop imageUrl={docImgUrl} bbox={firstBbox} maxHeight={20} title={`Crop: ${rawTxt}`} />
+                                          <BboxCrop imageUrl={docImgUrl} bbox={firstBbox} maxHeight={20} title={showTechnicalDebug ? `Crop: ${rawTxt}` : undefined} />
                                         )}
                                       </div>
                                     )}
@@ -1496,29 +1499,7 @@ export function OcrDocumentReviewDrawer({
                                 </td>
                                 {isEditing && (
                                   <td style={{ padding: '8px' }}>
-                                    <Button
-                    variant="secondary"
-                    type="button"
-                    onClick={handleReprocessPaddle}
-                    disabled={actionLoading || geminiLoading || paddleLoading}
-                    loading={paddleLoading}
-                  >
-                    <RefreshCw size={14} data-icon="inline-start" />
-                    {lang === 'ar' ? 'إعادة المعالجة بـ PaddleOCR (تجريبي)' : 'Reprocess with PaddleOCR (Test)'}
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    type="button"
-                    onClick={() => {
-                      setGeminiError(null)
-                      setConfirmGeminiOpen(true)
-                    }}
-                    disabled={actionLoading || geminiLoading || paddleLoading}
-                  >
-                    <Sparkles size={14} data-icon="inline-start" />
-                    {lang === 'ar' ? 'مقارنة مع Gemini' : 'Compare with Gemini'}
-                  </Button>
-                  <button
+                                    <button
                                       type="button"
                                       onClick={() => {
                                         const target = editedLines[idx]
@@ -1570,29 +1551,7 @@ export function OcrDocumentReviewDrawer({
                         <Button variant="secondary" onClick={() => setRejecting(false)}>
                           {lang === 'ar' ? 'إلغاء' : 'Cancel'}
                         </Button>
-                        <Button
-                    variant="secondary"
-                    type="button"
-                    onClick={handleReprocessPaddle}
-                    disabled={actionLoading || geminiLoading || paddleLoading}
-                    loading={paddleLoading}
-                  >
-                    <RefreshCw size={14} data-icon="inline-start" />
-                    {lang === 'ar' ? 'إعادة المعالجة بـ PaddleOCR (تجريبي)' : 'Reprocess with PaddleOCR (Test)'}
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    type="button"
-                    onClick={() => {
-                      setGeminiError(null)
-                      setConfirmGeminiOpen(true)
-                    }}
-                    disabled={actionLoading || geminiLoading || paddleLoading}
-                  >
-                    <Sparkles size={14} data-icon="inline-start" />
-                    {lang === 'ar' ? 'مقارنة مع Gemini' : 'Compare with Gemini'}
-                  </Button>
-                  <button
+                        <button
                           onClick={handleReject}
                           disabled={actionLoading || !rejectionReason.trim()}
                           style={{

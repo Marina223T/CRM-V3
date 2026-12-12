@@ -61,6 +61,20 @@ Format: change — measured effect — reverted?
   - **DEV gates**: `shifted_cells = 0` (down from 7), `WBU = 0`, `cell_wrong_not_flagged = 0` on all 11 `local` cases (`3` on `paddle`: `C_english` 2, `real_28731` 1).
   - **Tests**: Added `tests/test_phase3_table_parsing.py` (`6 passed`). Full suite: **474 passed, 5 failed (exact 5 pre-existing failures proven on `dc699ab`), 0 skipped**.
 
+## Phase 3b — Hand-held photos, arithmetic cross-check, and letterhead fallback
+
+- **A. Hand-held photo rectification & text-height low-res check**: Added `app/services/invoice_ocr/photo_rectify.py` (`rectify_document_page`, `detect_vertical_table_lines`) called from `ImagePreprocessor.preprocess_for_ocr` (detects document quad/margins on non-white-border camera photos, applies 4-point perspective warp or tight crop, skips bilateral blur in favor of mild unsharp mask). Added `_upscale_table_region_ocr` (2x cubic upscale + EasyOCR re-read on rectified photo table band). Changed `low_resolution` in `extract_document` to judge by `median_text_height_px` (`<12px` severe, `<18px` moderate) instead of raw image long side.
+- **B. Digit misread recovery & Arabic tafqeet cross-check**: Extended `_apply_targeted_rereads` to reread numeric cells (`qty`, `unit_price`, `discount`, `line_total`) on 3x upscaled crops whenever line arithmetic fails, accepting edits that make arithmetic reconcile and flagging disagreements per cell (`cell_warnings`). Added `_parse_arabic_amount_in_words` and OCR-tolerant totals-box labels (`حساب الفاتورة`, `اجمالي الفاتورة`) with cross-check against `total_amount`.
+- **C. Letterhead / headerless table fallback**: Updated `x_cluster_fallback` in `table_understanding.py` to use `detect_vertical_table_lines` when available, infer `qty`/`unit_price`/`discount`/`total`/`batch_expiry`/`reg_no` by content + arithmetic/magnitude solver, populate `column_bounds`, and preserve rows with struck-out/unreadable `item` names (flagged in `cell_warnings["product_name"]`). Multi-page headerless PDFs that leave a page uncovered fall back to the line-by-line parser.
+- **D–G. Order numbers, secondary columns, locations, unread defaults**:
+  - Expanded `po_ref` regex for OCR variants of `طلب شراء رقم` (`طلب [شنتبث]راء ...`); expanded `buyer_name` for `مطلوب من السيد` variants; fixed negative `previous_account_balance` with `-` or `.9395` OCR noise.
+  - Added `bonus`, `item_code`, `reg_no`, and `مراجعة` -> `location` in `ocr_dictionaries.py`; picked non-zero secondary discount (`0 25` -> `25`); added arithmetic swap from `unknown_*` when assigned `unit_price` fails reconciliation (`19729`).
+  - Expanded `_LOCATION_RE` / `_LOC_LIKE_RE` to `^[A-Z]\d{0,2}-[A-Z]?\d{1,3}-[A-Z]?\d{1,3}$` (`Z1-S9-R1`, `D-34-3`).
+  - Fixed `OcrDocumentReviewDrawer.tsx` line save payload (`discount_value: l.discount_value ?? l.discount ?? null` instead of `0`).
+- **DEV Set & Gates (`dev_phase3b.md`, 14 invoices)**: Added `real_invoice_19729`, `real_invoice_zalata`, and `real_invoice_20642` (note: 3rd attached photo was Request `20642`, not `16056`). On default `local` engine across all 14 DEV invoices: `WBU = 0`, `shifted = 0`, **`cell_wrong_not_flagged = 0` on all 14 `local` runs** (0 regressions).
+- **Cache key bump**: `OCR_PIPELINE_CODE_VERSION = "ocr-p3.3"`.
+
+
 
 
 

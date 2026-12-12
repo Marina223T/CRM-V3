@@ -1,9 +1,9 @@
 # Real invoice 28731 - field diff (OCR_ENGINE=local)
 
 - status: `needs_review`  overall_confidence: `69.73`  pass: `heavy`
-- timings_ms: `{'ocr': 33363, 'total': 36256, 'parse_validate': 2875}`
+- timings_ms: `{'ocr': 55959, 'total': 60179, 'parse_validate': 4197}`
 - validation_errors: `[]`
-- validation_warnings: `["format check: line 1 location '0-34-3' fails format ^[A-Z]-\\d{1,3}-\\d{1,3}$", 'account balances inconsistent: previous 25972.75 and total 10800.00 do not give current 46773.75 (possible misread amount or decimal separator)', 'low-confidence critical fields (<80%): order_number(77%), invoice_number(77%), supply_date(70%), invoice_date(70%), buyer_name(72%), total_amount(78%), previous_account_balance(75%), current_account_balance(75%)', 'low_resolution (moderate): image long side < 1600px (compressed photo); upload original file for best accuracy.', 'Customer / account was not confidently matched to an active customer record — select the customer before approval and Cash-In.', "Employee 'د/شيرين على' could not be matched automatically to an active user.", 'Account balance check: Previous balance (25972.75) +/- invoice total (10800.00) differs from printed current balance (46773.75).', 'Low OCR confidence (69.73%): Human verification required.']`
+- validation_warnings: `["format check: line 1 location '0-34-3' fails format ^[A-Z]-\\d{1,3}-\\d{1,3}$", 'account balances inconsistent: previous 25972.75 and total 10800.00 do not give current 46773.75 (possible misread amount or decimal separator)', 'low-confidence critical fields (<80%): order_number(77%), invoice_number(77%), supply_date(70%), invoice_date(70%), buyer_name(72%), total_amount(78%), previous_account_balance(75%), current_account_balance(75%)', 'Customer / account was not confidently matched to an active customer record — select the customer before approval and Cash-In.', "Employee 'د/شيرين على' could not be matched automatically to an active user.", 'Account balance check: Previous balance (25972.75) +/- invoice total (10800.00) differs from printed current balance (46773.75).', 'Low OCR confidence (69.73%): Human verification required.']`
 
 | field | expected | got | result |
 |---|---|---|---|

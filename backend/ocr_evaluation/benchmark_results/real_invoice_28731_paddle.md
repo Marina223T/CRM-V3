@@ -1,9 +1,9 @@
 # Real invoice 28731 - field diff (OCR_ENGINE=paddle)
 
 - status: `needs_review`  overall_confidence: `69.00`  pass: `heavy`
-- timings_ms: `{'ocr': 3191, 'total': 6420, 'parse_validate': 3198}`
+- timings_ms: `{'ocr': 5301, 'total': 13085, 'parse_validate': 7736}`
 - validation_errors: `['line 1: discount unread (qty*price = 14400.00, tax = 0.00, line_total = 10800.00)']`
-- validation_warnings: `["format check: supplier_code '82' fails digits(3-6) format", 'low_resolution (moderate): image long side < 1600px (compressed photo); upload original file for best accuracy.', 'Customer / account was not confidently matched to an active customer record — select the customer before approval and Cash-In.', "Employee 'د/شيرين على' could not be matched automatically to an active user.", "Order / Invoice number '28731' previously submitted in document DOC-20261212-C9109EEF.", "Line #1 'بيفاتو مكمل غذائي قرص': Extracted total (10800.00) differs from expected calculated total (14400.00).", 'Low OCR confidence (69.0%): Human verification required.']`
+- validation_warnings: `["format check: supplier_code '82' fails digits(3-6) format", 'Customer / account was not confidently matched to an active customer record — select the customer before approval and Cash-In.', "Employee 'د/شيرين على' could not be matched automatically to an active user.", "Order / Invoice number '28731' previously submitted in document DOC-20261212-91CFABE3.", "Line #1 'بيفاتو مكمل غذائي قرص': Extracted total (10800.00) differs from expected calculated total (14400.00).", 'Low OCR confidence (69.0%): Human verification required.']`
 
 | field | expected | got | result |
 |---|---|---|---|

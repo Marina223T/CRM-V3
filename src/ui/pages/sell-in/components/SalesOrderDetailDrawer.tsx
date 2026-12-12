@@ -88,7 +88,7 @@ export function SalesOrderDetailDrawer({
   // Load company warehouses when dispatching
   useEffect(() => {
     if (dispatchOpen) {
-      fetch('/api/v1/warehouses?page_size=100', { credentials: 'include' })
+      fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api/v1'}/warehouses?page_size=100`, { credentials: 'include' })
         .then((r) => r.json())
         .then((res) => {
           const whs = res.items || []

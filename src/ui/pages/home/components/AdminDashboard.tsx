@@ -1026,7 +1026,7 @@ export function AdminDashboard({
 
                   <div style={{ textAlign: isAr ? 'left' : 'right' }}>
                     <div style={{ fontWeight: 800, color: '#059669', fontSize: '0.98rem' }}>
-                      {rep.achievement_pct.toFixed(1)}%
+                      {(rep.achievement_pct ?? 0).toFixed(1)}%
                     </div>
                     <div style={{ fontSize: '0.75rem', color: 'var(--muted-text, #64748B)' }}>
                       {formatCurrencyCompact(rep.sales_egp, 'EGP', lang)}
