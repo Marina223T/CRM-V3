@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     APP_NAME: str = "Navigen Distribution Suite API"
     APP_ENV: Literal["development", "test", "staging", "production"] = "development"
     DATABASE_URL: str
+    ALEMBIC_DATABASE_URL: str = ""
     SECRET_KEY: str = DEFAULT_DEV_SECRET
     BOOTSTRAP_SECRET: str = DEFAULT_DEV_BOOTSTRAP
     FRONTEND_URL: str = "http://localhost:3000"
@@ -117,13 +118,15 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    @field_validator("DATABASE_URL", mode="before")
+    @field_validator("DATABASE_URL", "ALEMBIC_DATABASE_URL", mode="before")
     @classmethod
     def normalize_database_url(cls, value: str) -> str:
-        """Convert Render-style postgres:// or postgresql:// URLs to SQLAlchemy's psycopg v3 driver."""
+        """Convert postgres:// or postgresql:// URLs (e.g. Neon) to SQLAlchemy's psycopg v3 driver."""
         if not isinstance(value, str):
             return value
         url = value.strip()
+        if not url:
+            return url
         if url.startswith("postgres://"):
             return "postgresql+psycopg://" + url[len("postgres://"):]
         if url.startswith("postgresql://"):

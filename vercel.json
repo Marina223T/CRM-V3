@@ -3,7 +3,7 @@
   "rewrites": [
     {
       "source": "/api/(.*)",
-      "destination": "https://REPLACE_WITH_YOUR_RENDER_BACKEND_URL/api/$1"
+      "destination": "https://REPLACE_WITH_YOUR_SPACE_SUBDOMAIN.hf.space/api/$1"
     }
   ]
 }

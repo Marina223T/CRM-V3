@@ -21,8 +21,9 @@ target_metadata = Base.metadata
 
 
 def run_migrations_offline() -> None:
+    db_url = settings.ALEMBIC_DATABASE_URL or settings.DATABASE_URL
     context.configure(
-        url=settings.DATABASE_URL,
+        url=db_url,
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
@@ -35,7 +36,7 @@ def run_migrations_offline() -> None:
 
 def run_migrations_online() -> None:
     configuration = config.get_section(config.config_ini_section) or {}
-    configuration["sqlalchemy.url"] = settings.DATABASE_URL
+    configuration["sqlalchemy.url"] = settings.ALEMBIC_DATABASE_URL or settings.DATABASE_URL
 
     connectable = engine_from_config(
         configuration,
