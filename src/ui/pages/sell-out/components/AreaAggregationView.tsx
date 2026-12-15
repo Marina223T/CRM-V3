@@ -2,7 +2,7 @@ import { useMemo } from 'react'
 import { MapPin, Warehouse as WarehouseIcon, Package, Boxes, PieChart } from 'lucide-react'
 import { EmptyState } from '@/ui/design-system/components/EmptyState'
 import { useT } from '@/lib/i18n'
-import type { WarehouseSellOutReport } from '@/data/mock/sell-out'
+import type { WarehouseSellOutReport } from '@/types/domain'
 
 export interface AreaAggregationViewProps {
   reports: WarehouseSellOutReport[]

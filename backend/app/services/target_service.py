@@ -60,6 +60,9 @@ import time
 import uuid
 from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
+
+_CAIRO_TZ = ZoneInfo("Africa/Cairo")
 
 _IDEMPOTENCY_LOCK = threading.Lock()
 _IDEMPOTENCY_CACHE: Dict[Tuple[str, str], Tuple[uuid.UUID, float]] = {}
@@ -193,69 +196,92 @@ def _resolve_scope_name(db: Session, scope_type: str, scope_id: Optional[str]) -
 
 def _calc_sales_value(db: Session, target: Target) -> Tuple[Decimal, str, str, dict]:
     """
-    SUM(unit_price * delivered_quantity) for delivered dispatches in period.
+    SUM(net invoice value) from confirmed invoices (net of credit notes) in period.
+    Eligible statuses: issued, partially_credited, fully_credited, partially_paid, fully_paid.
     scope: rep/territory/distributor/flm_team/business_unit/company
     """
+    from app.models.invoice import Invoice, InvoiceLine
+    from app.models.hco import HCO
+
+    ELIGIBLE = ("issued", "partially_credited", "fully_credited", "partially_paid", "fully_paid")
+    p_start_date = target.period_start.astimezone(_CAIRO_TZ).date()
+    p_end_date = target.period_end.astimezone(_CAIRO_TZ).date()
     rep_ids = _resolve_scope_rep_ids(db, target)
 
-    from sqlalchemy import case
-    net_factor = case(
-        (SellInOrder.subtotal > 0, SellInOrder.total_amount / SellInOrder.subtotal),
-        else_=Decimal("1"),
-    )
-    line_deliv_val = (
-        SellInDispatchLine.delivered_quantity
-        * (SellInOrderLine.line_total / SellInOrderLine.ordered_quantity)
-        * net_factor
-    )
-    q = (
-        select(
-            func.coalesce(
-                func.sum(line_deliv_val),
-                Decimal("0.0000"),
+    if target.product_id:
+        q = (
+            select(
+                func.coalesce(
+                    func.sum(InvoiceLine.line_total - InvoiceLine.credited_amount),
+                    Decimal("0.0000"),
+                )
+            )
+            .select_from(InvoiceLine)
+            .join(Invoice, Invoice.id == InvoiceLine.invoice_id)
+            .where(
+                and_(
+                    Invoice.status.in_(ELIGIBLE),
+                    Invoice.issue_date >= p_start_date,
+                    Invoice.issue_date <= p_end_date,
+                    InvoiceLine.product_id == target.product_id,
+                )
             )
         )
-        .select_from(SellInDispatchLine)
-        .join(SellInDispatch, SellInDispatch.id == SellInDispatchLine.dispatch_id)
-        .join(SellInOrder, SellInOrder.id == SellInDispatch.order_id)
-        .join(SellInOrderLine, SellInOrderLine.id == SellInDispatchLine.order_line_id)
-        .where(
-            and_(
-                SellInDispatch.status.in_(["delivered", "partially_delivered"]),
-                SellInDispatch.dispatch_date >= target.period_start,
-                SellInDispatch.dispatch_date <= target.period_end,
+        source_tbl = "invoice_lines ⋈ invoices"
+        formula = "SUM(invoice_lines.line_total - invoice_lines.credited_amount) WHERE invoice.status IN eligible"
+    else:
+        q = (
+            select(
+                func.coalesce(
+                    func.sum(Invoice.total_amount - Invoice.credited_amount),
+                    Decimal("0.0000"),
+                )
+            )
+            .select_from(Invoice)
+            .where(
+                and_(
+                    Invoice.status.in_(ELIGIBLE),
+                    Invoice.issue_date >= p_start_date,
+                    Invoice.issue_date <= p_end_date,
+                )
             )
         )
-    )
+        source_tbl = "invoices"
+        formula = "SUM(invoices.total_amount - invoices.credited_amount) WHERE invoice.status IN eligible"
 
     filters_applied: dict = {
-        "dispatch.status": "delivered|partially_delivered",
-        "dispatch.dispatch_date": f"{target.period_start}..{target.period_end}",
+        "invoice.status": "|".join(ELIGIBLE),
+        "invoice.issue_date": f"{p_start_date}..{p_end_date}",
     }
 
     if target.scope_type == "territory":
         tid = _safe_uuid(target.scope_id)
         if not tid:
-            return Decimal("0.0000"), "SUM(order_line.unit_price * dispatch_line.delivered_quantity) WHERE dispatch.status IN (delivered, partially_delivered)", "sell_in_dispatch_lines ⋈ sell_in_order_lines ⋈ sell_in_dispatches ⋈ sell_in_orders", filters_applied
-        q = q.where(SellInOrder.territory_id == tid)
-        filters_applied["order.territory_id"] = target.scope_id
+            return Decimal("0.0000"), formula, source_tbl, filters_applied
+        q = q.outerjoin(Distributor, Distributor.id == Invoice.distributor_id).outerjoin(HCO, HCO.id == Invoice.hco_id).where(
+            or_(Distributor.territory_id == tid, HCO.territory_id == tid)
+        )
+        filters_applied["territory_id"] = target.scope_id
     elif target.scope_type == "distributor":
         did = _safe_uuid(target.scope_id)
         if not did:
-            return Decimal("0.0000"), "SUM(order_line.unit_price * dispatch_line.delivered_quantity) WHERE dispatch.status IN (delivered, partially_delivered)", "sell_in_dispatch_lines ⋈ sell_in_order_lines ⋈ sell_in_dispatches ⋈ sell_in_orders", filters_applied
-        q = q.where(SellInOrder.distributor_id == did)
-        filters_applied["order.distributor_id"] = target.scope_id
+            return Decimal("0.0000"), formula, source_tbl, filters_applied
+        q = q.where(Invoice.distributor_id == did)
+        filters_applied["invoice.distributor_id"] = target.scope_id
     elif rep_ids is not None:
-        q = q.where(SellInOrder.rep_id.in_(rep_ids))
-        filters_applied["order.rep_id"] = [str(r) for r in rep_ids]
+        q = q.where(
+            or_(
+                Invoice.employee_id.in_(rep_ids),
+                and_(Invoice.employee_id.is_(None), Invoice.created_by_id.in_(rep_ids)),
+            )
+        )
+        filters_applied["rep_id"] = [str(r) for r in rep_ids]
 
     if target.product_id:
-        q = q.where(SellInDispatchLine.product_id == target.product_id)
         filters_applied["product_id"] = str(target.product_id)
 
     result = db.execute(q).scalar() or Decimal("0.0000")
-    formula = "SUM(order_line.unit_price * dispatch_line.delivered_quantity) WHERE dispatch.status IN (delivered, partially_delivered)"
-    return Decimal(str(result)), formula, "sell_in_dispatch_lines ⋈ sell_in_order_lines ⋈ sell_in_dispatches ⋈ sell_in_orders", filters_applied
+    return Decimal(str(result)), formula, source_tbl, filters_applied
 
 
 def _calc_sales_quantity(db: Session, target: Target) -> Tuple[Decimal, str, str, dict]:
@@ -332,8 +358,8 @@ def _calc_sellout_quantity(db: Session, target: Target) -> Tuple[Decimal, str, s
         .where(
             and_(
                 SellOutTransaction.transaction_type.in_(["sale", "return"]),
-                SellOutTransaction.sale_date >= target.period_start.date(),
-                SellOutTransaction.sale_date <= target.period_end.date(),
+                SellOutTransaction.sale_date >= target.period_start.astimezone(_CAIRO_TZ).date(),
+                SellOutTransaction.sale_date <= target.period_end.astimezone(_CAIRO_TZ).date(),
             )
         )
     )
@@ -445,8 +471,8 @@ def _calc_collection_value(db: Session, target: Target) -> Tuple[Decimal, str, s
         .where(
             and_(
                 CashReceipt.status == "confirmed",
-                CashReceipt.receipt_date >= target.period_start.date(),
-                CashReceipt.receipt_date <= target.period_end.date(),
+                CashReceipt.receipt_date >= target.period_start.astimezone(_CAIRO_TZ).date(),
+                CashReceipt.receipt_date <= target.period_end.astimezone(_CAIRO_TZ).date(),
             )
         )
     )

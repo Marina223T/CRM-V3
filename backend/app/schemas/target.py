@@ -4,11 +4,27 @@ Phase 2I — Targets & Performance Management Schemas
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import List, Optional
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field, field_validator, model_validator
+
+CAIRO_TZ = ZoneInfo("Africa/Cairo")
+
+
+def _normalize_cairo_period(v: datetime, *, is_end: bool = False) -> datetime:
+    """Normalize target period boundaries to Africa/Cairo (00:00 start / 23:59:59 end)."""
+    if v.tzinfo is None:
+        return v.replace(tzinfo=CAIRO_TZ)
+    offset = v.utcoffset()
+    if offset is not None and offset.total_seconds() == 0:
+        if not is_end and (v.hour, v.minute, v.second) == (0, 0, 0):
+            return v.replace(tzinfo=CAIRO_TZ)
+        if is_end and (v.hour, v.minute, v.second) == (23, 59, 59):
+            return v.replace(tzinfo=CAIRO_TZ)
+    return v.astimezone(CAIRO_TZ)
 
 
 # ---------------------------------------------------------------------------
@@ -60,6 +76,16 @@ class TargetCreate(BaseModel):
             raise ValueError(f"period_type must be one of {PERIOD_TYPES}")
         return v
 
+    @field_validator("period_start")
+    @classmethod
+    def normalize_period_start(cls, v: datetime) -> datetime:
+        return _normalize_cairo_period(v, is_end=False)
+
+    @field_validator("period_end")
+    @classmethod
+    def normalize_period_end(cls, v: datetime) -> datetime:
+        return _normalize_cairo_period(v, is_end=True)
+
     @model_validator(mode="after")
     def validate_scope_and_period(self) -> "TargetCreate":
         if self.period_end <= self.period_start:
@@ -96,6 +122,16 @@ class TargetUpdate(BaseModel):
     period_end: Optional[datetime] = None
     status: Optional[str] = None
     notes: Optional[str] = None
+
+    @field_validator("period_start")
+    @classmethod
+    def normalize_period_start(cls, v: Optional[datetime]) -> Optional[datetime]:
+        return _normalize_cairo_period(v, is_end=False) if v is not None else None
+
+    @field_validator("period_end")
+    @classmethod
+    def normalize_period_end(cls, v: Optional[datetime]) -> Optional[datetime]:
+        return _normalize_cairo_period(v, is_end=True) if v is not None else None
 
     @field_validator("scope_type")
     @classmethod

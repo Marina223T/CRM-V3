@@ -5,8 +5,7 @@ import { User, Mail, Shield, Building, Phone, Save, Check } from 'lucide-react'
 import { Button } from '@/ui/design-system/components/Button'
 import { StatusPill } from '@/ui/design-system/components/StatusPill'
 import { useT } from '@/lib/i18n'
-import { useStore } from '@/data/mock/store'
-import { settingsStore, updatePreferences } from '@/data/mock/settings'
+import { useUserPreferences, updatePreferences } from '@/lib/preferences/userPreferences'
 
 export interface AccountProfileSectionProps {
   currentUserName?: string
@@ -16,17 +15,17 @@ export interface AccountProfileSectionProps {
 }
 
 export function AccountProfileSection({
-  currentUserName = 'Alex Morgan',
-  currentUserEmail = 'alex.morgan@navigen.eg',
+  currentUserName = '',
+  currentUserEmail = '',
   role = 'admin',
   onAction,
 }: AccountProfileSectionProps) {
   const { t, lang } = useT()
-  const prefs = useStore(settingsStore)
+  const prefs = useUserPreferences()
 
   const [displayName, setDisplayName] = useState(prefs.displayName || currentUserName)
   const [organization, setOrganization] = useState(prefs.organizationName)
-  const [phone, setPhone] = useState('01023456789')
+  const [phone, setPhone] = useState('')
   const [title, setTitle] = useState(role === 'admin' ? 'Head of Regional Distribution' : 'Field Medical Representative')
   const [isSaved, setIsSaved] = useState(false)
 
@@ -35,7 +34,7 @@ export function AccountProfileSection({
     updatePreferences({
       displayName,
       organizationName: organization,
-    }, currentUserName)
+    })
 
     setIsSaved(true)
     onAction?.(lang === 'ar' ? 'تم حفظ بيانات الملف الشخصي بنجاح' : 'Profile preferences saved successfully')

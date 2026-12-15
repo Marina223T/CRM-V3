@@ -49,6 +49,7 @@ export interface InvoiceDocumentLineRecord {
   line_total: number | null
   line_confidence: number | null
   extra_fields?: Record<string, any>
+  field_sources?: Record<string, 'read' | 'derived' | 'inferred' | string>
   is_manually_corrected: boolean
 }
 
@@ -85,6 +86,11 @@ export interface InvoiceDocumentRecord {
   page_count: number
   source: 'website' | 'telegram' | string
   status: 'uploaded' | 'queued' | 'processing' | 'extracted' | 'needs_review' | 'approved' | 'rejected' | 'failed' | string
+  direction?: 'sale' | 'purchase' | null
+  source_warehouse_id?: string | null
+  posted_at?: string | null
+  posted_by_id?: string | null
+  posting_key?: string | null
   order_number?: string | null
   supplier_id?: string
   supplier_name?: string
@@ -125,6 +131,7 @@ export interface InvoiceDocumentRecord {
   validation_warnings: string[]
   field_confidences: Record<string, number>
   extra_fields?: Record<string, any>
+  field_sources?: Record<string, 'read' | 'derived' | 'inferred' | string>
   raw_text?: string | null
   rejection_reason: string | null
   submitted_by_id: string
@@ -238,11 +245,11 @@ export const ocrApi = {
   },
 
   /**
-   * Human review action: approve, reject, correct, retry.
+   * Human review action: approve, reject, correct, retry, reopen.
    */
   async reviewDocument(
     documentId: string,
-    action: 'approve' | 'reject' | 'correct' | 'retry',
+    action: 'approve' | 'reject' | 'correct' | 'retry' | 'reopen',
     updates?: Record<string, any>,
     rejectionReason?: string
   ): Promise<InvoiceDocumentRecord> {
@@ -258,7 +265,28 @@ export const ocrApi = {
 
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: 'Review action failed.' }))
-      throw new Error(err.detail || 'Review action failed')
+      throw new Error(typeof err.detail === 'string' ? err.detail : 'Review action failed')
+    }
+    return res.json()
+  },
+
+  /**
+   * Patch a single OCR document line (including manual product_id override).
+   */
+  async patchDocumentLine(
+    documentId: string,
+    lineId: string,
+    updates: Record<string, any>
+  ): Promise<InvoiceDocumentLineRecord> {
+    const res = await csrfFetch(`${API_BASE}/documents/${documentId}/lines/${lineId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(updates),
+    })
+
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: 'Line update failed.' }))
+      throw new Error(typeof err.detail === 'string' ? err.detail : 'Line update failed')
     }
     return res.json()
   },
@@ -376,4 +404,31 @@ export const ocrApi = {
     }
     return res.json()
   },
+}
+
+export function filterLiveOcrMessages(
+  messages: string[],
+  state: {
+    hasTotal: boolean
+    hasOrderNumber: boolean
+    hasCustomer: boolean
+    hasIncompleteLines: boolean
+  }
+): string[] {
+  return (messages || []).filter((msg) => {
+    const low = msg.toLowerCase()
+    if (state.hasTotal && (low.includes('grand total amount is missing') || low.includes('grand total not found'))) {
+      return false
+    }
+    if (state.hasOrderNumber && low.includes('order number') && low.includes('not detected')) {
+      return false
+    }
+    if (state.hasCustomer && low.includes('customer / account was not confidently matched')) {
+      return false
+    }
+    if (!state.hasIncompleteLines && low.includes('incomplete numeric fields')) {
+      return false
+    }
+    return true
+  })
 }

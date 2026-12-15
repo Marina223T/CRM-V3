@@ -58,6 +58,7 @@ class Settings(BaseSettings):
     HSTS_MAX_AGE_SECONDS: int = 31536000
 
     # Email / SMTP
+    EMAIL_REQUIRED: bool = False
     EMAIL_PROVIDER: str = "smtp"
     EMAIL_FROM: str = "noreply@navigenpharma.net"
     SMTP_HOST: str = ""
@@ -81,12 +82,15 @@ class Settings(BaseSettings):
     OCR_BOX_PAD_RATIO: float = 0.12
     OCR_PADDLE_UNCLIP_RATIO: float = 1.5
     OCR_PADDLE_BOX_THRESH: float = 0.6
+    OCR_PADDLE_TWO_PASS: bool = False
     OCR_BACKEND: Literal["groq", "gemini", "claude"] = "groq"
     OCR_MODEL: str = ""
     OCR_EXTERNAL_ENABLED: bool = False
     GEMINI_ENABLED: bool = False
     GEMINI_MODEL: str = "gemini-2.5-flash"
     PADDLE_TEST_ENABLED: bool = False
+    PADDLE_PYTHON: str = ""
+    PADDLE_WORKER: str = ""
     OCR_LANGUAGES: str = "ar,en"
     OCR_PDF_MAX_PAGES: int = 20
     OCR_PDF_DPI: int = 220
@@ -111,10 +115,30 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_ocr_configuration(self) -> "Settings":
-        """Disallow external-AI OCR_ENGINE unless OCR_EXTERNAL_ENABLED is explicitly true."""
+        """Normalize SMTP credentials and validate OCR, email, and production URL configuration at startup."""
+        self.SMTP_HOST = (self.SMTP_HOST or "").strip().strip('"').strip("'")
+        self.SMTP_USER = (self.SMTP_USER or "").strip().strip('"').strip("'")
+        self.EMAIL_FROM = (self.EMAIL_FROM or "").strip().strip('"').strip("'")
+        if self.SMTP_PASSWORD:
+            pw = self.SMTP_PASSWORD.strip()
+            if (pw.startswith('"') and pw.endswith('"')) or (pw.startswith("'") and pw.endswith("'")):
+                pw = pw[1:-1].strip()
+            # Gmail App Passwords are often copied as 4 groups of 4 chars separated by spaces
+            self.SMTP_PASSWORD = pw.replace(" ", "")
+
         if self.OCR_ENGINE == "invoice_ocr" and not self.OCR_EXTERNAL_ENABLED:
             raise ValueError(
                 "OCR_ENGINE='invoice_ocr' cannot be selected unless OCR_EXTERNAL_ENABLED=true."
+            )
+        if self.EMAIL_REQUIRED and not (self.SMTP_HOST and self.SMTP_USER and self.SMTP_PASSWORD):
+            raise ValueError(
+                "EMAIL_REQUIRED=true requires SMTP_HOST, SMTP_USER, and SMTP_PASSWORD to be configured."
+            )
+        if self.APP_ENV == "production" and (
+            "localhost" in self.FRONTEND_URL.lower() or "127.0.0.1" in self.FRONTEND_URL
+        ):
+            raise ValueError(
+                "FRONTEND_URL cannot point to localhost or 127.0.0.1 when APP_ENV='production'."
             )
         return self
 

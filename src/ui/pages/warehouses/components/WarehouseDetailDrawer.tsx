@@ -19,7 +19,7 @@ import { StatusPill } from '@/ui/design-system/components/StatusPill'
 import { Button } from '@/ui/design-system/components/Button'
 import { useT } from '@/lib/i18n'
 import { formatDate } from '@/lib/format'
-import type { Warehouse, WarehouseProductStock } from '@/data/mock/warehouses'
+import type { Warehouse, WarehouseProductStock } from '@/types/domain'
 
 export interface WarehouseDetailDrawerProps {
   warehouse: Warehouse | null

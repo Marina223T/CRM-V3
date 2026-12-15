@@ -42,7 +42,7 @@ def _norm_digits(text: str) -> str:
 
 def parse_compound_quantity(raw: Optional[str]) -> Tuple[Optional[Decimal], Optional[Decimal]]:
     """
-    Parses '1+15' or '10 + 2' into (paid_quantity, bonus_quantity).
+    Parses '1+15' (bonus+billed) into (billed_quantity, bonus_quantity) -> (Decimal('15'), Decimal('1')).
     For simple quantities '40', returns (Decimal('40'), None).
     """
     if not raw:
@@ -51,7 +51,7 @@ def parse_compound_quantity(raw: Optional[str]) -> Tuple[Optional[Decimal], Opti
     m = _COMPOUND_QTY_RE.match(s)
     if m:
         try:
-            return Decimal(m.group(1)), Decimal(m.group(2))
+            return Decimal(m.group(2)), Decimal(m.group(1))
         except InvalidOperation:
             return None, None
     try:
@@ -143,6 +143,7 @@ class TableExtractionResult:
     column_bounds: List[Tuple[str, float, float]]
     low_confidence_columns: List[str] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
+    unfamiliar_layout: bool = False
 
 
 def _cell_matches_role(role: str, val: str) -> bool:
@@ -782,6 +783,35 @@ def extract_table_rows(
                         )
                     )
 
+            # Merge adjacent non-numeric text token into 'item' when item holds only a fragment
+            # and the token sits at/near item's right edge inside a numeric column.
+            if "item" in row_cells and row_cells["item"]:
+                item_toks = row_cells["item"]
+                item_txt = " ".join(c.original_text.strip() for c in item_toks if c.original_text.strip())
+                if len(item_toks) <= 2 and len(item_txt) <= 14:
+                    item_x_max = max(c.bbox[2] for c in item_toks)
+                    item_h = max(8.0, max(c.bbox[3] - c.bbox[1] for c in item_toks))
+                    adj_tol = max(12.0, item_h * 0.8)
+                    for num_role in ("qty", "unit_price", "public_price", "total", "discount"):
+                        if num_role not in row_cells:
+                            continue
+                        kept: List[TableCell] = []
+                        for c in row_cells[num_role]:
+                            txt_c = (c.original_text or "").strip()
+                            is_alpha_only = bool(re.search(r"[A-Za-z\u0600-\u06FF]", txt_c)) and not re.search(r"\d", _norm_digits(txt_c))
+                            gap = c.bbox[0] - item_x_max
+                            if is_alpha_only and -4.0 <= gap <= adj_tol:
+                                c.column_role = "item"
+                                c.assigned_by = "adjacent_item_merge"
+                                row_cells["item"].append(c)
+                                item_x_max = max(item_x_max, c.bbox[2])
+                            else:
+                                kept.append(c)
+                        if kept:
+                            row_cells[num_role] = kept
+                        else:
+                            del row_cells[num_role]
+
             has_numeric_col = any(
                 r in row_cells
                 for r in ("qty", "unit_price", "public_price", "total", "discount")
@@ -834,87 +864,40 @@ def extract_table_rows(
             new_row.missing_cells = [r for r in expected_roles if r not in new_row.cells]
             all_rows.append(new_row)
 
+        unfamiliar_layout = False
         if last_table_bounds or all_rows:
+            # Merge any adjacent unknown_* column on the outer edge of 'item' when its body cells hold product words (not row numbers)
+            b_list = last_table_bounds or active_bounds
+            item_indices = [i for i, b in enumerate(b_list) if b[0] == "item"]
+            if item_indices and all_rows:
+                item_idx = item_indices[0]
+                for adj_idx in (item_idx - 1, item_idx + 1):
+                    if 0 <= adj_idx < len(b_list) and b_list[adj_idx][0].startswith("unknown_"):
+                        unk_role = b_list[adj_idx][0]
+                        unk_vals = [r.joined_text(unk_role) for r in all_rows if r.joined_text(unk_role)]
+                        if unk_vals and any(re.search(r"[A-Za-z\u0600-\u06FF]", v) for v in unk_vals):
+                            for r in all_rows:
+                                if unk_role in r.cells:
+                                    moved_toks = r.cells.pop(unk_role)
+                                    for c in moved_toks:
+                                        c.column_role = "item"
+                                        c.assigned_by = "item_edge_merge"
+                                    r.cells.setdefault("item", []).extend(moved_toks)
             inferred_warnings.extend(_infer_unknown_columns(all_rows, last_table_bounds or active_bounds))
-            # Filter out any trailing footer/tax row that still has zero valid numeric cells after inference
+            # Filter out any trailing footer/tax row that has zero valid numeric cells after inference
             all_rows = [
                 r for r in all_rows
                 if any(
                     k in r.cells
-                    and any(_cell_matches_role(k, c.normalized_text) for c in r.cells[k])
+                    and _cell_matches_role(k, r.joined_text(k) or "")
                     for k in ("qty", "unit_price", "public_price", "total")
                 )
             ]
         else:
-            # Task 3c: Header row unreadable -> derive column bands from consistent x-clusters across >=2 numeric rows
-            multi_tok_bands = [
-                b for b in bands
-                if len(b) >= 3
-                and sum(1 for t in b if _INT_OR_DEC_RE.match(_norm_digits(t.text).strip().replace(",", ""))) >= 2
-            ]
-            if len(multi_tok_bands) >= 2:
-                x_centers = sorted((t.x_min + t.x_max) / 2.0 for b in multi_tok_bands for t in b)
-                x_clusters: List[List[float]] = [[x_centers[0]]]
-                for xc in x_centers[1:]:
-                    if abs(xc - (sum(x_clusters[-1]) / len(x_clusters[-1]))) <= 45.0:
-                        x_clusters[-1].append(xc)
-                    else:
-                        x_clusters.append([xc])
-                valid_clusters = [c for c in x_clusters if len(c) >= 2]
-                if len(valid_clusters) >= 3:
-                    mids = [sum(c) / len(c) for c in valid_clusters]
-                    unlabeled_bounds: List[Tuple[str, float, float, str]] = []
-                    for idx, m in enumerate(mids):
-                        lb = 0.0 if idx == 0 else (mids[idx - 1] + m) / 2.0
-                        rb = 1e9 if idx == len(mids) - 1 else (m + mids[idx + 1]) / 2.0
-                        unlabeled_bounds.append((f"unknown_{idx + 1}", lb, rb, ""))
-                    for b in multi_tok_bands:
-                        b_stop, b_tot = _is_totals_or_stop_band(b, stop_kws_norm, totals_kws_norm)
-                        if b_tot or b_stop:
-                            break
-                        rc: Dict[str, List[TableCell]] = {}
-                        for tok in b:
-                            role, lb, rb, _ = _assign_token_to_intervals(tok.x_min, tok.x_max, unlabeled_bounds)
-                            rc.setdefault(role, []).append(
-                                TableCell(
-                                    original_text=tok.text,
-                                    normalized_text=_norm_digits(tok.text).strip(),
-                                    bbox=[tok.x_min, tok.y_min, tok.x_max, tok.y_max],
-                                    page=page_num,
-                                    confidence=max(0.0, float(getattr(tok, "conf", 0.0)) * 0.7),
-                                    row_index=row_idx + 1,
-                                    column_role=role,
-                                    band_interval=[lb, rb],
-                                    assigned_by="x_cluster_fallback",
-                                )
-                            )
-                        if len(rc) >= 2:
-                            row_idx += 1
-                            for cl in rc.values():
-                                for c in cl:
-                                    c.row_index = row_idx
-                            all_rows.append(
-                                ExtractedTableRow(
-                                    row_index=row_idx,
-                                    y_min=min(t.y_min for t in b),
-                                    y_max=max(t.y_max for t in b),
-                                    cells=rc,
-                                    needs_review=True,
-                                )
-                            )
-                    # Identify item column (the unknown_* column containing Arabic/English words)
-                    for unk_r, lb, rb, _ in unlabeled_bounds:
-                        vals = [r.joined_text(unk_r) for r in all_rows if r.joined_text(unk_r)]
-                        if vals and any(re.search(r"[A-Za-z\u0600-\u06FF]", v) for v in vals):
-                            for r in all_rows:
-                                if unk_r in r.cells:
-                                    mv = r.cells.pop(unk_r)
-                                    for c in mv:
-                                        c.column_role = "item"
-                                    r.cells["item"] = mv
-                            break
-                    inferred_warnings.extend(_infer_unknown_columns(all_rows, unlabeled_bounds))
-                    inferred_warnings.append("unfamiliar/uncertain column roles (header unreadable)")
+            # Header band yielded fewer than three recognised column roles:
+            # treat as unfamiliar layout, route to review, and do not guess column mapping.
+            unfamiliar_layout = True
+            inferred_warnings.append("unfamiliar layout: header band yielded fewer than three recognised column roles")
 
     # Per-column content-pattern cross-check
     low_conf_cols: List[str] = []
@@ -941,4 +924,5 @@ def extract_table_rows(
         column_bounds=detected_bounds,
         low_confidence_columns=low_conf_cols,
         warnings=warnings,
+        unfamiliar_layout=unfamiliar_layout,
     )

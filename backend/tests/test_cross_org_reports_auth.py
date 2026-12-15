@@ -11,10 +11,10 @@ class TestCrossOrgReportsAuth(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         suffix = uuid.uuid4().hex[:6]
-        cls.bum_a = User(id=uuid.uuid4(), email=f"bum_a_{suffix}@navigen.test", full_name=f"BUM A {suffix}", role="bum", is_active=True)
-        cls.bum_b = User(id=uuid.uuid4(), email=f"bum_b_{suffix}@navigen.test", full_name=f"BUM B {suffix}", role="bum", is_active=True)
-        cls.flm_a = User(id=uuid.uuid4(), email=f"flm_a_{suffix}@navigen.test", full_name=f"FLM A {suffix}", role="flm", manager_id=cls.bum_a.id, is_active=True)
-        cls.flm_b = User(id=uuid.uuid4(), email=f"flm_b_{suffix}@navigen.test", full_name=f"FLM B {suffix}", role="flm", manager_id=cls.bum_b.id, is_active=True)
+        cls.bum_a = User(id=uuid.uuid4(), email=f"bum_a_{suffix}@navigen.test", full_name=f"BUM A {suffix}", role="business_unit_manager", is_active=True)
+        cls.bum_b = User(id=uuid.uuid4(), email=f"bum_b_{suffix}@navigen.test", full_name=f"BUM B {suffix}", role="business_unit_manager", is_active=True)
+        cls.flm_a = User(id=uuid.uuid4(), email=f"flm_a_{suffix}@navigen.test", full_name=f"FLM A {suffix}", role="first_line_manager", manager_id=cls.bum_a.id, is_active=True)
+        cls.flm_b = User(id=uuid.uuid4(), email=f"flm_b_{suffix}@navigen.test", full_name=f"FLM B {suffix}", role="first_line_manager", manager_id=cls.bum_b.id, is_active=True)
         cls.rep_a = User(id=uuid.uuid4(), email=f"rep_a_{suffix}@navigen.test", full_name=f"Rep A {suffix}", role="rep", manager_id=cls.flm_a.id, is_active=True)
         cls.rep_b = User(id=uuid.uuid4(), email=f"rep_b_{suffix}@navigen.test", full_name=f"Rep B {suffix}", role="rep", manager_id=cls.flm_b.id, is_active=True)
         cls.mkt = User(id=uuid.uuid4(), email=f"mkt_{suffix}@navigen.test", full_name=f"MKT {suffix}", role="marketing_manager", is_active=True)

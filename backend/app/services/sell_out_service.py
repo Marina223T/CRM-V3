@@ -173,6 +173,7 @@ class DistributorService:
                 "warehouses_count": wh_count,
                 "created_at": d.created_at,
                 "updated_at": d.updated_at,
+                "updated_by_id": d.updated_by_id,
             })
         return results, total
 
@@ -201,6 +202,7 @@ class DistributorService:
             "warehouses_count": wh_count,
             "created_at": d.created_at,
             "updated_at": d.updated_at,
+            "updated_by_id": d.updated_by_id,
         }
 
     @staticmethod
@@ -229,6 +231,7 @@ class DistributorService:
             is_active=payload.is_active,
             created_at=datetime.now(timezone.utc),
             updated_at=datetime.now(timezone.utc),
+            updated_by_id=current_user.id,
         )
         db.add(d)
         db.flush()
@@ -281,6 +284,7 @@ class DistributorService:
             d.is_active = payload.is_active
 
         d.updated_at = datetime.now(timezone.utc)
+        d.updated_by_id = current_user.id
         db.flush()
 
         log_action(

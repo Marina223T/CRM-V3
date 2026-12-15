@@ -785,6 +785,7 @@ class TestConfigurationSecurity(unittest.TestCase):
         from app.core.config import Settings
         s = Settings(
             APP_ENV="production",
+            FRONTEND_URL="https://app.navigenpharma.net",
             DATABASE_URL="postgresql+psycopg://localhost/test",
             SECRET_KEY="a_very_long_production_secret_key_that_exceeds_32chars",
             BOOTSTRAP_SECRET="a_very_long_production_bootstrap_secret_that_is_safe",

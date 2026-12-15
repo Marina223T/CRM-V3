@@ -5,7 +5,7 @@ import { FieldError } from '@/ui/design-system/components/FieldError'
 import { useT } from '@/lib/i18n'
 import { ALL_MOCK_REPS } from '@/ui/design-system/components/RecordFormDrawer'
 import { EGYPT_REGIONS, getLocalizedRegionName } from '@/data/regions'
-import type { Warehouse } from '@/data/mock/warehouses'
+import type { Warehouse } from '@/types/domain'
 
 export interface WarehouseFormDrawerProps {
   isOpen: boolean
@@ -53,36 +53,43 @@ export function WarehouseFormDrawer({
   const [errors, setErrors] = useState<Record<string, string>>({})
 
   useEffect(() => {
-    if (warehouse) {
-      setName(warehouse.name)
-      setNameAr(warehouse.name_ar)
-      setCode(warehouse.code)
-      setArea(warehouse.area)
-      setGovernorate(warehouse.governorate)
-      setAssignedRepId(warehouse.assignedRepId || '')
-      setTemperatureType(warehouse.temperatureType)
-      setCapacityUnits(String(warehouse.capacityUnits))
-      setStatus(warehouse.status)
-      setAddress(warehouse.address)
-      setAddressAr(warehouse.address_ar)
-      setPhone(warehouse.phone)
-      setEmail(warehouse.email)
-    } else {
-      setName('')
-      setNameAr('')
-      setCode(`WH-${Date.now().toString().slice(-4)}`)
-      setArea('Cairo')
-      setGovernorate('Cairo Governorate')
-      setAssignedRepId(ALL_MOCK_REPS[0]?.id || '')
-      setTemperatureType('Ambient (15-25°C)')
-      setCapacityUnits('10000')
-      setStatus('Active')
-      setAddress('')
-      setAddressAr('')
-      setPhone('')
-      setEmail('')
+    let cancelled = false
+    Promise.resolve().then(() => {
+      if (cancelled) return
+      if (warehouse) {
+        setName(warehouse.name)
+        setNameAr(warehouse.name_ar)
+        setCode(warehouse.code)
+        setArea(warehouse.area)
+        setGovernorate(warehouse.governorate)
+        setAssignedRepId(warehouse.assignedRepId || '')
+        setTemperatureType(warehouse.temperatureType)
+        setCapacityUnits(String(warehouse.capacityUnits))
+        setStatus(warehouse.status)
+        setAddress(warehouse.address)
+        setAddressAr(warehouse.address_ar)
+        setPhone(warehouse.phone)
+        setEmail(warehouse.email)
+      } else {
+        setName('')
+        setNameAr('')
+        setCode(`WH-${Date.now().toString().slice(-4)}`)
+        setArea('Cairo')
+        setGovernorate('Cairo Governorate')
+        setAssignedRepId(ALL_MOCK_REPS[0]?.id || '')
+        setTemperatureType('Ambient (15-25°C)')
+        setCapacityUnits('10000')
+        setStatus('Active')
+        setAddress('')
+        setAddressAr('')
+        setPhone('')
+        setEmail('')
+      }
+      setErrors({})
+    })
+    return () => {
+      cancelled = true
     }
-    setErrors({})
   }, [warehouse, isOpen])
 
   const handleAreaChange = (selectedArea: string) => {

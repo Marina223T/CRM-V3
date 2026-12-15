@@ -1,11 +1,10 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
-import { Check, Eye, EyeOff, ArrowLeft, Mail, ShieldCheck, KeyRound, Send, ChevronDown, ChevronUp, UserCheck } from 'lucide-react'
+import { Check, Eye, EyeOff, ArrowLeft, Mail, ShieldCheck, KeyRound, Send } from 'lucide-react'
 import { Button } from '@/ui/design-system/components/Button'
 import { useAuth } from '@/lib/auth'
 import { FieldError } from '@/ui/design-system/components/FieldError'
 import * as authService from '@/lib/auth/auth-service'
 import { useT } from '@/lib/i18n'
-import { DEVELOPMENT_TEST_USERS } from '@/lib/auth/mock-users'
 
 export interface LoginFormProps {
   onLogin: () => void
@@ -208,7 +207,6 @@ export function LoginForm({ onLogin, embedded = false }: LoginFormProps) {
   const [error, setError] = useState<string | null>(null)
   const [showPw, _setShowPw] = useState(false)
   const [failCount, setFailCount] = useState(0)
-  const [showDevAccounts, setShowDevAccounts] = useState(false)
   const lockout = useCountdown(30)
 
   // Signup state
@@ -596,104 +594,6 @@ export function LoginForm({ onLogin, embedded = false }: LoginFormProps) {
                 </Button>
               </div>
             </form>
-
-            {/* Development helper visible only in non-production development */}
-            {process.env.NODE_ENV === 'development' && (
-              <div
-                style={{
-                  marginTop: '20px',
-                  padding: '12px',
-                  borderRadius: '12px',
-                  background: 'var(--input-bg)',
-                  fontSize: '11px',
-                  color: 'var(--muted-text)',
-                  textAlign: 'start',
-                  lineHeight: 1.5,
-                  border: '1px solid var(--border-soft)',
-                }}
-              >
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    cursor: 'pointer',
-                    userSelect: 'none',
-                  }}
-                  onClick={() => setShowDevAccounts((prev) => !prev)}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <UserCheck size={14} style={{ color: 'var(--accent-primary, #2563eb)' }} />
-                    <strong style={{ color: 'var(--heading-text)', fontSize: '12px' }}>
-                      Development Quick-Fill
-                    </strong>
-                  </div>
-                  <button
-                    type="button"
-                    style={{
-                      background: 'none',
-                      border: 'none',
-                      cursor: 'pointer',
-                      color: 'var(--muted-text)',
-                      padding: 0,
-                      display: 'flex',
-                      alignItems: 'center',
-                    }}
-                  >
-                    {showDevAccounts ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-                  </button>
-                </div>
-
-                {showDevAccounts && (
-                  <div style={{ marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                    <div style={{ fontSize: '10px', color: 'var(--muted-text)', marginBottom: '4px' }}>
-                      Click any registered user to autofill credentials:
-                    </div>
-                    {DEVELOPMENT_TEST_USERS.map((u) => (
-                      <button
-                        key={u.id}
-                        type="button"
-                        onClick={() => {
-                          setEmail(u.email)
-                          setPassword('Admin123!')
-                          setError(null)
-                        }}
-                        style={{
-                          padding: '6px 10px',
-                          borderRadius: '8px',
-                          border: '1px solid var(--border-soft)',
-                          background: email === u.email ? 'rgba(37, 99, 235, 0.12)' : 'var(--surface)',
-                          color: email === u.email ? 'var(--accent-primary, #2563eb)' : 'var(--heading-text)',
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          cursor: 'pointer',
-                          textAlign: 'start',
-                          fontSize: '11px',
-                          transition: 'all 0.15s ease',
-                        }}
-                      >
-                        <div>
-                          <strong>{u.name}</strong>{' '}
-                          <span style={{ color: 'var(--muted-text)', fontSize: '10px' }}>({u.email})</span>
-                        </div>
-                        <span
-                          style={{
-                            fontSize: '10px',
-                            padding: '2px 6px',
-                            borderRadius: '4px',
-                            background: 'var(--surface-raised, rgba(0,0,0,0.06))',
-                            fontWeight: 600,
-                          }}
-                        >
-                          {u.role}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
           </>
         ) : (
           /* SIGNUP SCREEN */

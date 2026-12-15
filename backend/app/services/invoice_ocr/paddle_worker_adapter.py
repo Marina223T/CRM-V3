@@ -33,8 +33,15 @@ from app.core.config import settings
 
 logger = logging.getLogger("navigen.paddle_worker")
 
-PADDLE_PYTHON = Path(r"D:\CRM-V3\ocr-lab\experiments\paddle_candidate_01\.venv\Scripts\python.exe")
-PADDLE_WORKER = Path(r"D:\CRM-V3\ocr-lab\phase-6-system-integration\paddle_worker.py")
+_REPO_ROOT = Path(__file__).resolve().parents[4]
+PADDLE_PYTHON = Path(
+    settings.PADDLE_PYTHON
+    or (_REPO_ROOT / "ocr-lab" / "experiments" / "paddle_candidate_01" / ".venv" / "Scripts" / "python.exe")
+)
+PADDLE_WORKER = Path(
+    settings.PADDLE_WORKER
+    or (_REPO_ROOT / "ocr-lab" / "phase-6-system-integration" / "paddle_worker.py")
+)
 
 _AR_RUN_RE = re.compile(r"[\u0600-\u06FF]+(?:\s+[\u0600-\u06FF]+)*")
 _WORKER_LOCK = threading.Lock()

@@ -54,6 +54,7 @@ class TerritoryResponse(BaseModel):
     accounts_count: int = 0
     created_at: datetime
     updated_at: datetime
+    updated_by_id: Optional[str] = None
 
 
 class TerritoryListResponse(BaseModel):
@@ -85,6 +86,7 @@ class SpecialtyResponse(BaseModel):
     hcp_count: int = 0
     created_at: datetime
     updated_at: datetime
+    updated_by_id: Optional[str] = None
 
 
 class SpecialtyListResponse(BaseModel):
@@ -104,6 +106,8 @@ class HCOCreate(BaseModel):
     city: Optional[str] = Field(None, max_length=100)
     governorate: Optional[str] = Field(None, max_length=100)
     address: Optional[str] = None
+    latitude: Optional[float] = Field(None, ge=-90, le=90)
+    longitude: Optional[float] = Field(None, ge=-180, le=180)
     phone: Optional[str] = Field(None, max_length=50)
     email: Optional[str] = Field(None, max_length=255)
     assigned_rep_id: Optional[uuid.UUID] = None
@@ -120,6 +124,8 @@ class HCOUpdate(BaseModel):
     city: Optional[str] = Field(None, max_length=100)
     governorate: Optional[str] = Field(None, max_length=100)
     address: Optional[str] = None
+    latitude: Optional[float] = Field(None, ge=-90, le=90)
+    longitude: Optional[float] = Field(None, ge=-180, le=180)
     phone: Optional[str] = Field(None, max_length=50)
     email: Optional[str] = Field(None, max_length=255)
     assigned_rep_id: Optional[uuid.UUID] = None
@@ -139,6 +145,8 @@ class HCOResponse(BaseModel):
     city: Optional[str] = None
     governorate: Optional[str] = None
     address: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
     phone: Optional[str] = None
     email: Optional[str] = None
     assigned_rep_id: Optional[str] = None
@@ -148,6 +156,7 @@ class HCOResponse(BaseModel):
     associated_hcp_count: int = 0
     created_at: datetime
     updated_at: datetime
+    updated_by_id: Optional[str] = None
 
 
 class HCOListResponse(BaseModel):
@@ -170,6 +179,8 @@ class HCPCreate(BaseModel):
     city: Optional[str] = Field(None, max_length=100)
     governorate: Optional[str] = Field(None, max_length=100)
     address: Optional[str] = None
+    latitude: Optional[float] = Field(None, ge=-90, le=90)
+    longitude: Optional[float] = Field(None, ge=-180, le=180)
     phone: Optional[str] = Field(None, max_length=50)
     email: Optional[str] = Field(None, max_length=255)
     license_number: Optional[str] = Field(None, max_length=100)
@@ -191,6 +202,8 @@ class HCPUpdate(BaseModel):
     city: Optional[str] = Field(None, max_length=100)
     governorate: Optional[str] = Field(None, max_length=100)
     address: Optional[str] = None
+    latitude: Optional[float] = Field(None, ge=-90, le=90)
+    longitude: Optional[float] = Field(None, ge=-180, le=180)
     phone: Optional[str] = Field(None, max_length=50)
     email: Optional[str] = Field(None, max_length=255)
     license_number: Optional[str] = Field(None, max_length=100)
@@ -216,6 +229,8 @@ class HCPResponse(BaseModel):
     city: Optional[str] = None
     governorate: Optional[str] = None
     address: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
     phone: Optional[str] = None
     email: Optional[str] = None
     license_number: Optional[str] = None
@@ -227,6 +242,7 @@ class HCPResponse(BaseModel):
     associated_hco_count: int = 0
     created_at: datetime
     updated_at: datetime
+    updated_by_id: Optional[str] = None
 
 
 class HCPListResponse(BaseModel):
@@ -290,8 +306,31 @@ class ClientUnifiedRecord(BaseModel):
     associated_hcp_names: list[str] = []
     created_at: datetime
     updated_at: datetime
+    updated_by_id: Optional[str] = None
 
 
 class ClientUnifiedListResponse(BaseModel):
     items: list[ClientUnifiedRecord]
+    total: int
+
+
+# ─── Regions ─────────────────────────────────────────────────────────────────
+
+class RegionCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=150)
+    name_ar: Optional[str] = Field(None, max_length=150)
+
+
+class RegionResponse(BaseModel):
+    id: str
+    name: str
+    name_ar: Optional[str] = None
+    is_active: bool = True
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class RegionListResponse(BaseModel):
+    items: list[RegionResponse]
     total: int

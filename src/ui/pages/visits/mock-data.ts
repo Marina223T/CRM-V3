@@ -17,6 +17,13 @@ export interface VisitRecord {
   notes: string
   nextVisitDate: string
   gpsVerified: boolean
+  capturedAccuracy?: number | null
+  gpsDistanceM?: number | null
+  gpsVerdict?: 'verified' | 'flagged' | 'unverifiable'
+  gpsFlags?: Array<{ code: string; reason: string }>
+  hcoName?: string
+  outcome?: string
+  locationStatus?: string
   isDoubleVisit?: boolean
   jointRepId?: string
   jointRepName?: string

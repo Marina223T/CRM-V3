@@ -122,6 +122,7 @@ class TestPhase2DVisitsSamples(unittest.TestCase):
 
         cls.product = Product(
             name=f"Bevato 20mg Sample {uuid.uuid4().hex[:4]}",
+            name_ar=f"بيفاتو عينة {uuid.uuid4().hex[:4]}",
             code=f"PRD-SMP-{uuid.uuid4().hex[:4].upper()}",
             category_id=cls.category.id,
             current_price=Decimal("180.00"),
@@ -143,6 +144,8 @@ class TestPhase2DVisitsSamples(unittest.TestCase):
         cls.db.flush()
 
         # Doctor (HCP) & Hospital (HCO)
+        cls.hco_lat = Decimal(f"{30.05 + (int(uuid.uuid4().hex[:4], 16) % 400) * 0.0001:.6f}")
+        cls.hco_lon = Decimal(f"{31.24 + (int(uuid.uuid4().hex[:4], 16) % 400) * 0.0001:.6f}")
         cls.hco = HCO(
             name=f"Al Salam Hospital {uuid.uuid4().hex[:4]}",
             hco_type="hospital",
@@ -150,6 +153,8 @@ class TestPhase2DVisitsSamples(unittest.TestCase):
             region="Cairo",
             city="Cairo",
             governorate="Cairo",
+            latitude=cls.hco_lat,
+            longitude=cls.hco_lon,
             is_active=True,
         )
         cls.db.add(cls.hco)
@@ -274,8 +279,8 @@ class TestPhase2DVisitsSamples(unittest.TestCase):
             "notes": "Left scientific brochure and promised follow-up next week.",
             "outcome": "Prescription agreed for 5 new patients",
             "gps_verified": True,
-            "captured_latitude": "30.0444",
-            "captured_longitude": "31.2357",
+            "captured_latitude": str(self.hco_lat),
+            "captured_longitude": str(self.hco_lon),
             "captured_accuracy": "12.50",
             "location_status": "Location Verified",
             "presentation_image_key": "img_detailing_001.webp",

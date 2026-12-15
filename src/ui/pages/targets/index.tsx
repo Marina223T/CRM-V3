@@ -16,6 +16,8 @@ import {
 import { Button } from '@/ui/design-system/components/Button'
 import { useT } from '@/lib/i18n'
 import { targetsApi } from '@/lib/targets/targets-service'
+import { useLiveRefresh } from '@/lib/hooks/use-live-resource'
+import { showSuccessToast } from '@/lib/feedback/mutation-feedback'
 import type {
   Target,
   TargetType,
@@ -160,6 +162,11 @@ export default function TargetsPage({ role = 'admin' }: TargetsPageProps) {
     fetchSummary()
     fetchTargets()
   }, [fetchSummary, fetchTargets])
+
+  useLiveRefresh(['targets', 'invoices'], () => {
+    void fetchSummary()
+    void fetchTargets()
+  })
 
   // ── Derived: client-side text search
   const displayed = targets.filter(t => {

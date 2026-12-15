@@ -101,6 +101,10 @@ class VisitsMedicalKPIs(BaseModel):
     hcp_coverage_count: int
     hco_coverage_count: int
     total_samples_distributed: Decimal
+    planned_visits_count: int = 0
+    completed_planned_visits_count: int = 0
+    unplanned_visits_count: int = 0
+    plan_adherence_pct: Optional[Decimal] = None
 
 
 class VisitReportItem(BaseModel):

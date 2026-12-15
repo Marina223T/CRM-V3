@@ -11,6 +11,8 @@ from app.api.v1.products import router as products_router
 from app.api.v1.warehouses import router as warehouses_router
 from app.api.v1.inventory import router as inventory_router
 from app.api.v1.visits import router as visits_router
+from app.api.v1.visit_plans import router as visit_plans_router
+from app.api.v1.budgets import router as budgets_router
 from app.api.v1.samples import router as samples_router
 from app.api.v1.sell_out import router as sell_out_router
 from app.api.v1.sell_in import router as sell_in_router
@@ -37,7 +39,7 @@ async def lifespan(_app: FastAPI):
     from app.services.document_intake_service import DocumentIntakeService
     db = SessionLocal()
     try:
-        DocumentIntakeService.recover_interrupted_jobs(db)
+        DocumentIntakeService.recover_interrupted_jobs(db, include_recent=True)
     except Exception as exc:
         logging.getLogger("navigen.startup").warning(
             "Startup OCR job recovery skipped (run alembic upgrade head if schema is behind): %s", exc
@@ -110,6 +112,8 @@ app.include_router(products_router, prefix="/api/v1")
 app.include_router(warehouses_router, prefix="/api/v1")
 app.include_router(inventory_router, prefix="/api/v1")
 app.include_router(visits_router, prefix="/api/v1")
+app.include_router(visit_plans_router, prefix="/api/v1")
+app.include_router(budgets_router, prefix="/api/v1")
 app.include_router(samples_router, prefix="/api/v1")
 app.include_router(sell_out_router, prefix="/api/v1")
 app.include_router(sell_in_router, prefix="/api/v1")

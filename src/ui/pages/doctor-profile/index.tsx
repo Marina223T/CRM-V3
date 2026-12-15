@@ -7,10 +7,10 @@ import { StatusPill } from '@/ui/design-system/components/StatusPill'
 import { DoctorHero } from './components/DoctorHero'
 import { DoctorTimeline } from './components/DoctorTimeline'
 import { EditCustomerDrawer } from '@/ui/pages/clients/components/EditCustomerDrawer'
-import { customersStore, updateCustomer, type Customer } from '@/data/mock/customers'
+import type { Customer, StoredVisit } from '@/types/domain'
+import { useLiveResource } from '@/lib/hooks/use-live-resource'
 import { crmService } from '@/lib/crm/crm-service'
-import { useStore } from '@/data/mock/store'
-import { visitsStore } from '@/data/mock/visits'
+import { visitService } from '@/lib/visits/visit-service'
 import { useT } from '@/lib/i18n'
 import { formatDate } from '@/lib/format'
 
@@ -29,15 +29,70 @@ export default function DoctorProfilePage({
   onNewVisit,
   onSave,
   role = 'admin',
-  currentUserName = 'Alex Morgan',
+  currentUserName = '',
 }: DoctorProfilePageProps) {
   const { t, lang } = useT()
-  const allCustomers = useStore(customersStore)
-  const allVisits = useStore(visitsStore)
   const [isEditing, setIsEditing] = useState(false)
   const [toastMessage, setToastMessage] = useState<string | null>(null)
   const [toastUndo, setToastUndo] = useState<(() => void) | null>(null)
   const toastTimeoutRef = useRef<number | null>(null)
+
+  const { data: profileData, reload: loadData } = useLiveResource(
+    async () => {
+      const [clientsRes, visitsRes] = await Promise.allSettled([
+        crmService.fetchUnifiedClients({ limit: 200 }),
+        visitService.fetchVisits({ page_size: 100 }),
+      ])
+      const mappedCustomers: Customer[] =
+        clientsRes.status === 'fulfilled'
+          ? (clientsRes.value.items || []).map((c) => ({
+              id: c.id,
+              name: c.name,
+              name_ar: c.name_ar || undefined,
+              meta: `${c.specialty || c.client_category || ''} · ${c.region || ''} · ${c.classification || ''}`,
+              status: c.active ? 'Active' : 'Inactive',
+              clientCategory: c.client_category,
+              type: c.client_category === 'hco' ? 'pharmacy' : 'doctor',
+              specialty: c.specialty || '',
+              classification: c.classification || '',
+              region: c.region || '',
+              phone: c.phone || undefined,
+              address: c.address || undefined,
+              repName: c.rep_name || '',
+              active: c.active,
+            }))
+          : []
+      const mappedVisits: StoredVisit[] =
+        visitsRes.status === 'fulfilled'
+          ? (visitsRes.value.items || []).map((v) => ({
+              id: v.id,
+              clientName: v.hcp_name || v.hco_name || '',
+              repName: v.rep_name || '',
+              date: (v.actual_date || v.planned_date || '').slice(0, 10),
+              time: '',
+              detail: v.purpose || v.outcome || '',
+              status: v.status,
+              outcome: v.outcome || '',
+              notes: v.notes || '',
+              productsPresented: [],
+              samplesQuantity: 0,
+              reactionEmoji: '',
+              reactionLabel: '',
+              nextVisitDate: '',
+              gpsVerified: Boolean(v.gps_verified),
+              doctorId: v.hcp_id || v.hco_id || undefined,
+              clientId: v.hcp_id || v.hco_id || undefined,
+              repId: v.rep_id,
+            }))
+          : []
+      return { allCustomers: mappedCustomers, allVisits: mappedVisits }
+    },
+    ['clients', 'visits'],
+    [customerId],
+  )
+
+  const allCustomers = profileData?.allCustomers || []
+  const allVisits = profileData?.allVisits || []
 
   // Quick Follow-up Note state
   const [newNote, setNewNote] = useState('')
@@ -108,27 +163,26 @@ export default function DoctorProfilePage({
   const customerVisits = allVisits.filter(
     (v) => v.clientName === customer.name || v.doctorId === customer.id
   )
-  const timelineEvents = customerVisits.length > 0
-    ? customerVisits.slice(0, 5).map((v) => ({
-        date: v.date.split(',')[0],
-        detail: t('doctor.visitCompleted', { products: v.productsPresented.join(', ') }),
-      }))
-    : [
-        { date: 'Oct 18', detail: t('doctor.visitCompleted', { products: 'Bevato discussed' }) },
-        { date: 'Sep 26', detail: t('doctor.sampleDelivery', { units: 24 }) },
-      ]
+  const timelineEvents = customerVisits.slice(0, 5).map((v) => ({
+    date: v.date.split(',')[0],
+    detail: t('doctor.visitCompleted', { products: (v.productsPresented || []).join(', ') || v.outcome || '—' }),
+  }))
 
-  const handleAddFollowUpNote = () => {
+  const handleAddFollowUpNote = async () => {
     if (!newNote.trim() || !customer.id) return
-    const nowIso = new Date().toISOString().slice(0, 10)
-    const updatedHistory = [
-      { date: nowIso, note: newNote.trim(), repName: currentUserName },
-      ...(customer.followUpHistory || []),
-    ]
-    updateCustomer(customer.id, { followUpHistory: updatedHistory }, currentUserName)
-    setNewNote('')
-    setIsAddingNote(false)
-    showUndoToast(lang === 'ar' ? 'تمت إضافة ملاحظة المتابعة' : 'Follow-up note added', () => {})
+    try {
+      if (isHco) {
+        await crmService.updateHco(customer.id, { notes: newNote.trim() })
+      } else {
+        await crmService.updateHcp(customer.id, { notes: newNote.trim() })
+      }
+      setNewNote('')
+      setIsAddingNote(false)
+      await loadData()
+      showUndoToast(lang === 'ar' ? 'تمت إضافة ملاحظة المتابعة' : 'Follow-up note added', () => {})
+    } catch {
+      // error toast handled globally
+    }
   }
 
   const handleLinkHco = async () => {
@@ -136,25 +190,12 @@ export default function DoctorProfilePage({
     const targetHco = allCustomers.find((c) => c.id === selectedHcoToLink)
     if (!targetHco) return
 
-    const newHcoNames = Array.from(new Set([...(customer.associatedHcoNames || []), targetHco.name]))
-    const newHcoIds = Array.from(new Set([...(customer.associatedHcoIds || []), targetHco.id || '']))
-    updateCustomer(customer.id, { associatedHcoNames: newHcoNames, associatedHcoIds: newHcoIds }, currentUserName)
-
-    // Two-way link to maintain consistency without duplicates
-    if (targetHco.id) {
-      const targetHcps = Array.from(new Set([...(targetHco.associatedHcpNames || []), customer.name]))
-      const targetHcpIds = Array.from(new Set([...(targetHco.associatedHcpIds || []), customer.id]))
-      updateCustomer(targetHco.id, { associatedHcpNames: targetHcps, associatedHcpIds: targetHcpIds }, currentUserName)
-    }
-
-    // Call backend API if real UUIDs
     try {
-      if (customer.id.includes('-') && customer.id.length >= 32) {
-        await crmService.createAffiliation({
-          hcp_id: customer.id,
-          hco_id: targetHco.id || selectedHcoToLink,
-        })
-      }
+      await crmService.createAffiliation({
+        hcp_id: customer.id,
+        hco_id: targetHco.id || selectedHcoToLink,
+      })
+      await loadData()
     } catch (err) {
       console.warn('Backend affiliation link sync error:', err)
     }
@@ -168,25 +209,12 @@ export default function DoctorProfilePage({
     const targetHcp = allCustomers.find((c) => c.id === selectedHcpToLink)
     if (!targetHcp) return
 
-    const newHcpNames = Array.from(new Set([...(customer.associatedHcpNames || []), targetHcp.name]))
-    const newHcpIds = Array.from(new Set([...(customer.associatedHcpIds || []), targetHcp.id || '']))
-    updateCustomer(customer.id, { associatedHcpNames: newHcpNames, associatedHcpIds: newHcpIds }, currentUserName)
-
-    // Two-way link
-    if (targetHcp.id) {
-      const targetHcos = Array.from(new Set([...(targetHcp.associatedHcoNames || []), customer.name]))
-      const targetHcoIds = Array.from(new Set([...(targetHcp.associatedHcoIds || []), customer.id]))
-      updateCustomer(targetHcp.id, { associatedHcoNames: targetHcos, associatedHcoIds: targetHcoIds }, currentUserName)
-    }
-
-    // Call backend API if real UUIDs
     try {
-      if (targetHcp.id && targetHcp.id.includes('-') && targetHcp.id.length >= 32) {
-        await crmService.createAffiliation({
-          hcp_id: targetHcp.id,
-          hco_id: customer.id,
-        })
-      }
+      await crmService.createAffiliation({
+        hcp_id: targetHcp.id || selectedHcpToLink,
+        hco_id: customer.id,
+      })
+      await loadData()
     } catch (err) {
       console.warn('Backend affiliation link sync error:', err)
     }
@@ -481,19 +509,12 @@ export default function DoctorProfilePage({
         onClose={() => setIsEditing(false)}
         role={role}
         currentUserName={currentUserName}
-        onSave={(updated, previous) => {
-          showUndoToast(t('clients.savedChanges', { name: updated.name }), () => {
-            if (previous.id) {
-              updateCustomer(previous.id, previous)
-            }
-          })
+        onSave={(updated) => {
+          loadData()
+          showUndoToast(t('clients.savedChanges', { name: updated.name }), () => {})
         }}
         onDelete={(deleted) => {
-          showUndoToast(t('clients.deleted', { name: deleted.name }), () => {
-            if (deleted.id) {
-              updateCustomer(deleted.id, { deleted_at: null })
-            }
-          })
+          showUndoToast(t('clients.deleted', { name: deleted.name }), () => {})
           onClose()
         }}
       />

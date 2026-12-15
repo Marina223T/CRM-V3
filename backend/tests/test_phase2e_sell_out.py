@@ -131,6 +131,7 @@ class TestPhase2ESellOut(unittest.TestCase):
 
         cls.product1 = Product(
             name=f"Cardiovasc 50mg {suffix}",
+            name_ar=f"كارديوفاسك 50 {suffix}",
             code=f"PRD-SO1-{suffix.upper()}",
             category_id=cls.category.id,
             current_price=Decimal("250.00"),  # Navigen list price
@@ -139,6 +140,7 @@ class TestPhase2ESellOut(unittest.TestCase):
         )
         cls.product2 = Product(
             name=f"Cardiovasc 100mg {suffix}",
+            name_ar=f"كارديوفاسك 100 {suffix}",
             code=f"PRD-SO2-{suffix.upper()}",
             category_id=cls.category.id,
             current_price=Decimal("450.00"),
@@ -147,6 +149,7 @@ class TestPhase2ESellOut(unittest.TestCase):
         )
         cls.inactive_product = Product(
             name=f"Discontinued Drug {suffix}",
+            name_ar=f"دواء متوقف {suffix}",
             code=f"PRD-DISC-{suffix.upper()}",
             category_id=cls.category.id,
             is_active=False,

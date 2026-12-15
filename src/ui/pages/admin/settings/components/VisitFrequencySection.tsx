@@ -4,14 +4,21 @@ import { useState } from 'react'
 import { Target, ShieldAlert, CheckCircle2, AlertCircle, RefreshCw } from 'lucide-react'
 import { Button } from '@/ui/design-system/components/Button'
 import { useT } from '@/lib/i18n'
-import { useStore } from '@/data/mock/store'
-import {
-  visitFrequencyStore,
-  updateVisitFrequencyPolicy,
-  DEFAULT_VISIT_FREQUENCY_POLICY,
-  type VisitFrequencyPolicy,
-  type CustomerClass,
-} from '@/data/mock/visitFrequency'
+export type CustomerClass = 'A' | 'B' | 'C'
+
+export interface VisitFrequencyRule {
+  customerClass: CustomerClass
+  targetVisits: number
+  periodMonths: number
+}
+
+export type VisitFrequencyPolicy = Record<CustomerClass, VisitFrequencyRule>
+
+const DEFAULT_VISIT_FREQUENCY_POLICY: VisitFrequencyPolicy = {
+  A: { customerClass: 'A', targetVisits: 3, periodMonths: 1 },
+  B: { customerClass: 'B', targetVisits: 2, periodMonths: 1 },
+  C: { customerClass: 'C', targetVisits: 1, periodMonths: 1 },
+}
 
 export interface VisitFrequencySectionProps {
   role?: 'admin' | 'rep'
@@ -21,11 +28,10 @@ export interface VisitFrequencySectionProps {
 
 export function VisitFrequencySection({
   role = 'admin',
-  currentUserName = 'Alex Morgan',
   onAction,
 }: VisitFrequencySectionProps) {
   const { t, lang } = useT()
-  const activePolicy = useStore(visitFrequencyStore)
+  const [activePolicy, setActivePolicy] = useState<VisitFrequencyPolicy>(DEFAULT_VISIT_FREQUENCY_POLICY)
 
   // Local form state initialized from active policy
   const [classAVisits, setClassAVisits] = useState(String(activePolicy.A.targetVisits))
@@ -89,7 +95,7 @@ export function VisitFrequencySection({
         C: { customerClass: 'C', targetVisits: cV, periodMonths: cP },
       }
 
-      updateVisitFrequencyPolicy(newPolicy, currentUserName)
+      setActivePolicy(newPolicy)
       const msg = lang === 'ar' ? 'تم حفظ وتفعيل سياسة تكرار الزيارات بنجاح' : 'Visit frequency policy updated successfully'
       setSuccessMsg(msg)
       onAction?.(msg)
@@ -107,7 +113,7 @@ export function VisitFrequencySection({
     )
     if (!confirmed) return
 
-    updateVisitFrequencyPolicy(DEFAULT_VISIT_FREQUENCY_POLICY, currentUserName)
+    setActivePolicy(DEFAULT_VISIT_FREQUENCY_POLICY)
     setClassAVisits(String(DEFAULT_VISIT_FREQUENCY_POLICY.A.targetVisits))
     setClassAPeriod(String(DEFAULT_VISIT_FREQUENCY_POLICY.A.periodMonths))
     setClassBVisits(String(DEFAULT_VISIT_FREQUENCY_POLICY.B.targetVisits))

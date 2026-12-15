@@ -9,22 +9,26 @@ import {
   LayoutGrid,
   MapPin,
   Calendar,
+  CheckCircle2,
   Clock,
-  Package,
   AlertCircle,
+  AlertTriangle,
+  HelpCircle,
   RefreshCw,
+  Users,
 } from 'lucide-react'
 import { Button } from '@/ui/design-system/components/Button'
 import { Chip } from '@/ui/design-system/components/Chip'
 import { EmptyState } from '@/ui/design-system/components/EmptyState'
 import { StatusPill } from '@/ui/design-system/components/StatusPill'
-import { VisitListItem } from './components/VisitListItem'
+import { VisitListItem, getVisitGpsBadge } from './components/VisitListItem'
 import { VisitDetailDrawer } from './components/VisitDetailDrawer'
-import { visitService, type VisitRecord as ApiVisitRecord } from '@/lib/visits/visit-service'
+import { visitService, type VisitRecord as ApiVisitRecord, type VisitStats } from '@/lib/visits/visit-service'
+import { useLiveRefresh } from '@/lib/hooks/use-live-resource'
 import type { UserRole } from '@/lib/auth/types'
 import { useT } from '@/lib/i18n'
-import { formatRepName, formatDate } from '@/lib/format'
-import { type VisitRecord } from './mock-data'
+import { formatRepName } from '@/lib/format'
+import { type VisitRecord, type VisitGpsVerdict } from './types'
 
 export interface VisitsPageProps {
   onNewVisit: () => void
@@ -34,6 +38,13 @@ export interface VisitsPageProps {
   currentUserName?: string
   currentUserId?: string
   businessUnit?: string
+}
+
+function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean)
+  if (parts.length === 0) return 'V'
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase()
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase()
 }
 
 function mapApiVisitToUi(v: ApiVisitRecord, lang: string): VisitRecord {
@@ -52,10 +63,20 @@ function mapApiVisitToUi(v: ApiVisitRecord, lang: string): VisitRecord {
   if (v.status === 'completed') statusLabel = 'Completed'
   else if (v.status === 'cancelled') statusLabel = 'Cancelled'
 
+  const outcomeStr = v.outcome || v.purpose || (v.reaction ? `Reaction: ${v.reaction}` : '')
+  const verdict: VisitGpsVerdict =
+    v.gps_verdict === 'verified' ||
+    v.gps_verdict === 'flagged' ||
+    v.gps_verdict === 'low_confidence' ||
+    v.gps_verdict === 'unverifiable'
+      ? v.gps_verdict
+      : 'unverifiable'
+
   return {
     id: v.visit_code || v.id,
-    clientName: v.hcp_name || 'HCP',
-    clientName_ar: v.hcp_name_ar || v.hcp_name || 'HCP',
+    clientName: v.hcp_name || v.hco_name || 'HCP',
+    clientName_ar: v.hcp_name_ar || v.hcp_name || v.hco_name || 'HCP',
+    hcoName: v.hco_name || undefined,
     repName: v.rep_name || 'Rep',
     repName_ar: v.rep_name || 'Rep',
     date: dateFormatted,
@@ -71,6 +92,8 @@ function mapApiVisitToUi(v: ApiVisitRecord, lang: string): VisitRecord {
       (v.products && v.products.length > 0
         ? v.products.map((p) => p.product_name_ar || p.product_name || p.product_id).join(', ')
         : 'زيارة ترويجية ميدانية'),
+    outcome: outcomeStr || undefined,
+    locationStatus: v.location_status || undefined,
     status: statusLabel,
     productsPresented: (v.products || []).map((p) => p.product_name || p.product_id),
     samplesQuantity: Number(v.samples_quantity) || 0,
@@ -84,7 +107,11 @@ function mapApiVisitToUi(v: ApiVisitRecord, lang: string): VisitRecord {
           year: 'numeric',
         })
       : '',
-    gpsVerified: v.gps_verified,
+    gpsVerified: Boolean(v.gps_verified && verdict === 'verified'),
+    capturedAccuracy: v.captured_accuracy != null ? Number(v.captured_accuracy) : null,
+    gpsDistanceM: v.gps_distance_m != null ? Number(v.gps_distance_m) : null,
+    gpsVerdict: verdict,
+    gpsFlags: Array.isArray(v.gps_flags) ? v.gps_flags : [],
     isDoubleVisit: v.is_double_visit,
     jointRepId: v.joint_rep_id || undefined,
     jointRepName: v.joint_rep_name || undefined,
@@ -98,28 +125,35 @@ export default function VisitsPage({
   onClearFilter,
   role = 'admin',
   currentUserName = 'Alex Morgan',
-  currentUserId,
 }: VisitsPageProps) {
   const { t, lang } = useT()
   const [apiVisits, setApiVisits] = useState<ApiVisitRecord[]>([])
+  const [stats, setStats] = useState<VisitStats | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
   const [selectedVisit, setSelectedVisit] = useState<VisitRecord | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [viewMode, setViewMode] = useState<'list' | 'cards'>('list')
-  const [statusFilter, setStatusFilter] = useState<'all' | 'Completed' | 'Scheduled'>('all')
+  const [statusFilter, setStatusFilter] = useState<'all' | 'Completed' | 'Scheduled' | 'Cancelled'>('all')
 
   const loadVisits = useCallback(async () => {
     try {
       setLoading(true)
       setError(null)
-      const res = await visitService.fetchVisits({
-        status: statusFilter === 'all' ? undefined : statusFilter.toLowerCase(),
-        search: searchQuery.trim() || undefined,
-      })
-      setApiVisits(res.items || [])
+      const [listRes, statsRes] = await Promise.all([
+        visitService.fetchVisits({
+          page_size: 200,
+          status: statusFilter === 'all' ? undefined : statusFilter.toLowerCase(),
+          search: searchQuery.trim() || undefined,
+        }),
+        visitService.fetchVisitStats(),
+      ])
+      setApiVisits(listRes.items || [])
+      setStats(statsRes)
     } catch (err: any) {
+      setStats(null)
+      setApiVisits([])
       setError(err?.message || 'Failed to load visits from database.')
     } finally {
       setLoading(false)
@@ -130,16 +164,18 @@ export default function VisitsPage({
     loadVisits()
   }, [loadVisits])
 
-  // Map API visits to UI VisitRecords
+  useLiveRefresh(['visits', 'visit-plans', 'clients'], loadVisits)
+
   const uiVisits = useMemo(() => {
     return apiVisits.map((v) => mapApiVisitToUi(v, lang))
   }, [apiVisits, lang])
 
-  // Filter by rep if requested from TopRepsPanel
   const displayedVisits = useMemo(() => {
     if (!filterRep) return uiVisits
     return uiVisits.filter((v) => v.repName.toLowerCase() === filterRep.toLowerCase())
   }, [uiVisits, filterRep])
+
+  const hasActiveFilter = statusFilter !== 'all' || searchQuery.trim().length > 0 || Boolean(filterRep)
 
   return (
     <section className="content">
@@ -152,12 +188,251 @@ export default function VisitsPage({
           <h1>{t('visits.title')}</h1>
           <p className="story">{t('visits.subtitle')}</p>
         </div>
-        <Button variant="primary" onClick={onNewVisit}>
-          <Plus data-icon="inline-start" /> {t('visits.newVisit')}
-        </Button>
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          <Button variant="secondary" onClick={loadVisits} disabled={loading}>
+            <RefreshCw size={14} className={loading ? 'animate-spin' : ''} /> {lang === 'ar' ? 'تحديث' : 'Refresh'}
+          </Button>
+          <Button variant="primary" onClick={onNewVisit}>
+            <Plus data-icon="inline-start" /> {t('visits.newVisit')}
+          </Button>
+        </div>
       </div>
 
-      {/* Toolbar: Search, Filters, and View Toggle */}
+      {/* Filter Tabs with Live SQL Counts */}
+      {!error && stats && (
+        <div style={{ display: 'flex', gap: '8px', margin: '20px 0 16px', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            onClick={() => setStatusFilter('all')}
+            style={{
+              padding: '6px 14px',
+              borderRadius: '20px',
+              border: statusFilter === 'all' ? '1px solid var(--accent-primary, #2563eb)' : '1px solid var(--border-soft)',
+              background: statusFilter === 'all' ? 'rgba(37, 99, 235, 0.1)' : 'var(--surface)',
+              color: statusFilter === 'all' ? 'var(--accent-primary, #2563eb)' : 'var(--muted-text)',
+              fontWeight: 600,
+              fontSize: '13px',
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+            }}
+          >
+            <Stethoscope size={14} />
+            {lang === 'ar' ? 'الكل' : 'All'} ({stats.total_visits.toLocaleString()})
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setStatusFilter('Completed')}
+            style={{
+              padding: '6px 14px',
+              borderRadius: '20px',
+              border: statusFilter === 'Completed' ? '1px solid #059669' : '1px solid var(--border-soft)',
+              background: statusFilter === 'Completed' ? 'rgba(16, 185, 129, 0.1)' : 'var(--surface)',
+              color: statusFilter === 'Completed' ? '#059669' : 'var(--muted-text)',
+              fontWeight: 600,
+              fontSize: '13px',
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+            }}
+          >
+            <CheckCircle2 size={14} />
+            {lang === 'ar' ? 'مكتملة' : 'Completed'} ({stats.completed_count.toLocaleString()})
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setStatusFilter('Scheduled')}
+            style={{
+              padding: '6px 14px',
+              borderRadius: '20px',
+              border: statusFilter === 'Scheduled' ? '1px solid #2563eb' : '1px solid var(--border-soft)',
+              background: statusFilter === 'Scheduled' ? 'rgba(37, 99, 235, 0.1)' : 'var(--surface)',
+              color: statusFilter === 'Scheduled' ? '#2563eb' : 'var(--muted-text)',
+              fontWeight: 600,
+              fontSize: '13px',
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+            }}
+          >
+            <Clock size={14} />
+            {lang === 'ar' ? 'مجدولة' : 'Scheduled'} ({stats.scheduled_count.toLocaleString()})
+          </button>
+
+          {stats.cancelled_count > 0 && (
+            <button
+              type="button"
+              onClick={() => setStatusFilter('Cancelled')}
+              style={{
+                padding: '6px 14px',
+                borderRadius: '20px',
+                border: statusFilter === 'Cancelled' ? '1px solid #e11d48' : '1px solid var(--border-soft)',
+                background: statusFilter === 'Cancelled' ? 'rgba(225, 29, 72, 0.1)' : 'var(--surface)',
+                color: statusFilter === 'Cancelled' ? '#e11d48' : 'var(--muted-text)',
+                fontWeight: 600,
+                fontSize: '13px',
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+              }}
+            >
+              {lang === 'ar' ? 'ملغاة' : 'Cancelled'} ({stats.cancelled_count.toLocaleString()})
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Four Real-Data Stat Cards (only rendered when stats succeeded; never show zeros on error) */}
+      {!error && stats && (
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+            gap: '16px',
+            marginBottom: '20px',
+          }}
+        >
+          {/* Card 1: Total Visits */}
+          <div className="panel" style={{ padding: '20px' }}>
+            <div className="panel-head" style={{ marginBottom: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+              <div>
+                <span className="eyebrow" style={{ fontSize: '11px' }}>
+                  {lang === 'ar' ? 'إجمالي الزيارات' : 'Total Visits'}
+                </span>
+                <h3 style={{ fontSize: '24px', margin: '4px 0 0', fontWeight: 700 }}>
+                  {stats.total_visits.toLocaleString()}
+                </h3>
+              </div>
+              <div
+                style={{
+                  width: '38px',
+                  height: '38px',
+                  borderRadius: '10px',
+                  background: 'rgba(27, 53, 84, 0.10)',
+                  color: 'var(--navy, #1B3554)',
+                  display: 'grid',
+                  placeItems: 'center',
+                  flexShrink: 0,
+                }}
+              >
+                <Stethoscope size={20} />
+              </div>
+            </div>
+            <p style={{ margin: 0, fontSize: '12px', color: 'var(--muted-text)' }}>
+              {lang === 'ar'
+                ? `${stats.completed_count} مكتملة · ${stats.scheduled_count} مجدولة`
+                : `${stats.completed_count} completed · ${stats.scheduled_count} scheduled`}
+            </p>
+          </div>
+
+          {/* Card 2: Completed This Month */}
+          <div className="panel" style={{ padding: '20px' }}>
+            <div className="panel-head" style={{ marginBottom: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+              <div>
+                <span className="eyebrow" style={{ fontSize: '11px' }}>
+                  {lang === 'ar' ? 'مكتملة هذا الشهر' : 'Completed This Month'}
+                </span>
+                <h3 style={{ fontSize: '24px', margin: '4px 0 0', fontWeight: 700 }}>
+                  {stats.completed_this_month.toLocaleString()}
+                </h3>
+              </div>
+              <div
+                style={{
+                  width: '38px',
+                  height: '38px',
+                  borderRadius: '10px',
+                  background: 'rgba(16, 185, 129, 0.12)',
+                  color: '#10b981',
+                  display: 'grid',
+                  placeItems: 'center',
+                  flexShrink: 0,
+                }}
+              >
+                <CheckCircle2 size={20} />
+              </div>
+            </div>
+            <p style={{ margin: 0, fontSize: '12px', color: 'var(--muted-text)' }}>
+              {lang === 'ar'
+                ? `${stats.completed_count} إجمالي الزيارات المكتملة`
+                : `${stats.completed_count} total completed visits`}
+            </p>
+          </div>
+
+          {/* Card 3: Scheduled Ahead */}
+          <div className="panel" style={{ padding: '20px' }}>
+            <div className="panel-head" style={{ marginBottom: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+              <div>
+                <span className="eyebrow" style={{ fontSize: '11px' }}>
+                  {lang === 'ar' ? 'مجدولة قادمة' : 'Scheduled Ahead'}
+                </span>
+                <h3 style={{ fontSize: '24px', margin: '4px 0 0', fontWeight: 700 }}>
+                  {stats.scheduled_ahead.toLocaleString()}
+                </h3>
+              </div>
+              <div
+                style={{
+                  width: '38px',
+                  height: '38px',
+                  borderRadius: '10px',
+                  background: 'rgba(37, 99, 235, 0.12)',
+                  color: '#2563eb',
+                  display: 'grid',
+                  placeItems: 'center',
+                  flexShrink: 0,
+                }}
+              >
+                <Calendar size={20} />
+              </div>
+            </div>
+            <p style={{ margin: 0, fontSize: '12px', color: 'var(--muted-text)' }}>
+              {lang === 'ar'
+                ? `${stats.scheduled_count} إجمالي المجدولة · ${stats.cancelled_count} ملغاة`
+                : `${stats.scheduled_count} total scheduled · ${stats.cancelled_count} cancelled`}
+            </p>
+          </div>
+
+          {/* Card 4: Missing GPS / Check-in */}
+          <div className="panel" style={{ padding: '20px' }}>
+            <div className="panel-head" style={{ marginBottom: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+              <div>
+                <span className="eyebrow" style={{ fontSize: '11px' }}>
+                  {lang === 'ar' ? 'بدون تحقق GPS / تسجيل حضور' : 'Missing GPS / Check-in'}
+                </span>
+                <h3 style={{ fontSize: '24px', margin: '4px 0 0', fontWeight: 700 }}>
+                  {stats.missing_gps_or_checkin.toLocaleString()}
+                </h3>
+              </div>
+              <div
+                style={{
+                  width: '38px',
+                  height: '38px',
+                  borderRadius: '10px',
+                  background: 'rgba(245, 158, 11, 0.12)',
+                  color: '#d97706',
+                  display: 'grid',
+                  placeItems: 'center',
+                  flexShrink: 0,
+                }}
+              >
+                <MapPin size={20} />
+              </div>
+            </div>
+            <p style={{ margin: 0, fontSize: '12px', color: 'var(--muted-text)' }}>
+              {lang === 'ar'
+                ? `${stats.gps_verified_count} زيارة موثقة بـ GPS`
+                : `${stats.gps_verified_count} GPS verified visits`}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Toolbar: Search and View Toggle (no dead Filters button) */}
       <div
         className="collection-toolbar"
         style={{
@@ -165,99 +440,46 @@ export default function VisitsPage({
           alignItems: 'center',
           justifyContent: 'space-between',
           gap: '12px',
-          marginTop: '24px',
+          marginTop: error || !stats ? '20px' : '0px',
           flexWrap: 'wrap',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1, minWidth: '240px' }}>
-          <div
-            className="search-input-wrap"
+        <div
+          className="search-input-wrap"
+          style={{
+            position: 'relative',
+            flex: 1,
+            minWidth: '240px',
+            maxWidth: '420px',
+          }}
+        >
+          <Search
+            size={16}
             style={{
-              position: 'relative',
-              flex: 1,
-              maxWidth: '380px',
+              position: 'absolute',
+              insetInlineStart: '12px',
+              top: '50%',
+              transform: 'translateY(-50%)',
+              color: 'var(--muted-text)',
+              pointerEvents: 'none',
             }}
-          >
-            <Search
-              size={16}
-              style={{
-                position: 'absolute',
-                insetInlineStart: '12px',
-                top: '50%',
-                transform: 'translateY(-50%)',
-                color: 'var(--muted-text)',
-                pointerEvents: 'none',
-              }}
-            />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={lang === 'ar' ? 'بحث عن طبيب، صيدلية، مندوب أو منتج...' : 'Search doctor, client, rep, or product...'}
-              style={{
-                width: '100%',
-                padding: '8px 12px',
-                paddingInlineStart: '36px',
-                borderRadius: '8px',
-                border: '1px solid var(--border-soft)',
-                background: 'var(--surface)',
-                color: 'var(--heading-text)',
-                fontSize: '13px',
-              }}
-            />
-          </div>
-
-          {/* Quick Status Buttons */}
-          <div style={{ display: 'flex', gap: '6px' }}>
-            <button
-              type="button"
-              onClick={() => setStatusFilter('all')}
-              style={{
-                padding: '6px 12px',
-                borderRadius: '999px',
-                border: statusFilter === 'all' ? '1px solid var(--accent-primary, #2563eb)' : '1px solid var(--border-soft)',
-                background: statusFilter === 'all' ? 'rgba(37, 99, 235, 0.1)' : 'var(--surface)',
-                color: statusFilter === 'all' ? 'var(--accent-primary, #2563eb)' : 'var(--muted-text)',
-                fontSize: '12px',
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-            >
-              {lang === 'ar' ? 'الكل' : 'All'} ({apiVisits.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setStatusFilter('Completed')}
-              style={{
-                padding: '6px 12px',
-                borderRadius: '999px',
-                border: statusFilter === 'Completed' ? '1px solid #059669' : '1px solid var(--border-soft)',
-                background: statusFilter === 'Completed' ? 'rgba(16, 185, 129, 0.1)' : 'var(--surface)',
-                color: statusFilter === 'Completed' ? '#059669' : 'var(--muted-text)',
-                fontSize: '12px',
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-            >
-              {lang === 'ar' ? 'مكتملة' : 'Completed'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setStatusFilter('Scheduled')}
-              style={{
-                padding: '6px 12px',
-                borderRadius: '999px',
-                border: statusFilter === 'Scheduled' ? '1px solid #2563eb' : '1px solid var(--border-soft)',
-                background: statusFilter === 'Scheduled' ? 'rgba(37, 99, 235, 0.1)' : 'var(--surface)',
-                color: statusFilter === 'Scheduled' ? '#2563eb' : 'var(--muted-text)',
-                fontSize: '12px',
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-            >
-              {lang === 'ar' ? 'مجدولة' : 'Scheduled'}
-            </button>
-          </div>
+          />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder={lang === 'ar' ? 'بحث عن طبيب، مؤسسة، مندوب أو نتيجة...' : 'Search doctor, HCO, rep, or outcome...'}
+            style={{
+              width: '100%',
+              padding: '8px 12px',
+              paddingInlineStart: '36px',
+              borderRadius: '8px',
+              border: '1px solid var(--border-soft)',
+              background: 'var(--surface)',
+              color: 'var(--heading-text)',
+              fontSize: '13px',
+            }}
+          />
         </div>
 
         {/* View Toggle (List vs Cards) */}
@@ -340,14 +562,16 @@ export default function VisitsPage({
               <div
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))',
+                  gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))',
                   gap: '14px',
                 }}
               >
                 {displayedVisits.map((visit) => {
                   const clientName = lang === 'ar' && visit.clientName_ar ? visit.clientName_ar : visit.clientName
                   const repName = lang === 'ar' && visit.repName_ar ? visit.repName_ar : visit.repName
-                  const detail = lang === 'ar' && visit.detail_ar ? visit.detail_ar : visit.detail
+                  const outcomeText = visit.outcome || (lang === 'ar' && visit.detail_ar ? visit.detail_ar : visit.detail)
+                  const entityLabel = visit.hcoName ? (lang === 'ar' ? 'مؤسسة' : 'HCO') : (lang === 'ar' ? 'طبيب' : 'HCP')
+                  const gpsBadge = getVisitGpsBadge(visit, lang)
 
                   return (
                     <div
@@ -374,113 +598,110 @@ export default function VisitsPage({
                         gap: '12px',
                       }}
                     >
-                      <div>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '6px' }}>
-                          <div>
-                            <span
-                              style={{
-                                fontSize: '11px',
-                                fontWeight: 700,
-                                color: 'var(--ocean)',
-                                display: 'block',
-                                marginBottom: '2px',
-                              }}
-                            >
-                              {visit.id}
-                            </span>
-                            <strong style={{ fontSize: '15px', color: 'var(--heading-text)', display: 'block' }}>
-                              {clientName}
-                            </strong>
-                          </div>
-                          <StatusPill status={visit.status} />
-                        </div>
-
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', color: 'var(--muted-text)', flexWrap: 'wrap' }}>
-                          <span>👤 {repName}</span>
-                          <span>·</span>
-                          <span>📅 {formatDate(visit.date, lang)} {visit.time && `(${visit.time})`}</span>
-                          {visit.gpsVerified && (
-                            <span
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '3px',
-                                padding: '1px 6px',
-                                borderRadius: '4px',
-                                background: 'rgba(16, 185, 129, 0.12)',
-                                color: '#059669',
-                                fontSize: '10px',
-                                fontWeight: 700,
-                              }}
-                            >
-                              <MapPin size={10} /> GPS Verified
-                            </span>
-                          )}
-                          {visit.isDoubleVisit && (
-                            <span
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '3px',
-                                padding: '1px 6px',
-                                borderRadius: '4px',
-                                background: 'rgba(2, 132, 199, 0.12)',
-                                color: 'var(--ocean)',
-                                fontSize: '10px',
-                                fontWeight: 700,
-                              }}
-                            >
-                              👥 Double Visit ({visit.jointVisitStatus || 'Pending'})
-                            </span>
-                          )}
-                        </div>
-
-                        <p style={{ fontSize: '12.5px', color: 'var(--body-text)', margin: '8px 0 0', lineHeight: 1.4 }}>
-                          {detail}
-                        </p>
-                      </div>
-
-                      <div style={{ borderTop: '1px solid var(--border-soft)', paddingTop: '10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
-                        <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
-                          {visit.productsPresented && visit.productsPresented.map((p) => (
-                            <span
-                              key={p}
-                              style={{
-                                fontSize: '11px',
-                                padding: '2px 8px',
-                                borderRadius: '4px',
-                                background: 'var(--surface-raised)',
-                                color: 'var(--muted-text)',
-                                fontWeight: 500,
-                              }}
-                            >
-                              {p}
-                            </span>
-                          ))}
-                        </div>
-
-                        {visit.samplesQuantity > 0 && (
-                          <span
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '10px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+                          <div
                             style={{
-                              fontSize: '11.5px',
+                              width: '40px',
+                              height: '40px',
+                              borderRadius: '10px',
+                              background: visit.hcoName ? 'rgba(37, 99, 235, 0.12)' : 'rgba(5, 150, 105, 0.12)',
+                              color: visit.hcoName ? '#2563eb' : '#059669',
+                              display: 'grid',
+                              placeItems: 'center',
                               fontWeight: 700,
-                              color: 'var(--ocean)',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '3px',
+                              fontSize: '13px',
+                              flexShrink: 0,
                             }}
                           >
-                            <Package size={12} /> {visit.samplesQuantity} samples
-                          </span>
-                        )}
+                            {getInitials(clientName)}
+                          </div>
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                              <span
+                                style={{
+                                  fontSize: '10.5px',
+                                  fontWeight: 700,
+                                  padding: '1px 6px',
+                                  borderRadius: '5px',
+                                  background: visit.hcoName ? 'rgba(37, 99, 235, 0.1)' : 'rgba(5, 150, 105, 0.1)',
+                                  color: visit.hcoName ? '#2563eb' : '#059669',
+                                }}
+                              >
+                                {entityLabel}
+                              </span>
+                              {visit.isDoubleVisit && (
+                                <span
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '3px',
+                                    fontSize: '10.5px',
+                                    padding: '1px 6px',
+                                    borderRadius: '5px',
+                                    background: 'rgba(2, 132, 199, 0.1)',
+                                    color: 'var(--ocean, #0284c7)',
+                                    fontWeight: 600,
+                                  }}
+                                >
+                                  <Users size={10} />
+                                  {lang === 'ar' ? 'مشتركة' : 'Double'}
+                                </span>
+                              )}
+                            </div>
+                            <strong style={{ fontSize: '14.5px', color: 'var(--heading-text)', display: 'block', marginTop: '3px' }}>
+                              {clientName}{visit.hcoName ? ` · ${visit.hcoName}` : ''}
+                            </strong>
+                          </div>
+                        </div>
+                        <StatusPill status={visit.status} />
+                      </div>
+
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '12px', color: 'var(--muted-text)' }}>
+                        <div>{repName}{visit.jointRepName ? ` + ${visit.jointRepName}` : ''}</div>
+                        <div>{visit.date}{visit.time ? ` (${visit.time})` : ''}</div>
+                        {outcomeText && <div style={{ color: 'var(--body-text)' }}>{outcomeText}</div>}
+                      </div>
+
+                      <div style={{ borderTop: '1px solid var(--border-soft)', paddingTop: '10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', fontSize: '11.5px' }}>
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '4px',
+                            padding: '2px 8px',
+                            borderRadius: '999px',
+                            background: gpsBadge.bg,
+                            color: gpsBadge.color,
+                            fontWeight: 600,
+                          }}
+                        >
+                          {gpsBadge.kind === 'verified' ? (
+                            <CheckCircle2 size={11} />
+                          ) : gpsBadge.kind === 'flagged' ? (
+                            <AlertTriangle size={11} />
+                          ) : (
+                            <HelpCircle size={11} />
+                          )}
+                          {gpsBadge.label}
+                        </span>
+                        <span style={{ color: 'var(--muted-text)', fontFamily: 'monospace' }}>{visit.id}</span>
                       </div>
                     </div>
                   )
                 })}
               </div>
             )
+          ) : (stats?.total_visits ?? 0) === 0 && !hasActiveFilter ? (
+            <EmptyState
+              icon={Stethoscope}
+              message={lang === 'ar' ? 'لا توجد زيارات مسجلة حتى الآن.' : 'No visits recorded yet.'}
+            />
           ) : (
-            <EmptyState icon={Stethoscope} message={t('visits.noMatch')} />
+            <EmptyState
+              icon={Stethoscope}
+              message={t('visits.noMatch')}
+            />
           )}
         </div>
       )}

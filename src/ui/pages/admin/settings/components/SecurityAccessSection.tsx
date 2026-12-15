@@ -1,8 +1,9 @@
 'use client'
 
 import { useState } from 'react'
-import { Shield, KeyRound, Lock, Laptop, CheckCircle2, AlertTriangle, Check } from 'lucide-react'
+import { Shield, Laptop, CheckCircle2, AlertTriangle, Check } from 'lucide-react'
 import { Button } from '@/ui/design-system/components/Button'
+import { changePassword } from '@/lib/auth/auth-service'
 import { useT } from '@/lib/i18n'
 import { getUserPermissions } from '@/lib/auth/permissions'
 
@@ -17,36 +18,39 @@ export function SecurityAccessSection({
   role = 'admin',
   onAction,
 }: SecurityAccessSectionProps) {
-  const { t, lang } = useT()
+  const { lang } = useT()
   const permissions = getUserPermissions(null, role)
 
-  // Password state
   const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [passwordError, setPasswordError] = useState<string | null>(null)
-  const [passwordSuccess, setPasswordSuccess] = useState(false)
+  const [passwordSuccess, setPasswordSuccess] = useState<string | null>(null)
+  const [submittingPassword, setSubmittingPassword] = useState(false)
 
-  const handlePasswordSubmit = (e: React.FormEvent) => {
+  const handlePasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setPasswordError(null)
-
-    if (newPassword.length < 6) {
-      setPasswordError(lang === 'ar' ? 'كلمة المرور يجب أن تتكون من 6 أحرف على الأقل' : 'Password must be at least 6 characters')
-      return
-    }
+    setPasswordSuccess(null)
 
     if (newPassword !== confirmPassword) {
       setPasswordError(lang === 'ar' ? 'كلمتا المرور غير متطابقتين' : 'New passwords do not match')
       return
     }
 
-    setPasswordSuccess(true)
-    setCurrentPassword('')
-    setNewPassword('')
-    setConfirmPassword('')
-    onAction?.(lang === 'ar' ? 'تم تحديث كلمة المرور للحساب المحلي' : 'Local account password updated successfully')
-    window.setTimeout(() => setPasswordSuccess(false), 3500)
+    setSubmittingPassword(true)
+    try {
+      const msg = await changePassword(currentPassword, newPassword)
+      setCurrentPassword('')
+      setNewPassword('')
+      setConfirmPassword('')
+      setPasswordSuccess(msg)
+      onAction?.(msg)
+    } catch (err: any) {
+      setPasswordError(err?.message || (lang === 'ar' ? 'فشل تحديث كلمة المرور' : 'Failed to change password.'))
+    } finally {
+      setSubmittingPassword(false)
+    }
   }
 
   return (
@@ -205,8 +209,8 @@ export function SecurityAccessSection({
           </strong>
           <span style={{ fontSize: '12px', color: 'var(--muted-text)', marginTop: '2px', display: 'block' }}>
             {lang === 'ar'
-              ? 'تحديث بيانات تسجيل الدخول المحلية (بيئة محاكاة واجهة المستخدم)'
-              : 'Update your login credentials for this browser profile session'}
+              ? 'قم بتحديث كلمة مرور حسابك (8 أحرف على الأقل وتتضمن حرفاً ورقماً)'
+              : 'Update your account password (minimum 8 characters with at least one letter and one number)'}
           </span>
         </div>
 
@@ -242,7 +246,7 @@ export function SecurityAccessSection({
             }}
           >
             <Check size={15} />
-            <span>{lang === 'ar' ? 'تم تحديث كلمة المرور بنجاح!' : 'Password updated successfully!'}</span>
+            <span>{passwordSuccess}</span>
           </div>
         )}
 
@@ -256,6 +260,7 @@ export function SecurityAccessSection({
               value={currentPassword}
               onChange={(e) => setCurrentPassword(e.target.value)}
               required
+              disabled={submittingPassword}
               placeholder="••••••••"
               style={{
                 width: '100%',
@@ -279,6 +284,7 @@ export function SecurityAccessSection({
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
               required
+              disabled={submittingPassword}
               placeholder="••••••••"
               style={{
                 width: '100%',
@@ -302,6 +308,7 @@ export function SecurityAccessSection({
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}
               required
+              disabled={submittingPassword}
               placeholder="••••••••"
               style={{
                 width: '100%',
@@ -317,7 +324,7 @@ export function SecurityAccessSection({
           </div>
 
           <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'flex-end', marginTop: '6px' }}>
-            <Button type="submit" variant="primary" style={{ height: '38px', padding: '0 16px', fontSize: '12.5px' }}>
+            <Button type="submit" variant="primary" disabled={submittingPassword} loading={submittingPassword} style={{ height: '38px', padding: '0 16px', fontSize: '12.5px' }}>
               {lang === 'ar' ? 'تحديث كلمة المرور' : 'Update Password'}
             </Button>
           </div>

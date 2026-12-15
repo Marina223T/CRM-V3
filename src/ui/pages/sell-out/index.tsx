@@ -29,7 +29,9 @@ import {
   type SellOutSummaryKPIs,
   type DistributorWarehouseRecord,
 } from '@/lib/sell-out/sell-out-service'
-import type { WarehouseSellOutReport, SellOutReportItem } from '@/data/mock/sell-out'
+import { useLiveRefresh } from '@/lib/hooks/use-live-resource'
+import { showSuccessToast } from '@/lib/feedback/mutation-feedback'
+import type { WarehouseSellOutReport, SellOutReportItem } from '@/types/domain'
 import { useT } from '@/lib/i18n'
 import { formatDate } from '@/lib/format'
 import { ALL_MOCK_REPS } from '@/ui/design-system/components/RecordFormDrawer'
@@ -78,9 +80,8 @@ export default function SellOutPage({
   const [toastMessage, setToastMessage] = useState<string | null>(null)
 
   const showToast = (msg: string) => {
-    setToastMessage(msg)
+    showSuccessToast(msg)
     onAction?.(msg)
-    window.setTimeout(() => setToastMessage(null), 4000)
   }
 
   // Load real data from PostgreSQL backend
@@ -153,6 +154,8 @@ export default function SellOutPage({
   useEffect(() => {
     loadData()
   }, [loadData])
+
+  useLiveRefresh(['sell-out', 'products'], loadData)
 
   // Derive unique filter lists
   const availableMonths = useMemo(() => {

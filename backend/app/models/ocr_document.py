@@ -14,7 +14,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Optional
+from typing import Dict, Optional
 
 from sqlalchemy import (
     BigInteger,
@@ -62,6 +62,7 @@ class InvoiceDocument(Base):
     # Processing & review status:
     # uploaded, queued, processing, extracted, needs_review, approved, rejected, failed
     status = Column(String(30), nullable=False, default="uploaded", index=True)
+    direction = Column(String(20), nullable=True, index=True)  # 'sale' or 'purchase'
 
     # Canonical Header Information
     order_number = Column(String(100), nullable=True, index=True)
@@ -134,6 +135,7 @@ class InvoiceDocument(Base):
     field_confidences = Column(JSONB, nullable=False, default=dict)
     extra_fields = Column(JSONB, nullable=False, default=dict)
     raw_text = Column(Text, nullable=True)
+    raw_extraction = Column(JSONB, nullable=True)
     rejection_reason = Column(Text, nullable=True)
 
     submitted_by_id = Column(
@@ -149,6 +151,22 @@ class InvoiceDocument(Base):
         index=True,
     )
     reviewed_at = Column(DateTime(timezone=True), nullable=True)
+
+    # Atomic financial/stock posting tracking (Section 4)
+    source_warehouse_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("warehouses.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    posted_at = Column(DateTime(timezone=True), nullable=True)
+    posted_by_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    posting_key = Column(String(128), nullable=True, unique=True)
 
     created_at = Column(
         DateTime(timezone=True),
@@ -169,6 +187,7 @@ class InvoiceDocument(Base):
     review_logs = relationship("InvoiceDocumentReviewLog", back_populates="document", cascade="all, delete-orphan", order_by="InvoiceDocumentReviewLog.created_at.desc()")
     submitted_by = relationship("User", foreign_keys=[submitted_by_id], lazy="selectin")
     reviewed_by = relationship("User", foreign_keys=[reviewed_by_id], lazy="selectin")
+    posted_by = relationship("User", foreign_keys=[posted_by_id], lazy="selectin")
     employee = relationship("User", foreign_keys=[employee_id], lazy="selectin")
     distributor = relationship("Distributor", foreign_keys=[distributor_id], lazy="selectin")
     hco = relationship("HCO", foreign_keys=[hco_id], lazy="selectin")
@@ -194,6 +213,26 @@ class InvoiceDocument(Base):
     @property
     def reviewed_by_name(self) -> Optional[str]:
         return self.reviewed_by.full_name if self.reviewed_by else None
+
+    @property
+    def field_sources(self) -> Dict[str, str]:
+        ef = self.extra_fields or {}
+        sources: Dict[str, str] = {}
+        if self.previous_account_balance is not None:
+            sources["previous_account_balance"] = (
+                "derived" if ef.get("previous_account_balance_derived") else "read"
+            )
+        if self.supply_date is not None:
+            sources["supply_date"] = (
+                "inferred"
+                if (ef.get("supply_date_year_inferred") or ef.get("invoice_date_year_inferred"))
+                else "read"
+            )
+        if self.extracted_invoice_date is not None:
+            sources["extracted_invoice_date"] = (
+                "inferred" if ef.get("invoice_date_year_inferred") else "read"
+            )
+        return sources
 
 
 class InvoiceDocumentLine(Base):
@@ -251,6 +290,14 @@ class InvoiceDocumentLine(Base):
     @property
     def matched_product_name(self) -> Optional[str]:
         return self.matched_product.name if self.matched_product else None
+
+    @property
+    def field_sources(self) -> Dict[str, str]:
+        ef = self.extra_fields or {}
+        sources: Dict[str, str] = {}
+        if self.expiry_date is not None:
+            sources["expiry_date"] = "inferred" if ef.get("expiry_date_year_inferred") else "read"
+        return sources
 
 
 class OCRProcessingJob(Base):

@@ -22,9 +22,11 @@ import { WarehouseToolbar, type WarehouseFiltersState } from './components/Wareh
 import { WarehouseDetailDrawer } from './components/WarehouseDetailDrawer'
 import { WarehouseFormDrawer } from './components/WarehouseFormDrawer'
 import { warehouseClient, type WarehouseItem } from '@/lib/inventory/inventory-service'
+import { useLiveResource } from '@/lib/hooks/use-live-resource'
+import { showSuccessToast } from '@/lib/feedback/mutation-feedback'
 import { useT } from '@/lib/i18n'
 import type { UserRole } from '@/lib/auth/types'
-import type { Warehouse } from '@/data/mock/warehouses'
+import type { Warehouse } from '@/types/domain'
 
 export interface WarehousesPageProps {
   role?: UserRole | string
@@ -38,40 +40,35 @@ export default function WarehousesPage({
   onAction,
 }: WarehousesPageProps) {
   const { t, lang } = useT()
-  const [warehouses, setWarehouses] = useState<Warehouse[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-
   const [searchQuery, setSearchQuery] = useState('')
   const [viewMode, setViewMode] = useState<'list' | 'cards'>('cards')
   const [activeFilters, setActiveFilters] = useState<WarehouseFiltersState>({
     area: 'All areas',
     status: 'All statuses',
   })
-
-  // Drawers
   const [selectedWarehouseId, setSelectedWarehouseId] = useState<string | null>(null)
   const [isFormOpen, setIsFormOpen] = useState(false)
   const [editingWarehouse, setEditingWarehouse] = useState<Warehouse | null>(null)
   const [toastMessage, setToastMessage] = useState<string | null>(null)
 
   const showToast = (msg: string) => {
-    setToastMessage(msg)
+    showSuccessToast(msg)
     onAction?.(msg)
-    window.setTimeout(() => setToastMessage(null), 4000)
   }
 
-  const fetchWarehouses = useCallback(async () => {
-    try {
-      setLoading(true)
-      setError(null)
+  const {
+    data: warehousesData,
+    loading,
+    error,
+    reload: fetchWarehouses,
+  } = useLiveResource(
+    async (): Promise<Warehouse[]> => {
       const res = await warehouseClient.list({
         search: searchQuery || undefined,
         area: activeFilters.area !== 'All areas' ? activeFilters.area : undefined,
         status: activeFilters.status !== 'All statuses' ? activeFilters.status : undefined,
       })
-
-      const mapped: Warehouse[] = res.items.map((w: WarehouseItem) => ({
+      return res.items.map((w: WarehouseItem) => ({
         id: w.id,
         code: w.code,
         name: w.name,
@@ -95,17 +92,13 @@ export default function WarehousesPage({
         lastAuditDate: w.updated_at ? w.updated_at.split('T')[0] : new Date().toISOString().split('T')[0],
         updated_at: w.updated_at,
       }))
-      setWarehouses(mapped)
-    } catch (err: any) {
-      setError(err.message || 'Failed to load warehouses')
-    } finally {
-      setLoading(false)
-    }
-  }, [searchQuery, activeFilters])
+    },
+    ['warehouses', 'stock'],
+    [searchQuery, activeFilters],
+    { errorFallback: 'Failed to load warehouses' },
+  )
 
-  useEffect(() => {
-    fetchWarehouses()
-  }, [fetchWarehouses])
+  const warehouses = useMemo(() => warehousesData || [], [warehousesData])
 
   const availableAreas = useMemo(() => {
     const set = new Set<string>()
@@ -182,7 +175,10 @@ export default function WarehousesPage({
         temperature_type: data.temperatureType,
         phone: data.phone,
         email: data.email,
-        manager_id: data.assignedRepId || null,
+        manager_id:
+          data.assignedRepId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(data.assignedRepId)
+            ? data.assignedRepId
+            : null,
       }
 
       if (data.id) {

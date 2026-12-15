@@ -139,19 +139,6 @@ export default function AdminSettingsPage({
       color: '#d97706',
       bgColor: 'rgba(217, 119, 6, 0.12)',
     },
-    {
-      id: 'notifications',
-      group: 'preferences',
-      titleEn: 'Notification Preferences',
-      titleAr: 'تفضيلات الإشعارات والتنبيهات',
-      descEn: 'Tune push reminders, stock expiry alarms, and system event broadcasts.',
-      descAr: 'ضبط تنبيهات النظام الفورية، وتذكيرات المخزون والزيارات الهامة.',
-      tagEn: 'Alerts',
-      tagAr: 'التنبيهات',
-      icon: Bell,
-      color: '#f43f5e',
-      bgColor: 'rgba(244, 63, 94, 0.12)',
-    },
 
     // 3. Platform Security & System
     {
@@ -408,12 +395,6 @@ export default function AdminSettingsPage({
 
             {activeSection === 'language' && (
               <LanguageRegionSection
-                onAction={onAction}
-              />
-            )}
-
-            {activeSection === 'notifications' && (
-              <NotificationsPrefSection
                 onAction={onAction}
               />
             )}

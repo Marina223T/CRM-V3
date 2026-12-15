@@ -2,12 +2,10 @@ import { useMemo } from 'react'
 import { MapPin } from 'lucide-react'
 import { StatusPill } from '@/ui/design-system/components/StatusPill'
 import { EmptyState } from '@/ui/design-system/components/EmptyState'
-import { useStore } from '@/data/mock/store'
-import { visitPlansStore } from '@/data/mock/visit-plans'
-import { filterVisitPlansByScope } from '@/data/mock/dataScope'
+import { useLiveResource } from '@/lib/hooks/use-live-resource'
+import { fetchVisitPlans } from '@/lib/visit-plans/visit-plans-service'
 import type { UserRole } from '@/lib/auth/types'
 import { useT } from '@/lib/i18n'
-import { planStopsMockData } from '../mock-data'
 
 export interface RouteStopsProps {
   role?: UserRole | string
@@ -16,29 +14,13 @@ export interface RouteStopsProps {
   businessUnit?: string
 }
 
-export function RouteStops({
-  role = 'admin',
-  currentUserName = 'Alex Morgan',
-  currentUserId,
-  businessUnit,
-}: RouteStopsProps = {}) {
+export function RouteStops({}: RouteStopsProps = {}) {
   const { lang } = useT()
-  const visitPlans = useStore(visitPlansStore)
+  const { data: visitPlansData } = useLiveResource(() => fetchVisitPlans(), ['visit-plans'])
+  const visitPlans = visitPlansData || []
 
-  const scopedPlans = useMemo(() => {
-    return filterVisitPlansByScope(visitPlans, {
-      id: currentUserId,
-      name: currentUserName,
-      role,
-      businessUnit,
-    })
-  }, [visitPlans, currentUserId, currentUserName, role, businessUnit])
-
-  // Extract stops from Approved or Active plans
-  const stops = useMemo(() => {
-    const activePlans = scopedPlans.filter(
-      (p) => p.status === 'Approved' || p.status === 'Active'
-    )
+  const displayedStops = useMemo(() => {
+    const activePlans = visitPlans.filter((p) => p.status === 'approved')
     const list: Array<{
       id: string
       client: string
@@ -50,37 +32,20 @@ export function RouteStops({
     }> = []
 
     for (const plan of activePlans) {
-      if (plan.stops && plan.stops.length > 0) {
-        for (const s of plan.stops) {
-          list.push({
-            id: s.id || `${plan.id}-${s.clientName}`,
-            client: s.clientName,
-            address: s.address,
-            purpose: s.purpose,
-            time: s.plannedTime,
-            priority: s.priority,
-            planName: plan.name,
-          })
-        }
+      for (const s of plan.items || []) {
+        list.push({
+          id: s.id,
+          client: s.hcp_name || s.hco_name || '—',
+          address: s.planned_date,
+          purpose: s.objective || s.notes || '—',
+          time: s.planned_time || '—',
+          priority: s.status === 'completed' ? 'Completed' : 'Planned',
+          planName: plan.title || 'Visit Plan',
+        })
       }
     }
     return list
-  }, [scopedPlans])
-
-  // If no dynamic stops exist, fallback to planStopsMockData for admin, or show empty state
-  const displayedStops = stops.length > 0
-    ? stops
-    : (role === 'admin'
-        ? planStopsMockData.map((s, idx) => ({
-            id: `mock-${idx}`,
-            client: s.client,
-            address: s.address,
-            purpose: s.purpose,
-            time: s.time,
-            priority: s.priority,
-            planName: 'Default Route',
-          }))
-        : [])
+  }, [visitPlans])
 
   if (displayedStops.length === 0) {
     return (
@@ -97,21 +62,30 @@ export function RouteStops({
   }
 
   return (
-    <div style={{ marginTop: '16px' }} className="collection-list">
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '12px' }}>
       {displayedStops.map((stop) => (
-        <div key={stop.id} className="collection-item">
-          <div className="item-icon">
-            <MapPin />
+        <div
+          key={stop.id}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '12px 16px',
+            borderRadius: '14px',
+            background: 'var(--card-bg)',
+            border: '1px solid var(--border-card)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+            <MapPin size={16} style={{ color: 'var(--ocean)' }} />
+            <div>
+              <strong style={{ fontSize: '14px', color: 'var(--heading-text)' }}>{stop.client}</strong>
+              <div style={{ fontSize: '12px', color: 'var(--muted-text)' }}>
+                {stop.planName} · {stop.address} · {stop.time} · {stop.purpose}
+              </div>
+            </div>
           </div>
-          <div>
-            <strong>
-              {stop.time} — {stop.client}
-            </strong>
-            <span>
-              {stop.address} · {stop.purpose} ({stop.planName})
-            </span>
-          </div>
-          <StatusPill status={stop.priority === 'Class A' ? 'Healthy' : 'Pending'} />
+          <StatusPill status={stop.priority} />
         </div>
       ))}
     </div>

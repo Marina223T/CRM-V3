@@ -7,7 +7,7 @@ import { StatusPill } from '@/ui/design-system/components/StatusPill'
 import { StandardModal } from '@/ui/design-system/components/Modal'
 import { useT } from '@/lib/i18n'
 import { formatCurrency, formatDate } from '@/lib/format'
-import type { PaymentRecord, CollectionInvoice } from '@/data/mock/cash-in'
+import type { PaymentRecord, CollectionInvoice } from '@/types/domain'
 import { VoidPaymentModal } from './VoidPaymentModal'
 
 export interface CollectionDetailDrawerProps {

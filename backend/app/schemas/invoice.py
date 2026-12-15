@@ -105,7 +105,7 @@ class InvoiceResponse(BaseModel):
     employee_id: Optional[uuid.UUID] = None
     employee_name: Optional[str] = None
     whatsapp: Optional[str] = None
-    distributor_id: uuid.UUID
+    distributor_id: Optional[uuid.UUID] = None
     distributor_name: Optional[str] = None
     distributor_name_ar: Optional[str] = None
     hco_id: Optional[uuid.UUID] = None
@@ -192,7 +192,7 @@ class CreditNoteResponse(BaseModel):
     credit_note_number: str
     invoice_id: uuid.UUID
     invoice_number: Optional[str] = None
-    distributor_id: uuid.UUID
+    distributor_id: Optional[uuid.UUID] = None
     distributor_name: Optional[str] = None
     issue_date: date
     currency: str

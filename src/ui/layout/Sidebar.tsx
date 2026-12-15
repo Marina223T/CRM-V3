@@ -9,9 +9,6 @@ import {
   Warehouse, Wallet, BadgeDollarSign,
 } from 'lucide-react'
 import { canAccessPage, type User as AuthUser, type UserRole } from '@/lib/auth'
-import { storedUsersStore } from '@/lib/auth/mock-users'
-import { invoicesStore } from '@/data/mock/invoices'
-import { useStore } from '@/data/mock/store'
 import { useT, type TranslationKey } from '@/lib/i18n'
 import { Logo } from './Logo'
 
@@ -69,8 +66,8 @@ export function Sidebar({
 }: SidebarProps) {
   const { t, lang } = useT()
   const scrollRef = useRef<HTMLDivElement>(null)
-  const pendingCount = useStore(storedUsersStore).filter((u) => u.status === 'pending').length
-  const pendingInvoiceCount = useStore(invoicesStore).filter((i) => i.status === 'Pending').length
+  const pendingCount = 0
+  const pendingInvoiceCount = 0
 
   const displayName = lang === 'ar' ? (user?.name_ar || userName) : userName
 

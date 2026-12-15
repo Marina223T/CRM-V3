@@ -9,6 +9,7 @@ from app.core.security import generate_csrf_token
 from app.models.user import User
 from app.schemas.auth import (
     AcceptInvitationRequest,
+    ChangePasswordRequest,
     ForgotPasswordRequest,
     LoginRequest,
     LoginResponse,
@@ -52,6 +53,7 @@ def _serialize_user(user: User) -> UserResponse:
         business_unit=user.business_unit,
         manager_id=str(user.manager_id) if user.manager_id else None,
         created_at=user.created_at,
+        updated_by_id=str(user.updated_by_id) if user.updated_by_id else None,
         permissions=perm_schema,
     )
 
@@ -309,6 +311,38 @@ def reset_password(
 
     return StandardResponse(
         message="Password has been reset successfully. Please sign in with your new password.",
+    )
+
+
+@router.post("/change-password", response_model=StandardResponse)
+def change_password(
+    payload: ChangePasswordRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    ip_addr = request.client.host if request.client else None
+    user_agent = request.headers.get("user-agent")
+    auth_header = request.headers.get("Authorization")
+    raw_token = (
+        auth_header[7:].strip()
+        if auth_header and auth_header.startswith("Bearer ")
+        else request.cookies.get(settings.COOKIE_NAME)
+    )
+
+    auth_service.change_password(
+        db=db,
+        user=current_user,
+        current_password=payload.current_password,
+        new_password=payload.new_password,
+        current_session_token=raw_token,
+        ip_address=ip_addr,
+        user_agent=user_agent,
+    )
+    db.commit()
+
+    return StandardResponse(
+        message="Password changed successfully.",
     )
 
 

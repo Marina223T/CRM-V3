@@ -4,7 +4,7 @@ import { Bell, Clock, CalendarDays, Hash, Activity, MapPin, User, X, Stethoscope
 import { Button } from '@/ui/design-system/components/Button'
 import { useT } from '@/lib/i18n'
 import { formatDate } from '@/lib/format'
-import type { ActiveVisitAlarm } from '@/data/mock/visitAlarm'
+import type { ActiveVisitAlarm } from '@/types/domain'
 
 export interface VisitAlarmModalProps {
   alarm: ActiveVisitAlarm | null

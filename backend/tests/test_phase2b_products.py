@@ -195,14 +195,14 @@ class TestPhase2BProducts(unittest.TestCase):
         # Duplicate SKU (case-insensitive) rejected
         dup_sku = self.client.post(
             "/api/v1/products",
-            json={"code": "prd-01", "name": "Another Name", "price": 100.00},
+            json={"code": "prd-01", "name": "Another Name", "name_ar": "اسم آخر", "price": 100.00},
         )
         self.assertEqual(dup_sku.status_code, 409)
 
         # Duplicate active product name rejected
         dup_name = self.client.post(
             "/api/v1/products",
-            json={"code": "PRD-99", "name": "bevato 20mg", "price": 100.00},
+            json={"code": "PRD-99", "name": "bevato 20mg", "name_ar": "بيفاتو مكرر", "price": 100.00},
         )
         self.assertEqual(dup_name.status_code, 409)
 
@@ -224,7 +224,7 @@ class TestPhase2BProducts(unittest.TestCase):
         self._login("admin_price@testprod.com")
         prod = self.client.post(
             "/api/v1/products",
-            json={"code": "PRD-PRICE", "name": "Naviro D3 50000 IU", "price": 150.00},
+            json={"code": "PRD-PRICE", "name": "Naviro D3 50000 IU", "name_ar": "نافيرو دي 3", "price": 150.00},
         ).json()
         prod_id = prod["id"]
 
@@ -267,7 +267,7 @@ class TestPhase2BProducts(unittest.TestCase):
 
         prod = self.client.post(
             "/api/v1/products",
-            json={"code": "PRD-PKG", "name": "Packaging Test Medicine", "price": 50.00},
+            json={"code": "PRD-PKG", "name": "Packaging Test Medicine", "name_ar": "دواء تعبئة تجريبي", "price": 50.00},
         ).json()
         prod_id = prod["id"]
 
@@ -313,7 +313,7 @@ class TestPhase2BProducts(unittest.TestCase):
 
         prod = self.client.post(
             "/api/v1/products",
-            json={"code": "PRD-UPD", "name": "Original Name", "price": 99.00},
+            json={"code": "PRD-UPD", "name": "Original Name", "name_ar": "الاسم الأصلي", "price": 99.00},
         ).json()
         prod_id = prod["id"]
 
@@ -353,8 +353,8 @@ class TestPhase2BProducts(unittest.TestCase):
         cat1 = self.client.post("/api/v1/products/categories", json={"name": "Pediatrics"}).json()["id"]
         cat2 = self.client.post("/api/v1/products/categories", json={"name": "Antibiotics"}).json()["id"]
 
-        self.client.post("/api/v1/products", json={"code": "PED-01", "name": "Baby D3 Drops", "generic_name": "Cholecalciferol", "category_id": cat1, "price": 45.00})
-        self.client.post("/api/v1/products", json={"code": "ANT-01", "name": "AmoxiClav 1g", "generic_name": "Amoxicillin", "category_id": cat2, "price": 95.00})
+        self.client.post("/api/v1/products", json={"code": "PED-01", "name": "Baby D3 Drops", "name_ar": "نقط بيبي دي 3", "generic_name": "Cholecalciferol", "category_id": cat1, "price": 45.00})
+        self.client.post("/api/v1/products", json={"code": "ANT-01", "name": "AmoxiClav 1g", "name_ar": "أموكسيكلاف 1 جم", "generic_name": "Amoxicillin", "category_id": cat2, "price": 95.00})
 
         # Filter by category
         res_cat = self.client.get(f"/api/v1/products?category_id={cat1}").json()

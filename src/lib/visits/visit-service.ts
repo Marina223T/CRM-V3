@@ -78,6 +78,13 @@ export interface VisitRecord {
   gps_verified: boolean
   captured_latitude?: number | null
   captured_longitude?: number | null
+  captured_accuracy?: number | null
+  gps_captured_at?: string | null
+  server_received_at?: string | null
+  gps_is_mock?: boolean | null
+  gps_distance_m?: number | null
+  gps_verdict?: 'verified' | 'flagged' | 'unverifiable' | string
+  gps_flags?: Array<{ code: string; reason: string }>
   location_status?: string | null
   is_double_visit: boolean
   joint_rep_id?: string | null
@@ -211,7 +218,22 @@ export interface QuotaPolicyItem {
 
 // ─── API Client Service ─────────────────────────────────────────────────────
 
+export interface VisitStats {
+  total_visits: number
+  completed_count: number
+  scheduled_count: number
+  cancelled_count: number
+  completed_this_month: number
+  scheduled_ahead: number
+  missing_gps_or_checkin: number
+  gps_verified_count: number
+}
+
 export const visitService = {
+  async fetchVisitStats(): Promise<VisitStats> {
+    return apiRequest<VisitStats>('/visits/stats')
+  },
+
   // Visits
   async fetchVisits(params?: {
     hcp_id?: string

@@ -24,6 +24,7 @@ from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
+from app.core.config import settings
 from app.models.ocr_document import InvoiceDocument, TelegramAccountLink
 from app.models.user import User
 
@@ -266,7 +267,7 @@ class TelegramService:
             total_str = f"{doc_record.total_amount} {doc_record.currency}" if doc_record.total_amount else "—"
             inv_no_str = doc_record.extracted_invoice_number or "غير محدد / Undetected"
             lines_count = len(doc_record.lines)
-            web_url = os.getenv("FRONTEND_URL", "http://localhost:3000")
+            web_url = settings.FRONTEND_URL.rstrip("/")
             review_url = f"{web_url}/ocr-invoices/{doc_record.id}"
             needs_review = bool((doc_record.extra_fields or {}).get("needs_review")) or doc_record.status == "needs_review"
             review_notice = (

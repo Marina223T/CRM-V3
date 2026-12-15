@@ -1,9 +1,11 @@
 import { useState, useEffect, useMemo } from 'react'
 import { Check, Trash2, Search, Lock, UserCheck, AlertCircle } from 'lucide-react'
 import { Button } from '@/ui/design-system/components/Button'
+import { CreatableRegionCombobox } from '@/ui/design-system/components/CreatableRegionCombobox'
 import { StandardModal } from '@/ui/design-system/components/Modal'
+import { emitDataChanged, showErrorToast, showSuccessToast } from '@/lib/feedback/mutation-feedback'
 import { ALL_MOCK_REPS } from '@/ui/design-system/components/RecordFormDrawer'
-import { updateCustomer, deleteCustomer, type Customer } from '@/data/mock/customers'
+import type { Customer } from '@/types/domain'
 import { crmService } from '@/lib/crm/crm-service'
 import { useT } from '@/lib/i18n'
 import { CLIENT_REGION_AR } from '../mock-data'
@@ -99,7 +101,7 @@ function EditCustomerDrawerInner({
     if (!repSearch.trim()) return ALL_MOCK_REPS
     const q = repSearch.toLowerCase()
     return ALL_MOCK_REPS.filter(
-      (r) => r.name.toLowerCase().includes(q) || r.region.toLowerCase().includes(q)
+      (r) => r.name.toLowerCase().includes(q) || (r.region || '').toLowerCase().includes(q)
     )
   }, [repSearch])
 
@@ -158,7 +160,6 @@ function EditCustomerDrawerInner({
     const isHco = customer.clientCategory === 'hco' || customer.type === 'pharmacy'
 
     if (customer.id) {
-      updateCustomer(customer.id, updated)
       try {
         if (isHco) {
           await crmService.updateHco(customer.id, {
@@ -186,10 +187,12 @@ function EditCustomerDrawerInner({
           })
         }
       } catch (err) {
-        console.warn('Backend update sync error:', err)
+        showErrorToast(err, lang === 'ar' ? 'فشل حفظ بيانات العميل' : 'Failed to save customer')
+        return
       }
     }
 
+    emitDataChanged('clients', 'dashboard')
     onSave?.(updated, previous)
     onClose()
   }
@@ -202,7 +205,6 @@ function EditCustomerDrawerInner({
     if (!confirmed) return
 
     const isHco = customer.clientCategory === 'hco' || customer.type === 'pharmacy'
-    deleteCustomer(customer.id)
     try {
       if (isHco) {
         await crmService.archiveHco(customer.id)
@@ -220,6 +222,7 @@ function EditCustomerDrawerInner({
   return (
     <StandardModal
       isOpen
+      isDirty={isDirty}
       onClose={handleClose}
       kicker={customer.specialty === 'Pharmacy' ? t('clients.edit.editPharmacy') : t('clients.edit.editDoctor')}
       title={customer.name}
@@ -402,17 +405,12 @@ function EditCustomerDrawerInner({
             {/* Region */}
             <label>
               {t('clients.edit.region')}
-              <select
+              <CreatableRegionCombobox
                 value={region}
-                onChange={(e) => setRegion(e.target.value)}
+                onChange={setRegion}
                 disabled={!isOwnCustomer}
-              >
-                {EGYPT_REGIONS.map((r) => (
-                  <option key={r.id} value={r.name_en}>
-                    {lang === 'ar' ? `${r.name_ar} (${r.governorate_ar})` : `${r.name_en} (${r.governorate_en})`}
-                  </option>
-                ))}
-              </select>
+                testId="customer-region-combobox"
+              />
             </label>
 
             {/* Phone */}

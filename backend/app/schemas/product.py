@@ -31,6 +31,7 @@ class ProductCategoryResponse(ProductCategoryBase):
     is_active: bool
     created_at: datetime
     updated_at: datetime
+    updated_by_id: Optional[uuid.UUID] = None
 
     class Config:
         from_attributes = True
@@ -168,6 +169,7 @@ class ProductResponse(ProductBase):
     is_active: bool
     created_at: datetime
     updated_at: datetime
+    updated_by_id: Optional[uuid.UUID] = None
 
     class Config:
         from_attributes = True

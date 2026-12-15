@@ -5,7 +5,7 @@ import { Modal } from '@/ui/design-system/components/Modal'
 import { Button } from '@/ui/design-system/components/Button'
 import { useT } from '@/lib/i18n'
 import { formatCurrency } from '@/lib/format'
-import type { SalesTarget } from '@/data/mock/targets'
+import type { SalesTarget } from '@/types/domain'
 
 export interface TargetDeleteModalProps {
   isOpen: boolean

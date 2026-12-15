@@ -18,6 +18,7 @@ class InvoiceDocumentLineResponse(BaseModel):
     description: Optional[str] = None
     product_name: Optional[str] = None
     product_code: Optional[str] = None
+    product_id: Optional[uuid.UUID] = None
     matched_product_id: Optional[uuid.UUID] = None
     matched_product_name: Optional[str] = None
     match_confidence: Optional[Decimal] = None
@@ -37,6 +38,7 @@ class InvoiceDocumentLineResponse(BaseModel):
     line_confidence: Optional[Decimal] = None
     discount_percent: Optional[Decimal] = None
     extra_fields: Dict[str, Any] = {}
+    field_sources: Dict[str, str] = {}
     is_manually_corrected: bool = False
 
     class Config:
@@ -48,6 +50,7 @@ class InvoiceDocumentLineUpdate(BaseModel):
     description: Optional[str] = None
     product_name: Optional[str] = None
     product_code: Optional[str] = None
+    product_id: Optional[uuid.UUID] = None
     matched_product_id: Optional[uuid.UUID] = None
     batch_number: Optional[str] = None
     expiry_date: Optional[date] = None
@@ -122,6 +125,11 @@ class InvoiceDocumentResponse(BaseModel):
     page_count: int
     source: str
     status: str
+    direction: Optional[str] = None
+    source_warehouse_id: Optional[uuid.UUID] = None
+    posted_at: Optional[datetime] = None
+    posted_by_id: Optional[uuid.UUID] = None
+    posting_key: Optional[str] = None
     order_number: Optional[str] = None
     supplier_id: str = "NAVIGEN_PHARM"
     supplier_name: str = "Navigen Pharm"
@@ -162,6 +170,7 @@ class InvoiceDocumentResponse(BaseModel):
     validation_warnings: List[str] = []
     field_confidences: Dict[str, float] = {}
     extra_fields: Dict[str, Any] = {}
+    field_sources: Dict[str, str] = {}
     rejection_reason: Optional[str] = None
     submitted_by_id: uuid.UUID
     submitted_by_name: Optional[str] = None
@@ -177,6 +186,7 @@ class InvoiceDocumentResponse(BaseModel):
 
 class InvoiceDocumentDetailResponse(InvoiceDocumentResponse):
     raw_text: Optional[str] = None
+    raw_extraction: Optional[Dict[str, Any]] = None
     lines: List[InvoiceDocumentLineResponse] = []
     jobs: List[OCRProcessingJobResponse] = []
     review_logs: List[InvoiceDocumentReviewLogResponse] = []

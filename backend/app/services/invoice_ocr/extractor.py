@@ -142,7 +142,7 @@ def extract_groq(data: bytes, media_type: str, model: str) -> RawInvoice:
             raise RuntimeError(f"extraction incomplete: {choice.finish_reason}")
         try:
             return parse_json_reply(choice.message.content)
-        except Exception as exc:
+        except (ValueError, KeyError, TypeError) as exc:
             last_error = exc
     raise RuntimeError(f"model did not return valid JSON: {last_error}")
 
@@ -173,7 +173,7 @@ def extract_gemini(data: bytes, media_type: str, model: str) -> RawInvoice:
             raise RuntimeError(f"extraction incomplete: {reason}")
         try:
             return parse_json_reply(response.text)
-        except Exception as exc:
+        except (ValueError, KeyError, TypeError) as exc:
             last_error = exc
     raise RuntimeError(f"model did not return valid JSON: {last_error}")
 

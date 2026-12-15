@@ -2,8 +2,7 @@
 
 import { Sun, Moon, Layout, Eye, Check } from 'lucide-react'
 import { useT } from '@/lib/i18n'
-import { useStore } from '@/data/mock/store'
-import { settingsStore, updatePreferences } from '@/data/mock/settings'
+import { useUserPreferences, updatePreferences } from '@/lib/preferences/userPreferences'
 
 export interface AppearanceSectionProps {
   dark?: boolean
@@ -17,7 +16,7 @@ export function AppearanceSection({
   onAction,
 }: AppearanceSectionProps) {
   const { t, lang } = useT()
-  const prefs = useStore(settingsStore)
+  const prefs = useUserPreferences()
 
   const handleDensityChange = (density: 'comfortable' | 'compact') => {
     updatePreferences({ tableDensity: density })

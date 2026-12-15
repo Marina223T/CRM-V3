@@ -449,6 +449,7 @@ class TestPhase2KOCR(unittest.TestCase):
             mime_type="application/pdf",
             source="website",
             status=status,
+            direction="purchase",
             order_number=f"ORD-{uuid.uuid4().hex[:6]}",
             supplier_id="NAVIGEN_PHARM",
             supplier_name="Navigen Pharm",
@@ -458,6 +459,19 @@ class TestPhase2KOCR(unittest.TestCase):
             submitted_by_id=self.admin.id,
         )
         self.db.add(doc)
+        self.db.flush()
+        self.db.add(
+            InvoiceDocumentLine(
+                document_id=doc.id,
+                line_number=1,
+                description="Test Item",
+                product_name="Test Item",
+                matched_product_id=self.prod.id,
+                quantity=Decimal("10.00"),
+                unit_price=Decimal("300.00"),
+                line_total=Decimal("3000.00"),
+            )
+        )
         self.db.commit()
         self.db.refresh(doc)
         return doc

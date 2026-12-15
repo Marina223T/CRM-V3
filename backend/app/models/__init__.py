@@ -13,6 +13,7 @@ from app.models.password_reset_token import PasswordResetToken
 from app.models.session import Session, SessionModel
 from app.models.audit_log import AuditLog
 from app.models.territory import Territory, UserTerritoryAssignment
+from app.models.region import Region
 from app.models.specialty import Specialty
 from app.models.hco import HCO
 from app.models.hcp import HCP
@@ -24,6 +25,8 @@ from app.models.product_price import ProductPrice
 from app.models.warehouse import Warehouse, WarehouseUserAssignment
 from app.models.inventory import Batch, StockBalance, StockMovement, WarehouseTransfer
 from app.models.visit import Visit, VisitProduct, SampleTransaction, SampleQuotaPolicy, SampleQuotaOverride
+from app.models.visit_plan import VisitPlan, VisitPlanItem
+from app.models.budget import Budget, BudgetExpense
 from app.models.sell_out import Distributor, DistributorWarehouse, SellOutTransaction, SellOutLine
 from app.models.sell_in import SellInOrder, SellInOrderLine, SellInDispatch, SellInDispatchLine
 from app.models.invoice import Invoice, InvoiceLine, InvoiceDeliveryAllocation, CreditNote, CreditNoteLine
@@ -49,6 +52,7 @@ __all__ = [
     "AuditLog",
     "Territory",
     "UserTerritoryAssignment",
+    "Region",
     "Specialty",
     "HCO",
     "HCP",
@@ -91,6 +95,10 @@ __all__ = [
     "OCRProcessingJob",
     "InvoiceDocumentReviewLog",
     "TelegramAccountLink",
+    "VisitPlan",
+    "VisitPlanItem",
+    "Budget",
+    "BudgetExpense",
     "ALL_STANDARD_PAGES",
     "ALL_ADMIN_PAGES",
     "ALL_PAGES",

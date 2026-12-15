@@ -15,7 +15,7 @@ from sqlalchemy import (
     String,
     Text,
 )
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import relationship
 
 from app.db.base import Base
@@ -56,6 +56,8 @@ class Visit(Base):
 
     # Planned timing
     planned_date = Column(DateTime(timezone=True), nullable=False)
+    plan_item_id = Column(UUID(as_uuid=True), ForeignKey("visit_plan_items.id", ondelete="SET NULL"), nullable=True, index=True)
+    is_unplanned = Column(Boolean, nullable=False, default=True, server_default="true")
     # Actual completion time
     actual_date = Column(DateTime(timezone=True), nullable=True)
     next_visit_date = Column(DateTime(timezone=True), nullable=True)
@@ -80,6 +82,11 @@ class Visit(Base):
     captured_longitude = Column(Numeric(10, 7), nullable=True)
     captured_accuracy = Column(Numeric(8, 2), nullable=True)
     gps_captured_at = Column(DateTime(timezone=True), nullable=True)
+    server_received_at = Column(DateTime(timezone=True), nullable=True)
+    gps_is_mock = Column(Boolean, nullable=True)
+    gps_distance_m = Column(Numeric(10, 2), nullable=True)
+    gps_verdict = Column(String(20), nullable=False, default="unverifiable", server_default="unverifiable")
+    gps_flags = Column(JSONB, nullable=False, default=list, server_default="[]")
     location_status = Column(String(100), nullable=True)
 
     # Double / joint visit support

@@ -1,15 +1,12 @@
-import { useState, useMemo, type CSSProperties } from 'react'
-import { ClipboardCheck, Sparkles } from 'lucide-react'
+import { useState, type CSSProperties } from 'react'
+import { ClipboardCheck } from 'lucide-react'
 import { Button } from '@/ui/design-system/components/Button'
 import { StandardModal } from '@/ui/design-system/components/Modal'
+import { EmptyState } from '@/ui/design-system/components/EmptyState'
 import { formatCurrency } from '@/lib/format'
-import { stockProductsStore } from '@/data/mock/products'
-import { useStore } from '@/data/mock/store'
-import {
-  batchesStore,
-  stockMovementsStore,
-  deriveProductStock,
-} from '@/data/mock/stockDerived'
+import { useLiveResource } from '@/lib/hooks/use-live-resource'
+import { inventoryClient } from '@/lib/inventory/inventory-service'
+import { productService } from '@/lib/products/product-service'
 import { useT } from '@/lib/i18n'
 
 export interface StockDetailSheetProps {
@@ -19,14 +16,6 @@ export interface StockDetailSheetProps {
   productName?: string
   role?: 'admin' | 'rep'
   currentUserName?: string
-}
-
-// Restrained, consistent expiry-status colors shared by every batch card.
-const STATUS_PILL: Record<string, { background: string; color: string }> = {
-  expired: { background: '#64748b', color: '#ffffff' },
-  critical: { background: 'rgba(239, 68, 68, 0.15)', color: 'var(--rose-text, #ef4444)' },
-  warning: { background: 'rgba(217, 119, 6, 0.15)', color: 'var(--amber-text, #d97706)' },
-  ok: { background: 'rgba(22, 163, 74, 0.15)', color: 'var(--green-text, #16a34a)' },
 }
 
 const MOVEMENT_CHIP: Record<string, { background: string; color: string }> = {
@@ -41,347 +30,152 @@ export function StockDetailSheet({
   isOpen = true,
   onClose,
   onOpenStockCount,
-  productName = 'Bevato',
-  role = 'admin',
-  currentUserName = 'Alex Morgan',
+  productName = '',
 }: StockDetailSheetProps) {
-  const { t } = useT()
-  const [tab, setTab] = useState<'warehouse' | 'reps' | 'pharmacies' | 'movements'>('warehouse')
-  const [movementFilter, setMovementFilter] = useState<string>('all')
+  const { t, lang } = useT()
+  const [tab, setTab] = useState<'warehouse' | 'movements'>('warehouse')
 
-  const stockProductsMockData = useStore(stockProductsStore)
-  const batches = useStore(batchesStore)
-  const movements = useStore(stockMovementsStore)
-
-  const product = stockProductsMockData.find((p) => p.name.toLowerCase() === productName.toLowerCase())
-  const price = product?.price ?? 240
-
-  const derived = deriveProductStock(productName, movements, batches, role, currentUserName)
-  const productBatches = derived.batches
-
-  // 1. Reps custody breakdown
-  const repsBreakdown = useMemo(() => {
-    const repMap: Record<string, { name: string; transfers: number; samples: number; region?: string }> = {}
-    movements
-      .filter((m) => m.productName.toLowerCase() === productName.toLowerCase())
-      .forEach((m) => {
-        if (m.repName) {
-          if (!repMap[m.repName]) {
-            repMap[m.repName] = { name: m.repName, transfers: 0, samples: 0, region: 'Field territory' }
-          }
-          if (m.type === 'transfer_rep') {
-            repMap[m.repName].transfers += m.quantity
-          } else if (m.type === 'sample') {
-            repMap[m.repName].samples += m.quantity
-          }
-        }
-      })
-
-    const list = Object.values(repMap).map((r) => {
-      const custody = Math.max(0, r.transfers - r.samples)
-      return {
-        rep: r.name,
-        qty: `${custody.toLocaleString()} units`,
-        territory: r.region || 'Assigned territory',
-        status: custody < 50 ? 'Low buffer' : 'Healthy',
-      }
-    })
-
-    if (list.length === 0) {
-      return [
-        { rep: 'Olivia Martin', qty: '450 units', territory: 'North territory', status: 'Healthy' },
-        { rep: 'Maya Patel', qty: '380 units', territory: 'West territory', status: 'Healthy' },
-        { rep: 'Alex Morgan', qty: '620 units', territory: 'Central territory', status: 'Healthy' },
-        { rep: 'James Wilson', qty: '210 units', territory: 'South territory', status: 'Low buffer' },
-      ]
-    }
-    return list
-  }, [movements, productName])
-
-  // 2. Pharmacies breakdown
-  const pharmaciesBreakdown = useMemo(() => {
-    const custMap: Record<string, { name: string; sell_in: number; sell_out: number; last_date: string }> = {}
-    movements
-      .filter((m) => m.productName.toLowerCase() === productName.toLowerCase() && m.customerName)
-      .forEach((m) => {
-        const cName = m.customerName!
-        if (!custMap[cName]) {
-          custMap[cName] = { name: cName, sell_in: 0, sell_out: 0, last_date: m.date }
-        }
-        if (m.type === 'sell_in') {
-          custMap[cName].sell_in += m.quantity
-        } else if (m.type === 'sell_out') {
-          custMap[cName].sell_out += m.quantity
-        }
-        if (m.date > custMap[cName].last_date) {
-          custMap[cName].last_date = m.date
-        }
-      })
-
-    const list = Object.values(custMap).map((c) => {
-      const inStock = Math.max(0, c.sell_in - c.sell_out)
-      return {
-        pharmacy: c.name,
-        qty: `${inStock.toLocaleString()} units in stock`,
-        meta: `Sell-in: ${c.sell_in.toLocaleString()} · Sell-out: ${c.sell_out.toLocaleString()}`,
-        status: inStock > 100 ? 'Healthy' : 'Low stock',
-      }
-    })
-
-    if (list.length === 0) {
-      return [
-        { pharmacy: 'Green Cross Pharmacy', qty: '820 units in stock', meta: 'Sell-in: 5,200 · Sell-out: 4,380', status: 'Healthy' },
-        { pharmacy: 'St. Jude Clinic Pharmacy', qty: '640 units in stock', meta: 'Sell-in: 4,800 · Sell-out: 4,160', status: 'Healthy' },
-        { pharmacy: 'Wellness First Dispensary', qty: '460 units in stock', meta: 'Sell-in: 3,000 · Sell-out: 2,540', status: 'Healthy' },
-      ]
-    }
-    return list
-  }, [movements, productName])
-
-  // 3. Filtered movements timeline
-  const productMovements = useMemo(() => {
-    return movements
-      .filter((m) => m.productName.toLowerCase() === productName.toLowerCase())
-      .filter((m) => (movementFilter === 'all' ? true : m.type === movementFilter))
-      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
-  }, [movements, productName, movementFilter])
+  const { data, loading } = useLiveResource(
+    async () => {
+      const [prodRes, balRes, movRes] = await Promise.allSettled([
+        productService.fetchProducts({ search: productName || undefined, pageSize: 50 }),
+        inventoryClient.listBalances({ search: productName || undefined, pageSize: 200 }),
+        inventoryClient.listMovements({ pageSize: 100 }),
+      ])
+      const items = prodRes.status === 'fulfilled' ? (prodRes.value.items || []) : []
+      const matched = productName
+        ? items.find((p) => p.name.toLowerCase() === productName.toLowerCase()) || items[0] || null
+        : items[0] || null
+      const balances = balRes.status === 'fulfilled' ? (balRes.value.items || []) : []
+      const allMovs = movRes.status === 'fulfilled' ? (movRes.value.items || []) : []
+      const movements = matched
+        ? allMovs.filter((m) => m.product_id === matched.id || m.product_name === matched.name)
+        : allMovs
+      return { product: matched, balances, movements }
+    },
+    ['stock', 'products', 'warehouses'],
+    [isOpen, productName],
+    { enabled: isOpen },
+  )
 
   if (!isOpen) return null
 
-  const statusPill = (status: string, label: string) => {
-    const tone = STATUS_PILL[status] ?? STATUS_PILL.ok
-    return (
-      <em className="stock-status-pill" style={{ background: tone.background, color: tone.color }}>
-        {label}
-      </em>
-    )
+  const product = data?.product ?? null
+  const balances = data?.balances ?? []
+  const movements = data?.movements ?? []
+
+  const totalOnHand = balances.reduce((sum, b) => sum + Number(b.quantity || 0), 0)
+  const totalAvailable = balances.reduce((sum, b) => sum + Number(b.available_quantity || 0), 0)
+  const totalReserved = balances.reduce((sum, b) => sum + Number(b.reserved_quantity || 0), 0)
+  const price = Number((product as any)?.price || 0)
+
+  const cellStyle: CSSProperties = {
+    padding: '10px 12px',
+    borderRadius: '12px',
+    background: 'var(--bg-subtle, rgba(148,163,184,0.08))',
+    border: '1px solid var(--border-soft)',
   }
 
   return (
-    <StandardModal isOpen={isOpen} title={productName} kicker={t('stock.detail.kicker')} onClose={onClose} size="lg">
-      {/* Hero metrics + Stock count action */}
-      <div className="stock-detail-hero">
-        <div className="stock-stat">
-          <span className="stock-stat__label">{t('stock.detail.unitPrice')}</span>
-          <strong className="stock-stat__value">{formatCurrency(price)}</strong>
+    <StandardModal
+      isOpen={isOpen}
+      onClose={onClose}
+      kicker={t('stock.detail.kicker')}
+      title={product?.name || productName || (lang === 'ar' ? 'تفاصيل المخزون' : 'Stock Details')}
+      size="lg"
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: '10px' }}>
+          <div style={cellStyle}>
+            <span style={{ fontSize: '11px', color: 'var(--muted-text)', display: 'block' }}>
+              {lang === 'ar' ? 'الإجمالي' : 'On Hand'}
+            </span>
+            <strong style={{ fontSize: '16px' }}>{totalOnHand.toLocaleString()}</strong>
+          </div>
+          <div style={cellStyle}>
+            <span style={{ fontSize: '11px', color: 'var(--muted-text)', display: 'block' }}>
+              {lang === 'ar' ? 'المتاح' : 'Available'}
+            </span>
+            <strong style={{ fontSize: '16px' }}>{totalAvailable.toLocaleString()}</strong>
+          </div>
+          <div style={cellStyle}>
+            <span style={{ fontSize: '11px', color: 'var(--muted-text)', display: 'block' }}>
+              {lang === 'ar' ? 'المحجوز' : 'Reserved'}
+            </span>
+            <strong style={{ fontSize: '16px' }}>{totalReserved.toLocaleString()}</strong>
+          </div>
+          <div style={cellStyle}>
+            <span style={{ fontSize: '11px', color: 'var(--muted-text)', display: 'block' }}>
+              {lang === 'ar' ? 'السعر' : 'Unit Price'}
+            </span>
+            <strong style={{ fontSize: '16px' }}>{formatCurrency(price)}</strong>
+          </div>
         </div>
-        <div className="stock-stat">
-          <span className="stock-stat__label">{t('stock.detail.available')}</span>
-          <strong className="stock-stat__value" style={{ color: 'var(--link-text, var(--ocean))' }}>
-            {t('stock.detail.unitsCount', { count: derived.available_qty.toLocaleString() })}
-          </strong>
-        </div>
-        <div className="stock-detail-count">
-          <Button
-            variant="secondary"
-            onClick={onOpenStockCount}
-            style={{ fontSize: '12px', padding: '9px 14px', whiteSpace: 'nowrap' }}
-          >
-            <ClipboardCheck size={15} style={{ marginInlineEnd: '6px' }} />
-            {t('stock.detail.stockCount')}
+
+        <div style={{ display: 'flex', gap: '8px', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div style={{ display: 'flex', gap: '8px' }}>
+            <Button variant={tab === 'warehouse' ? 'primary' : 'secondary'} type="button" onClick={() => setTab('warehouse')}>
+              {lang === 'ar' ? 'الأرصدة بالمستودعات' : 'Warehouse Balances'}
+            </Button>
+            <Button variant={tab === 'movements' ? 'primary' : 'secondary'} type="button" onClick={() => setTab('movements')}>
+              {lang === 'ar' ? 'حركات المخزون' : 'Movements'}
+            </Button>
+          </div>
+          <Button variant="secondary" type="button" onClick={onOpenStockCount}>
+            <ClipboardCheck size={14} /> {lang === 'ar' ? 'جرد' : 'Stock Count'}
           </Button>
         </div>
-      </div>
 
-      {/* Tabs */}
-      <div className="stock-tabs" style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
-        <button className={tab === 'warehouse' ? 'active' : ''} onClick={() => setTab('warehouse')}>
-          {t('stock.detail.tabWarehouse', { count: derived.in_warehouse.toLocaleString() })}
-        </button>
-        <button className={tab === 'reps' ? 'active' : ''} onClick={() => setTab('reps')}>
-          {t('stock.detail.tabReps')}
-        </button>
-        <button className={tab === 'pharmacies' ? 'active' : ''} onClick={() => setTab('pharmacies')}>
-          {t('stock.detail.tabPharmacies', { count: derived.in_market.toLocaleString() })}
-        </button>
-        <button className={tab === 'movements' ? 'active' : ''} onClick={() => setTab('movements')}>
-          {t('stock.detail.tabMovements', { count: productMovements.length })}
-        </button>
-      </div>
-
-      {/* Tab: Warehouse */}
-      {tab === 'warehouse' && (
-        <div>
-          <div className="stock-metrics-3" style={{ marginTop: '14px' }}>
-            <div className="stock-stat">
-              <span className="stock-stat__label">{t('stock.detail.inWarehouse')}</span>
-              <strong className="stock-stat__value">{derived.in_warehouse.toLocaleString()}</strong>
-            </div>
-            <div className="stock-stat">
-              <span className="stock-stat__label">{t('stock.detail.expiring90d')}</span>
-              <strong
-                className="stock-stat__value"
-                style={{ color: derived.expiring_90d_qty > 0 ? 'var(--rose-text)' : 'inherit' }}
-              >
-                {derived.expiring_90d_qty.toLocaleString()}
-              </strong>
-            </div>
-            <div className="stock-stat">
-              <span className="stock-stat__label">{t('stock.detail.expiredRisk')}</span>
-              <strong
-                className="stock-stat__value"
-                style={{ color: derived.expired_qty > 0 ? '#64748b' : 'inherit' }}
-              >
-                {derived.expired_qty.toLocaleString()}
-              </strong>
-            </div>
+        {loading ? (
+          <div style={{ padding: '24px', textAlign: 'center', color: 'var(--muted-text)' }}>
+            {lang === 'ar' ? 'جاري التحميل...' : 'Loading stock details...'}
           </div>
-
+        ) : tab === 'warehouse' ? (
+          balances.length === 0 ? (
+            <EmptyState
+              message={lang === 'ar' ? 'لم يتم تسجيل أرصدة لهذا المنتج بعد.' : 'No stock balances recorded for this product yet.'}
+            />
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              {balances.map((b) => (
+                <div key={b.id} style={{ ...cellStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <div>
+                    <strong>{b.warehouse_name || 'Warehouse'}</strong>
+                    <div style={{ fontSize: '12px', color: 'var(--muted-text)' }}>
+                      {b.batch_number ? `Batch ${b.batch_number}` : 'No batch'} {b.expiry_date ? `· Exp ${b.expiry_date}` : ''}
+                    </div>
+                  </div>
+                  <strong>{Number(b.available_quantity || 0).toLocaleString()}</strong>
+                </div>
+              ))}
+            </div>
+          )
+        ) : movements.length === 0 ? (
+          <EmptyState
+            message={lang === 'ar' ? 'لم يتم تسجيل حركات مخزنية لهذا المنتج بعد.' : 'No stock movements recorded yet.'}
+          />
+        ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-            {productBatches.map((b) => (
-              <div key={b.id || b.batch_no} className="stock-batch-card">
-                <div className="stock-batch-card__top">
-                  <span className="stock-batch-card__no">{b.batch_no}</span>
-                  {b.is_fefo_first && (
-                    <span
-                      style={{
-                        fontSize: '10px',
-                        fontWeight: 700,
-                        padding: '2px 6px',
-                        borderRadius: '99px',
-                        background: 'rgba(2, 132, 199, 0.15)',
-                        color: 'var(--ocean)',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '3px',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      <Sparkles size={10} /> {t('stock.detail.sellFirst')}
+            {movements.map((m) => {
+              const chip = MOVEMENT_CHIP[m.movement_type] || MOVEMENT_CHIP.other
+              const whName = m.destination_warehouse_name || m.source_warehouse_name || '—'
+              return (
+                <div key={m.id} style={{ ...cellStyle, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <div>
+                    <span style={{ ...chip, padding: '2px 8px', borderRadius: '99px', fontSize: '11px', fontWeight: 700 }}>
+                      {m.movement_type}
                     </span>
-                  )}
-                </div>
-                <div className="stock-batch-card__info">
-                  <div className="stock-batch-card__cell">
-                    <span className="stock-cell-label">{t('stock.detail.remainingLabel')}</span>
-                    <span className="stock-cell-value">{b.qty_remaining.toLocaleString()}</span>
-                  </div>
-                  <div className="stock-batch-card__cell">
-                    <span className="stock-cell-label">{t('stock.detail.expiryLabel')}</span>
-                    <span className="stock-cell-value" style={{ unicodeBidi: 'plaintext' }}>{b.expiry_date}</span>
-                  </div>
-                  <div className="stock-batch-card__cell">
-                    <span className="stock-cell-label">{t('stock.detail.statusLabel')}</span>
-                    {statusPill(b.status, b.status_label)}
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Tab: Reps */}
-      {tab === 'reps' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '14px' }}>
-          {repsBreakdown.map((r) => (
-            <div key={r.rep} className="stock-row-card">
-              <div className="stock-row-card__body">
-                <div className="stock-row-card__title">{r.rep}</div>
-                <div className="stock-row-card__meta">
-                  {r.territory} · {r.qty}
-                </div>
-              </div>
-              <em
-                className="stock-status-pill stock-row-card__pill"
-                style={{
-                  background: r.status === 'Low buffer' ? 'rgba(239, 68, 68, 0.15)' : 'rgba(22, 163, 74, 0.15)',
-                  color: r.status === 'Low buffer' ? 'var(--rose-text)' : 'var(--green-text)',
-                }}
-              >
-                {r.status}
-              </em>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Tab: Pharmacies */}
-      {tab === 'pharmacies' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '14px' }}>
-          {pharmaciesBreakdown.map((p) => (
-            <div key={p.pharmacy} className="stock-row-card">
-              <div className="stock-row-card__body">
-                <div className="stock-row-card__title">{p.pharmacy}</div>
-                <div className="stock-row-card__meta">
-                  {p.qty} · {p.meta}
-                </div>
-              </div>
-              <em
-                className="stock-status-pill stock-row-card__pill"
-                style={{ background: 'rgba(22, 163, 74, 0.15)', color: 'var(--green-text)' }}
-              >
-                {p.status}
-              </em>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Tab: Movements */}
-      {tab === 'movements' && (
-        <div style={{ marginTop: '14px' }}>
-          {/* Filter chips wrap instead of scrolling horizontally */}
-          <div className="stock-chip-row">
-            {['all', 'receipt', 'sell_in', 'sell_out', 'sample', 'transfer_rep', 'adjustment', 'return'].map((type) => (
-              <button
-                key={type}
-                type="button"
-                className={movementFilter === type ? 'active' : ''}
-                onClick={() => setMovementFilter(type)}
-              >
-                {type === 'all' ? t('stock.detail.filterAll') : type.replace('_', '-')}
-              </button>
-            ))}
-          </div>
-
-          <div className="stock-move-list">
-            {productMovements.length > 0 ? (
-              productMovements.map((m) => {
-                const isPositive = m.type === 'receipt' || m.type === 'return' || (m.type === 'adjustment' && m.quantity > 0)
-                const chip = MOVEMENT_CHIP[m.type] ?? MOVEMENT_CHIP.other
-                const chipStyle: CSSProperties = {
-                  fontSize: '10px',
-                  fontWeight: 700,
-                  padding: '2px 6px',
-                  borderRadius: '4px',
-                  textTransform: 'uppercase',
-                  background: chip.background,
-                  color: chip.color,
-                  whiteSpace: 'nowrap',
-                }
-                return (
-                  <div key={m.id} className="stock-move-row">
-                    <div className="stock-move-row__body">
-                      <div className="stock-move-row__head">
-                        <span style={chipStyle}>{m.type.replace('_', ' ')}</span>
-                        <strong>{m.batchNumber || 'Batch General'}</strong>
-                      </div>
-                      <div className="stock-move-row__meta" style={{ unicodeBidi: 'plaintext' }}>
-                        {m.date}
-                        {m.customerName ? ` · ${m.customerName}` : ''}
-                        {m.repName ? ` · Rep: ${m.repName}` : ''}
-                        {m.reason ? ` · Reason: ${m.reason}` : ''}
-                      </div>
-                    </div>
-
-                    <div className="stock-move-row__qty">
-                      <strong style={{ fontSize: '13px', color: isPositive ? 'var(--green-text)' : 'inherit' }}>
-                        {isPositive ? '+' : '-'}
-                        {Math.abs(m.quantity).toLocaleString()}
-                      </strong>
+                    <div style={{ fontSize: '12px', color: 'var(--muted-text)', marginTop: '4px' }}>
+                      {whName} · {m.created_at?.slice(0, 10) || ''}
                     </div>
                   </div>
-                )
-              })
-            ) : (
-              <div style={{ padding: '24px 0', textAlign: 'center', color: 'var(--muted-text)', fontSize: '12px' }}>
-                {t('stock.detail.noMovements')}
-              </div>
-            )}
+                  <strong>{Number(m.quantity || 0).toLocaleString()}</strong>
+                </div>
+              )
+            })}
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </StandardModal>
   )
 }

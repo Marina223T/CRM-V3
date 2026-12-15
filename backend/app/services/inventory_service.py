@@ -591,6 +591,7 @@ class InventoryService:
         data: StockMovementReceiptCreate,
         actor: User,
         ip: Optional[str] = None,
+        commit: bool = True,
     ) -> StockMovement:
         """
         Record real stock receipt:
@@ -681,8 +682,11 @@ class InventoryService:
             ip_address=ip,
         )
 
-        db.commit()
-        db.refresh(movement)
+        if commit:
+            db.commit()
+            db.refresh(movement)
+        else:
+            db.flush()
         return movement
 
     @staticmethod
@@ -691,6 +695,7 @@ class InventoryService:
         data: StockMovementIssueCreate,
         actor: User,
         ip: Optional[str] = None,
+        commit: bool = True,
     ) -> StockMovement:
         """
         Record real stock issue:
@@ -787,8 +792,11 @@ class InventoryService:
             ip_address=ip,
         )
 
-        db.commit()
-        db.refresh(movement)
+        if commit:
+            db.commit()
+            db.refresh(movement)
+        else:
+            db.flush()
         return movement
 
     @staticmethod
@@ -960,6 +968,7 @@ class InventoryService:
         data: StockMovementAdjustmentCreate,
         actor: User,
         ip: Optional[str] = None,
+        commit: bool = True,
     ) -> StockMovement:
         """
         Controlled inventory adjustment:
@@ -1034,8 +1043,11 @@ class InventoryService:
             ip_address=ip,
         )
 
-        db.commit()
-        db.refresh(movement)
+        if commit:
+            db.commit()
+            db.refresh(movement)
+        else:
+            db.flush()
         return movement
 
     @staticmethod
@@ -1045,6 +1057,7 @@ class InventoryService:
         reason: str,
         actor: User,
         ip: Optional[str] = None,
+        commit: bool = True,
     ) -> StockMovement:
         """
         Reverses an already-posted movement:
@@ -1134,8 +1147,11 @@ class InventoryService:
             ip_address=ip,
         )
 
-        db.commit()
-        db.refresh(reversal)
+        if commit:
+            db.commit()
+            db.refresh(reversal)
+        else:
+            db.flush()
         return reversal
 
     @staticmethod

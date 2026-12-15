@@ -3,18 +3,13 @@ import { Check, Search, ChevronDown, Building2, Package, ClipboardCheck, AlertTr
 import { Button } from './Button'
 import { Avatar } from './Avatar'
 import { FieldError } from './FieldError'
+import { CreatableRegionCombobox } from './CreatableRegionCombobox'
 import { StandardModal } from './Modal'
-import { addCustomer, validateCustomerClassification } from '@/data/mock/customers'
+import { emitDataChanged, showErrorToast } from '@/lib/feedback/mutation-feedback'
 import { crmService } from '@/lib/crm/crm-service'
 import { productService, type ProductCategoryItem } from '@/lib/products/product-service'
-import { addProduct } from '@/lib/productService'
 import { useT } from '@/lib/i18n'
 import { EGYPT_REGIONS } from '@/data/regions'
-import { productsStore } from '@/data/mock/products'
-import { batchesStore, stockMovementsStore, addStockMovement, deriveProductStock } from '@/data/mock/stockDerived'
-import { warehousesStore } from '@/data/mock/warehouses'
-import { addAuditLog } from '@/data/mock/audit'
-import { useStore } from '@/data/mock/store'
 
 export interface RecordFormDrawerProps {
   title: string
@@ -25,14 +20,7 @@ export interface RecordFormDrawerProps {
   currentUser?: { id: string; name: string; role?: string } | null
 }
 
-export const ALL_MOCK_REPS = [
-  { id: 'rep-olivia', name: 'Olivia Martin', region: 'North region' },
-  { id: 'rep-maya', name: 'Maya Patel', region: 'West region' },
-  { id: 'rep-james', name: 'James Wilson', region: 'Central region' },
-  { id: 'rep-sofia', name: 'Sofia Chen', region: 'East region' },
-  { id: 'u-rep-1', name: 'Ahmed Samir', region: 'North region' },
-  { id: 'u-rep-2', name: 'Sara Ali', region: 'West region' },
-]
+export const ALL_MOCK_REPS: Array<{ id: string; name: string; region?: string }> = []
 
 export function RecordFormDrawer({
   title,
@@ -59,35 +47,16 @@ export function RecordFormDrawer({
   const [pharmacyClassification, setPharmacyClassification] = useState('Class A')
 
   // Stock Count Form State
-  const availableProducts = useStore(productsStore)
-  const availableWarehouses = useStore(warehousesStore)
-  const allBatches = useStore(batchesStore)
-  const allStockMovements = useStore(stockMovementsStore)
-  const [scProduct, setScProduct] = useState(availableProducts[0]?.name || 'Bevato')
-  const [scWarehouse, setScWarehouse] = useState(availableWarehouses[0]?.name || 'Cairo Central Logistics Hub')
-  
-  // Derived batches for selected stock count product
-  const derivedBatches = useMemo(() => {
-    const legacyRole: 'admin' | 'rep' = role === 'admin' ? 'admin' : 'rep'
-    const derived = deriveProductStock(scProduct, allStockMovements, allBatches, legacyRole, currentUser?.name)
-    return derived.batches
-  }, [scProduct, allStockMovements, allBatches, role, currentUser])
+  const availableProducts: Array<{ id?: string; name: string }> = []
+  const availableWarehouses: Array<{ id?: string; name: string }> = []
+  const [scProduct, setScProduct] = useState('')
+  const [scWarehouse, setScWarehouse] = useState('')
 
-  const [scBatch, setScBatch] = useState(derivedBatches[0]?.batch_no || '')
-  
-  useEffect(() => {
-    if (derivedBatches.length > 0 && !derivedBatches.some((b) => b.batch_no === scBatch)) {
-      setScBatch(derivedBatches[0].batch_no)
-    }
-  }, [derivedBatches, scBatch])
-
-  const scSelectedBatchObj = derivedBatches.find((b) => b.batch_no === scBatch)
-  const scSystemQty = scSelectedBatchObj ? scSelectedBatchObj.qty_remaining : 0
-  const [scCountedQty, setScCountedQty] = useState<string>(String(scSystemQty))
-
-  useEffect(() => {
-    setScCountedQty(String(scSystemQty))
-  }, [scSystemQty])
+  const derivedBatches: Array<{ batch_no: string; qty_remaining: number; expiry_date?: string }> = []
+  const [scBatch, setScBatch] = useState('')
+  const scSelectedBatchObj: { batch_no: string; qty_remaining: number; expiry_date?: string } | undefined = undefined
+  const scSystemQty = 0
+  const [scCountedQty, setScCountedQty] = useState<string>('0')
 
   const [scReason, setScReason] = useState('Routine Cycle Count')
   const [scNotes, setScNotes] = useState('')
@@ -129,12 +98,14 @@ export function RecordFormDrawer({
 
   // Product Form State
   const [prodName, setProdName] = useState('')
+  const [prodNameAr, setProdNameAr] = useState('')
   const [prodCategory, setProdCategory] = useState('Cardiovascular')
   const [prodStandardPack, setProdStandardPack] = useState('30 tablets / box')
   const [prodPrice, setProdPrice] = useState('')
   const [priceTouched, setPriceTouched] = useState(false)
   const [priceError, setPriceError] = useState<string | null>(null)
   const [genericError, setGenericError] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
   const [dbCategories, setDbCategories] = useState<ProductCategoryItem[]>([])
 
   useEffect(() => {
@@ -202,7 +173,17 @@ export function RecordFormDrawer({
   }
 
   const handleSave = async () => {
+    if (saving) return
     setGenericError(null)
+    setSaving(true)
+    try {
+      await handleSaveInner()
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleSaveInner = async () => {
 
     if (isDoctor) {
       if (!docName.trim()) {
@@ -232,8 +213,6 @@ export function RecordFormDrawer({
         relationshipStatus: 'Regular',
       }
 
-      addCustomer(newCustomer)
-
       try {
         await crmService.createHcp({
           full_name: docName.trim(),
@@ -242,9 +221,12 @@ export function RecordFormDrawer({
           phone: docPhone.trim() || undefined,
         })
       } catch (err) {
-        console.warn('Backend HCP create sync error:', err)
+        const msg = showErrorToast(err, 'Failed to add doctor')
+        setGenericError(msg)
+        return
       }
 
+      emitDataChanged('clients', 'dashboard')
       onSave(`Doctor ${newCustomer.name} added successfully`)
       return
     }
@@ -261,35 +243,23 @@ export function RecordFormDrawer({
       }
 
       try {
-        addProduct({
+        const autoCode = `PRD-${Date.now().toString().slice(-4)}`
+        const matchedCategory = dbCategories.find(
+          (c) => c.name.toLowerCase() === prodCategory.toLowerCase() || c.id === prodCategory
+        )
+        const resolvedNameAr = prodNameAr.trim() || prodName.trim()
+        await productService.createProduct({
+          code: autoCode,
           name: prodName.trim(),
-          category: prodCategory,
-          standardPack: prodStandardPack.trim() || 'Standard pack',
+          name_ar: resolvedNameAr,
+          category_id: matchedCategory?.id,
+          standard_pack: prodStandardPack.trim() || 'Standard pack',
           price: Number(prodPrice),
-          role,
-          userName: currentUser?.name || 'Admin',
         })
-
-        // Also persist directly to real PostgreSQL backend
-        try {
-          const autoCode = `PRD-${Date.now().toString().slice(-4)}`
-          const matchedCategory = dbCategories.find(
-            (c) => c.name.toLowerCase() === prodCategory.toLowerCase() || c.id === prodCategory
-          )
-          await productService.createProduct({
-            code: autoCode,
-            name: prodName.trim(),
-            category_id: matchedCategory?.id,
-            standard_pack: prodStandardPack.trim() || 'Standard pack',
-            price: Number(prodPrice),
-          })
-        } catch (backendErr) {
-          console.warn('Backend product creation warning:', backendErr)
-        }
 
         onSave(`Product ${prodName.trim()} added successfully`)
       } catch (err: any) {
-        setGenericError(err.message || 'Failed to add product')
+        setGenericError(err?.message || 'Failed to add product')
       }
       return
     }
@@ -300,8 +270,7 @@ export function RecordFormDrawer({
         return
       }
 
-      const classVal = validateCustomerClassification(pharmacyClassification)
-      if (!classVal.valid) {
+      if (!['Class A', 'Class B', 'Class C', 'A', 'B', 'C'].includes(pharmacyClassification.trim())) {
         setGenericError(lang === 'ar' ? 'التصنيف مطلوب' : 'Classification is required')
         return
       }
@@ -326,8 +295,6 @@ export function RecordFormDrawer({
         relationshipStatus: 'Regular',
       }
 
-      addCustomer(newPharmacy)
-
       try {
         await crmService.createHco({
           name: pharmacyName.trim(),
@@ -339,50 +306,18 @@ export function RecordFormDrawer({
           phone: pharmacyPhone.trim() || undefined,
         })
       } catch (err) {
-        console.warn('Backend HCO create sync error:', err)
+        const msg = showErrorToast(err, 'Failed to add pharmacy')
+        setGenericError(msg)
+        return
       }
 
+      emitDataChanged('clients', 'dashboard')
       onSave(`Pharmacy ${newPharmacy.name} added successfully`)
       return
     }
 
     if (isStockCount) {
-      const counted = Number(scCountedQty)
-      if (isNaN(counted) || counted < 0 || !Number.isInteger(counted)) {
-        setGenericError('Counted quantity must be a non-negative whole integer')
-        return
-      }
-
-      if (!scBatch) {
-        setGenericError('Batch number is required')
-        return
-      }
-
-      const variance = counted - scSystemQty
-      const today = new Date().toISOString().slice(0, 10)
-      const actorName = currentUser?.name || 'Admin'
-
-      if (variance !== 0) {
-        addStockMovement({
-          productName: scProduct,
-          batchNumber: scBatch,
-          quantity: variance,
-          type: 'adjustment',
-          date: today,
-          repName: actorName,
-          reason: `Stock count audit: ${scReason}`,
-          notes: scNotes || `Variance of ${variance > 0 ? '+' : ''}${variance} units reconciled during physical count at ${scWarehouse}`,
-        })
-      }
-
-      addAuditLog({
-        action: 'Stock Count Reconciled',
-        actor: actorName,
-        time: 'Just now',
-        details: `Physical count for ${scProduct} (Batch ${scBatch}) at ${scWarehouse}: Counted ${counted}, System ${scSystemQty}, Variance ${variance >= 0 ? '+' : ''}${variance}`,
-      })
-
-      onSave(`Stock count saved: ${scProduct} (Batch ${scBatch})`)
+      setGenericError(lang === 'ar' ? 'استخدم صفحة المخزون لتسجيل التسويات المخزنية' : 'Use the Stock page to record inventory adjustments.')
       return
     }
 
@@ -394,16 +329,17 @@ export function RecordFormDrawer({
     <StandardModal
       isOpen={isOpen}
       onClose={onClose}
+      closeDisabled={saving}
       kicker="NEW RECORD"
       title={title}
       size="md"
       error={genericError}
       footer={
         <>
-          <Button variant="secondary" type="button" onClick={onClose}>
+          <Button variant="secondary" type="button" onClick={onClose} disabled={saving}>
             Cancel
           </Button>
-          <Button variant="primary" type="button" onClick={handleSave}>
+          <Button variant="primary" type="button" onClick={handleSave} loading={saving} disabled={saving}>
             <Check data-icon="inline-start" /> Save record
           </Button>
         </>
@@ -434,13 +370,11 @@ export function RecordFormDrawer({
             </label>
             <label>
               Region
-              <select value={docRegion} onChange={(e) => setDocRegion(e.target.value)}>
-                {EGYPT_REGIONS.map((r) => (
-                  <option key={r.id} value={r.name_en}>
-                    {lang === 'ar' ? `${r.name_ar} (${r.governorate_ar})` : `${r.name_en} (${r.governorate_en})`}
-                  </option>
-                ))}
-              </select>
+              <CreatableRegionCombobox
+                value={docRegion}
+                onChange={setDocRegion}
+                testId="add-doctor-region-combobox"
+              />
             </label>
             <label>
               Classification *
@@ -642,6 +576,15 @@ export function RecordFormDrawer({
                 autoFocus
               />
             </label>
+            <label className="full">
+              Arabic name (optional)
+              <input
+                placeholder="مثال: بيفاتو (defaults to English name if empty)"
+                value={prodNameAr}
+                onChange={(e) => setProdNameAr(e.target.value)}
+                dir="rtl"
+              />
+            </label>
             <label>
               Category
               <select value={prodCategory} onChange={(e) => setProdCategory(e.target.value)}>
@@ -779,13 +722,11 @@ export function RecordFormDrawer({
 
             <label>
               Region
-              <select value={pharmacyRegion} onChange={(e) => setPharmacyRegion(e.target.value)}>
-                {EGYPT_REGIONS.map((r) => (
-                  <option key={r.id} value={r.name_en}>
-                    {lang === 'ar' ? `${r.name_ar} (${r.governorate_ar})` : `${r.name_en} (${r.governorate_en})`}
-                  </option>
-                ))}
-              </select>
+              <CreatableRegionCombobox
+                value={pharmacyRegion}
+                onChange={setPharmacyRegion}
+                testId="add-pharmacy-region-combobox"
+              />
             </label>
 
             <label>

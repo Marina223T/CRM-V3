@@ -27,6 +27,9 @@ from fastapi import HTTPException, status
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
+from app.models.cash_in import CashReceiptAllocation
+from app.models.hco import HCO
+from app.models.inventory import Batch, StockBalance, StockMovement
 from app.models.invoice import Invoice, InvoiceLine
 from app.models.ocr_document import (
     InvoiceDocument,
@@ -37,8 +40,13 @@ from app.models.ocr_document import (
 from app.models.sell_in import SellInOrder
 from app.models.sell_out import Distributor, DistributorWarehouse
 from app.models.user import User
+from app.models.warehouse import Warehouse
+from app.schemas.inventory import StockMovementIssueCreate
+from app.schemas.invoice import InvoiceVoidRequest
 from app.services.audit_service import log_action
 from app.services.document_validation_service import DocumentValidationService
+from app.services.inventory_service import InventoryService
+from app.services.invoice_service import InvoiceService, _next_invoice_number
 from app.services.ocr_engine import ExtractedInvoiceData, OCREngine
 
 logger = logging.getLogger("navigen.document_intake")
@@ -165,7 +173,7 @@ class DocumentIntakeService:
                 can_inspect_dup = False
             elif (
                 uploader
-                and uploader.role in ("business_unit_manager", "first_line_manager", "bum", "flm")
+                and uploader.role in ("business_unit_manager", "first_line_manager")
                 and dup_owner
                 and uploader.business_unit
                 and dup_owner.business_unit
@@ -258,8 +266,8 @@ class DocumentIntakeService:
             bg_db.close()
 
     @classmethod
-    def recover_interrupted_jobs(cls, db: Session) -> int:
-        """On startup, mark jobs left in pending/running longer than 2x OCR_TIMEOUT_SECONDS as interrupted."""
+    def recover_interrupted_jobs(cls, db: Session, include_recent: bool = False) -> int:
+        """Mark jobs left in pending/running as interrupted and move their docs to failed so a human can retry."""
         from datetime import timedelta
         from app.core.config import settings
 
@@ -272,7 +280,7 @@ class DocumentIntakeService:
             ref_time = job.started_at or job.created_at
             if ref_time and ref_time.tzinfo is None:
                 ref_time = ref_time.replace(tzinfo=timezone.utc)
-            if ref_time and ref_time > cutoff:
+            if not include_recent and ref_time and ref_time > cutoff:
                 continue
             job.job_status = "interrupted"
             job.error_message = "Job interrupted by server restart."
@@ -330,6 +338,7 @@ class DocumentIntakeService:
         db.add(job)
         db.commit()
 
+        prev_notified_at = (doc.extra_fields or {}).get("manager_review_notified_at")
         start_time = time.time()
         try:
             with open(doc.file_path, "rb") as f:
@@ -379,6 +388,25 @@ class DocumentIntakeService:
                 doc.current_account_balance = inv.current_balance
                 doc.overall_confidence = None
                 doc.raw_text = raw_inv.model_dump_json().replace("\x00", "")
+                doc.raw_extraction = {
+                    "engine_name": job.ocr_engine,
+                    "engine_version": model_name,
+                    "preprocessing": {
+                        "mime_type": doc.mime_type,
+                        "external": True,
+                        "backend": settings.OCR_BACKEND,
+                    },
+                    "page_count": doc.page_count,
+                    "raw_text": doc.raw_text,
+                    "blocks": [
+                        {
+                            "text": getattr(it, "product_name", "") or "",
+                            "label": "line_item",
+                            "bbox": None,
+                        }
+                        for it in (raw_inv.items or [])
+                    ],
+                }
                 doc.extra_fields = {
                     "external_used": True,
                     "external_provider": settings.OCR_BACKEND,
@@ -455,6 +483,12 @@ class DocumentIntakeService:
                 errors_v, warnings_v = DocumentValidationService.validate_and_match(db, doc, lines_to_add)
                 doc.validation_errors = list(dict.fromkeys(val_errors + errors_v))
                 doc.validation_warnings = list(dict.fromkeys(norm_warnings + val_warnings + warnings_v))
+                has_incomplete_lines = any(
+                    ln.quantity is None or ln.unit_price is None or ln.line_total is None
+                    for ln in lines_to_add
+                )
+                if has_incomplete_lines or doc.validation_errors:
+                    doc.extra_fields = {**(doc.extra_fields or {}), "needs_review": True}
                 db.add_all(lines_to_add)
                 doc.status = "needs_review"
                 elapsed_ms = int((time.time() - start_time) * 1000)
@@ -468,7 +502,10 @@ class DocumentIntakeService:
                     actor_id=doc.submitted_by_id,
                     notes=f"invoice_ocr extracted {len(lines_to_add)} line items in {elapsed_ms}ms.",
                 )
+                if prev_notified_at:
+                    doc.extra_fields = {**(doc.extra_fields or {}), "manager_review_notified_at": prev_notified_at}
                 db.commit()
+                cls._notify_managers_for_review(db, doc)
                 return doc
 
             extracted: ExtractedInvoiceData = OCREngine.extract_document(
@@ -518,8 +555,19 @@ class DocumentIntakeService:
                 extra_map["detected_seller_name"] = extracted.seller_name
             doc.extra_fields = extra_map
             doc.raw_text = (extracted.raw_text or "").replace("\x00", "")
+            doc.raw_extraction = getattr(extracted, "raw_extraction", None) or {
+                "engine_name": extracted.engine_used,
+                "engine_version": (extracted.extra_fields or {}).get("engine_version"),
+                "preprocessing": {},
+                "page_count": extracted.page_count,
+                "raw_text": doc.raw_text,
+                "blocks": [],
+            }
             doc.page_count = extracted.page_count
             job.ocr_engine = (extracted.engine_used or settings.OCR_ENGINE)[:50]
+            extra_map["engine_used"] = job.ocr_engine
+            doc.extra_fields = extra_map
+            logger.info("OCR_DOCUMENT_PROCESSED doc_id=%s engine_used=%s", doc.id, job.ocr_engine)
 
             # Clear existing lines if any
             db.query(InvoiceDocumentLine).filter(InvoiceDocumentLine.document_id == doc.id).delete()
@@ -561,14 +609,21 @@ class DocumentIntakeService:
 
             db.add_all(lines_to_add)
 
-            # Status routing: never auto-approve; flag needs_review if errors, low confidence, or validator flagged it
+            # Status routing: never auto-approve; flag needs_review if errors, incomplete lines, low confidence, or validator flagged it
+            has_incomplete_lines = any(
+                ln.quantity is None or ln.unit_price is None or ln.line_total is None
+                for ln in lines_to_add
+            )
             needs_review = (
                 bool((doc.extra_fields or {}).get("needs_review"))
                 or bool(doc.validation_errors)
+                or has_incomplete_lines
                 or doc.overall_confidence is None
                 or float(doc.overall_confidence) < settings.OCR_REVIEW_CONFIDENCE_THRESHOLD
             )
             doc.extra_fields = {**(doc.extra_fields or {}), "needs_review": needs_review}
+            if prev_notified_at:
+                doc.extra_fields = {**doc.extra_fields, "manager_review_notified_at": prev_notified_at}
             doc.status = "needs_review"
 
             # Finalize Job
@@ -585,6 +640,7 @@ class DocumentIntakeService:
                 notes=f"OCR extracted {len(lines_to_add)} line items with {doc.overall_confidence}% confidence in {elapsed_ms}ms.",
             )
             db.commit()
+            cls._notify_managers_for_review(db, doc)
 
         except Exception as e:
             db.rollback()
@@ -620,17 +676,27 @@ class DocumentIntakeService:
             raise HTTPException(status_code=404, detail="Invoice document not found.")
 
         # Permissions check: Only Admin, BUM, or authorized reviewer can approve/reject
-        if reviewer.role not in ["admin", "business_unit_manager", "first_line_manager", "bum", "flm"]:
+        if reviewer.role not in ["admin", "business_unit_manager", "first_line_manager"]:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="You do not have permission to review invoice documents.",
             )
 
         if action == "approve":
+            if doc.posted_at is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Document has already been posted.",
+                )
             if doc.status not in ["needs_review", "extracted"]:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Cannot approve document in '{doc.status}' status.",
+                )
+            if doc.direction not in ("sale", "purchase"):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Document direction ('sale' or 'purchase') is required before approval.",
                 )
             if doc.total_amount is None:
                 raise HTTPException(
@@ -642,9 +708,16 @@ class DocumentIntakeService:
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Cannot approve document with unresolved validation errors: {doc.validation_errors[0]}",
                 )
+            cls._validate_counterparty_for_approval(db, doc)
+            lines = list(doc.lines or [])
+            if not lines:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Cannot approve document without line items.",
+                )
             incomplete_lines = [
                 ln.line_number
-                for ln in (doc.lines or [])
+                for ln in lines
                 if ln.quantity is None or ln.unit_price is None or ln.line_total is None
             ]
             if incomplete_lines:
@@ -652,11 +725,72 @@ class DocumentIntakeService:
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Cannot approve document while line item(s) {incomplete_lines} have incomplete quantity, price, or total.",
                 )
-            if not doc.distributor_id:
+            sum_gross = sum(
+                ((Decimal(str(ln.quantity)) * Decimal(str(ln.unit_price))).quantize(Decimal("0.01")) for ln in lines),
+                Decimal("0.00"),
+            ).quantize(Decimal("0.01"))
+            sum_lines = sum(
+                (Decimal(str(ln.line_total)) for ln in lines),
+                Decimal("0.00"),
+            ).quantize(Decimal("0.01"))
+            discount = (
+                Decimal(str(doc.discount_total)).quantize(Decimal("0.01"))
+                if doc.discount_total is not None
+                else Decimal("0.00")
+            )
+            tax = (
+                Decimal(str(doc.tax_amount)).quantize(Decimal("0.01"))
+                if doc.tax_amount is not None
+                else Decimal("0.00")
+            )
+            if doc.subtotal is not None:
+                printed_subtotal = Decimal(str(doc.subtotal)).quantize(Decimal("0.01"))
+                gross_diff = abs(sum_gross - printed_subtotal)
+                if gross_diff >= Decimal("0.01"):
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=(
+                            f"Cannot approve document: subtotal equation failed "
+                            f"(sum of qty*price {sum_gross} != printed subtotal {printed_subtotal}, "
+                            f"off by {gross_diff})."
+                        ),
+                    )
+                has_line_discounts = abs(sum_gross - sum_lines) >= Decimal("0.01")
+                if has_line_discounts:
+                    expected_net_lines = (printed_subtotal - discount).quantize(Decimal("0.01"))
+                    net_diff = abs(sum_lines - expected_net_lines)
+                    if net_diff >= Decimal("0.01"):
+                        raise HTTPException(
+                            status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=(
+                                f"Cannot approve document: net lines equation failed "
+                                f"(sum of line totals {sum_lines} != subtotal {printed_subtotal} - discount {discount} = {expected_net_lines}, "
+                                f"off by {net_diff})."
+                            ),
+                        )
+                expected_grand = (printed_subtotal - discount + tax).quantize(Decimal("0.01"))
+                grand_formula_desc = f"subtotal {printed_subtotal} - discount {discount} + tax {tax}"
+            else:
+                has_line_discounts = abs(sum_gross - sum_lines) >= Decimal("0.01")
+                if has_line_discounts:
+                    expected_grand = (sum_lines + tax).quantize(Decimal("0.01"))
+                    grand_formula_desc = f"sum of lines {sum_lines} + tax {tax}"
+                else:
+                    expected_grand = (sum_lines - discount + tax).quantize(Decimal("0.01"))
+                    grand_formula_desc = f"sum of lines {sum_lines} - discount {discount} + tax {tax}"
+            invoice_total = Decimal(str(doc.total_amount)).quantize(Decimal("0.01"))
+            grand_diff = abs(expected_grand - invoice_total)
+            if grand_diff >= Decimal("0.01"):
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Cannot approve document: Customer / Distributor account must be matched or selected for financial invoicing and Cash-In.",
+                    detail=(
+                        f"Cannot approve document: grand total equation failed "
+                        f"({grand_formula_desc} = {expected_grand} "
+                        f"!= grand total {invoice_total}, off by {grand_diff})."
+                    ),
                 )
+            if doc.direction == "sale":
+                cls._post_sale_document(db, doc, lines, reviewer)
             doc.status = "approved"
             doc.reviewed_by_id = reviewer.id
             doc.reviewed_at = datetime.now(timezone.utc)
@@ -667,6 +801,9 @@ class DocumentIntakeService:
                 actor_id=reviewer.id,
                 notes="Document extraction approved by reviewer.",
             )
+
+        elif action == "reopen":
+            cls._reopen_document(db, doc, reviewer, reason=rejection_reason)
 
         elif action == "reject":
             if not rejection_reason or not rejection_reason.strip():
@@ -692,10 +829,29 @@ class DocumentIntakeService:
 
         elif action == "retry":
             if doc.status in ("queued", "processing"):
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=f"OCR processing is already '{doc.status}' for this document.",
+                from datetime import timedelta
+                from app.core.config import settings
+                cutoff = datetime.now(timezone.utc) - timedelta(seconds=2 * settings.OCR_TIMEOUT_SECONDS)
+                running_job = (
+                    db.query(OCRProcessingJob)
+                    .filter(
+                        OCRProcessingJob.document_id == doc.id,
+                        OCRProcessingJob.job_status.in_(["pending", "running"]),
+                    )
+                    .first()
                 )
+                ref_time = (running_job.started_at or running_job.created_at) if running_job else None
+                if ref_time and ref_time.tzinfo is None:
+                    ref_time = ref_time.replace(tzinfo=timezone.utc)
+                if running_job and ref_time and ref_time > cutoff:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=f"OCR processing is already '{doc.status}' for this document.",
+                    )
+                if running_job:
+                    running_job.job_status = "interrupted"
+                    running_job.error_message = "Stale job interrupted by user retry."
+                    running_job.completed_at = datetime.now(timezone.utc)
             doc.status = "queued"
             cls._log_review_action(
                 db=db,
@@ -713,6 +869,419 @@ class DocumentIntakeService:
         db.commit()
         db.refresh(doc)
         return doc
+
+    @classmethod
+    def _validate_counterparty_for_approval(cls, db: Session, doc: InvoiceDocument) -> None:
+        """
+        Enforces counterparty rules:
+        - For direction == 'sale', counterparty must be a warehouse (distributor / distributor_warehouse)
+          or a pharmacy (HCO with hco_type == 'pharmacy'). Doctor (HCP) or supplier records are rejected.
+        """
+        ef = doc.extra_fields or {}
+        counterparty_type = str(ef.get("counterparty_type") or "").lower().strip()
+        if doc.direction == "sale":
+            if counterparty_type in ("supplier", "doctor") or ef.get("hcp_id"):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Doctor or supplier records cannot be a sales invoice counterparty.",
+                )
+            if doc.hco_id and not doc.distributor_id and not doc.distributor_warehouse_id:
+                hco = db.query(HCO).filter(HCO.id == doc.hco_id).first()
+                if not hco or hco.hco_type != "pharmacy":
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"Counterparty HCO type '{hco.hco_type if hco else 'unknown'}' is not valid for a sales invoice; must be 'pharmacy' or a warehouse.",
+                    )
+            if doc.hco_id and doc.distributor_id:
+                hco = db.query(HCO).filter(HCO.id == doc.hco_id).first()
+                if hco and hco.hco_type != "pharmacy" and not doc.distributor_warehouse_id:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"Counterparty HCO type '{hco.hco_type}' is not valid for a sales invoice; must be 'pharmacy' or a warehouse.",
+                    )
+            if not doc.distributor_id and not doc.distributor_warehouse_id and not doc.hco_id:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Cannot approve document: Customer / Distributor account must be matched or selected for financial invoicing and Cash-In.",
+                )
+
+    @classmethod
+    def _post_sale_document(
+        cls,
+        db: Session,
+        doc: InvoiceDocument,
+        lines: List[InvoiceDocumentLine],
+        reviewer: User,
+    ) -> None:
+        """
+        Atomically posts a sales invoice on approval inside the caller's transaction:
+        1. Validates product match & batch availability for every line (422 naming failing lines on error).
+        2. Calls InventoryService.issue_stock(..., commit=False) for each line.
+        3. Creates/issues the commercial Invoice receivable with remaining_receivable = total_amount.
+        4. Sets posted_at, posted_by_id, and unique posting_key.
+        """
+        now = datetime.now(timezone.utc)
+        posting_key = f"OCR-POST-{doc.id}-{uuid.uuid4().hex[:8]}"
+
+        source_wh_id = doc.source_warehouse_id
+        if source_wh_id is None:
+            active_whs = db.query(Warehouse).filter(Warehouse.is_active.is_(True)).all()
+            if len(active_whs) == 1:
+                source_wh_id = active_whs[0].id
+            elif len(active_whs) > 1 and lines and lines[0].matched_product_id:
+                bal_wh = (
+                    db.query(StockBalance.warehouse_id)
+                    .join(Warehouse, Warehouse.id == StockBalance.warehouse_id)
+                    .filter(
+                        Warehouse.is_active.is_(True),
+                        StockBalance.product_id == lines[0].matched_product_id,
+                        StockBalance.quantity > Decimal("0.0000"),
+                    )
+                    .first()
+                )
+                if bal_wh:
+                    source_wh_id = bal_wh[0]
+
+        if source_wh_id is None:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Cannot post sales invoice: no active source warehouse resolved for stock deduction.",
+            )
+
+        failing_lines: List[str] = []
+        resolved_issues: List[Tuple[InvoiceDocumentLine, Optional[uuid.UUID]]] = []
+        today = date.today()
+
+        for ln in lines:
+            if ln.matched_product_id is None:
+                failing_lines.append(f"line {ln.line_number} ({ln.product_name or ln.description or 'unnamed'}): unmatched product")
+                continue
+
+            batch_id: Optional[uuid.UUID] = None
+            if ln.batch_number and str(ln.batch_number).strip():
+                batch = (
+                    db.query(Batch)
+                    .filter(Batch.product_id == ln.matched_product_id, Batch.batch_number == str(ln.batch_number).strip())
+                    .first()
+                )
+                if not batch:
+                    failing_lines.append(f"line {ln.line_number}: batch '{ln.batch_number}' not found")
+                    continue
+                if batch.expiry_date <= today:
+                    failing_lines.append(f"line {ln.line_number}: batch '{ln.batch_number}' is expired")
+                    continue
+                batch_id = batch.id
+            else:
+                failing_lines.append(f"line {ln.line_number}: missing batch_number")
+                continue
+            resolved_issues.append((ln, batch_id))
+
+        if failing_lines:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Cannot post sales invoice; failing line(s): {'; '.join(failing_lines)}",
+            )
+
+        for ln, batch_id in resolved_issues:
+            try:
+                InventoryService.record_issue(
+                    db=db,
+                    data=StockMovementIssueCreate(
+                        product_id=ln.matched_product_id,
+                        source_warehouse_id=source_wh_id,
+                        batch_id=batch_id,
+                        quantity=ln.quantity,
+                        reference_number=posting_key,
+                        idempotency_key=f"{posting_key}:L{ln.line_number}",
+                        reason=f"Sales invoice {doc.order_number or doc.document_number} approved",
+                        notes=f"Document {doc.document_number} line {ln.line_number}",
+                    ),
+                    actor=reviewer,
+                    commit=False,
+                )
+            except HTTPException as exc:
+                db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Cannot post sales invoice; line {ln.line_number} stock deduction failed: {exc.detail}",
+                )
+
+        # Create or issue commercial Invoice receivable via InvoiceService.issue_invoice
+        effective_dist_id = doc.distributor_id
+        if not effective_dist_id and doc.distributor_warehouse_id:
+            wh = db.query(DistributorWarehouse).filter(DistributorWarehouse.id == doc.distributor_warehouse_id).first()
+            if wh:
+                effective_dist_id = wh.distributor_id
+
+        inv_dist_id = effective_dist_id
+        inv_hco_id = None if effective_dist_id else doc.hco_id
+
+        if doc.created_draft_invoice_id:
+            inv = db.query(Invoice).filter(Invoice.id == doc.created_draft_invoice_id).with_for_update().first()
+            if not inv:
+                raise HTTPException(status_code=404, detail="Linked draft invoice not found.")
+        else:
+            order_num = doc.order_number or doc.extracted_invoice_number
+            inv_number = _next_invoice_number(db)
+            supply_dt = doc.supply_date or doc.extracted_invoice_date
+            total_amt = Decimal(str(doc.total_amount)).quantize(Decimal("0.01"))
+            subtotal_amt = Decimal(str(doc.subtotal)).quantize(Decimal("0.01")) if doc.subtotal is not None else total_amt
+            discount_amt = Decimal(str(doc.discount_total)).quantize(Decimal("0.01")) if doc.discount_total is not None else Decimal("0.00")
+            tax_amt = Decimal(str(doc.tax_amount)).quantize(Decimal("0.01")) if doc.tax_amount is not None else Decimal("0.00")
+            taxable_amt = Decimal(str(doc.taxable_amount)).quantize(Decimal("0.01")) if doc.taxable_amount is not None else max(Decimal("0.00"), total_amt - tax_amt)
+
+            inv = Invoice(
+                invoice_number=inv_number,
+                order_number=order_num,
+                supplier_id="NAVIGEN_PHARM",
+                supplier_name="Navigen Pharm",
+                supply_date=supply_dt,
+                employee_id=doc.employee_id,
+                employee_name=doc.employee_name,
+                whatsapp=doc.whatsapp,
+                distributor_id=inv_dist_id,
+                hco_id=inv_hco_id,
+                distributor_warehouse_id=doc.distributor_warehouse_id,
+                customer_name=doc.customer_name,
+                previous_account_balance=doc.previous_account_balance,
+                current_account_balance=doc.current_account_balance,
+                source_ocr_document_id=doc.id,
+                issue_date=supply_dt or now.date(),
+                due_date=None,
+                currency=doc.currency or "EGP",
+                status="draft",
+                subtotal=subtotal_amt,
+                discount_amount=discount_amt,
+                taxable_amount=taxable_amt,
+                tax_amount=tax_amt,
+                total_amount=total_amt,
+                credited_amount=Decimal("0.00"),
+                remaining_receivable=total_amt,
+                created_by_id=reviewer.id,
+            )
+            db.add(inv)
+            db.flush()
+            for ln in lines:
+                qty = Decimal(str(ln.quantity))
+                unit_p = Decimal(str(ln.unit_price))
+                line_sub = ln.line_subtotal if ln.line_subtotal is not None else (qty * unit_p).quantize(Decimal("0.01"))
+                line_disc = ln.discount if ln.discount is not None else Decimal("0.00")
+                line_tax = ln.tax_amount if ln.tax_amount is not None else Decimal("0.00")
+                line_tot = Decimal(str(ln.line_total)).quantize(Decimal("0.01"))
+                db.add(
+                    InvoiceLine(
+                        invoice_id=inv.id,
+                        product_id=ln.matched_product_id,
+                        product_name=ln.product_name or ln.description or "Item",
+                        invoiced_package_quantity=qty,
+                        invoiced_quantity=qty,
+                        base_unit=ln.unit_of_measure or "unit",
+                        unit_price=unit_p,
+                        line_subtotal=line_sub,
+                        line_discount=line_disc,
+                        discount_value=ln.discount_value,
+                        discount_type=ln.discount_type,
+                        tax_amount=line_tax,
+                        line_total=line_tot,
+                        batch_number=ln.batch_number,
+                        expiry_date=ln.expiry_date,
+                        location=ln.location,
+                        credited_quantity=Decimal("0.0000"),
+                        credited_amount=Decimal("0.00"),
+                    )
+                )
+            db.flush()
+            doc.created_draft_invoice_id = inv.id
+
+        if inv.status == "draft":
+            InvoiceService.issue_invoice(
+                db=db,
+                invoice_id=inv.id,
+                current_user=reviewer,
+                commit=False,
+            )
+
+        doc.source_warehouse_id = source_wh_id
+        doc.posted_at = now
+        doc.posted_by_id = reviewer.id
+        doc.posting_key = posting_key
+
+    @classmethod
+    def _reopen_document(
+        cls,
+        db: Session,
+        doc: InvoiceDocument,
+        reviewer: User,
+        reason: Optional[str] = None,
+    ) -> None:
+        """
+        Reopens an approved document back to 'needs_review':
+        - Refuses with 409 if any cash receipt allocation exists against the linked invoice.
+        - Removes the linked receivable invoice if no cash allocation exists.
+        - Reverses stock movements matched by doc.posting_key.
+        - Clears posted_at, posted_by_id, posting_key, reviewed_by_id, reviewed_at.
+        """
+        if doc.status != "approved":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Only approved documents can be reopened (current status: '{doc.status}').",
+            )
+
+        if doc.created_draft_invoice_id:
+            inv = db.query(Invoice).filter(Invoice.id == doc.created_draft_invoice_id).with_for_update().first()
+            if inv:
+                if inv.status == "voided":
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Cannot reopen document: linked invoice is already voided.",
+                    )
+                if inv.status == "draft":
+                    doc.created_draft_invoice_id = None
+                    db.flush()
+                    db.delete(inv)
+                    db.flush()
+                elif inv.status in ("issued", "partially_paid", "fully_paid"):
+                    alloc = (
+                        db.query(CashReceiptAllocation)
+                        .filter(CashReceiptAllocation.invoice_id == inv.id)
+                        .first()
+                    )
+                    if alloc:
+                        raise HTTPException(
+                            status_code=status.HTTP_409_CONFLICT,
+                            detail=f"Cannot reopen document: cash receipt allocation exists for invoice {inv.invoice_number} (status: '{inv.status}').",
+                        )
+                    InvoiceService.void_invoice(
+                        db=db,
+                        invoice_id=inv.id,
+                        payload=InvoiceVoidRequest(reason=f"Document {doc.document_number} reopened"),
+                        current_user=reviewer,
+                        commit=False,
+                    )
+                    doc.created_draft_invoice_id = None
+                    db.flush()
+                else:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=f"Cannot reopen document: linked invoice is in '{inv.status}' status.",
+                    )
+            else:
+                doc.created_draft_invoice_id = None
+                db.flush()
+
+        if doc.posting_key:
+            mvs = (
+                db.query(StockMovement)
+                .filter(
+                    StockMovement.reference_number == doc.posting_key,
+                    StockMovement.is_reversed.is_(False),
+                )
+                .all()
+            )
+            for mv in mvs:
+                InventoryService.reverse_movement(
+                    db=db,
+                    movement_id=mv.id,
+                    reason=f"Reopened document {doc.document_number}",
+                    actor=reviewer,
+                    commit=False,
+                )
+
+        doc.status = "needs_review"
+        doc.posted_at = None
+        doc.posted_by_id = None
+        doc.posting_key = None
+        doc.reviewed_by_id = None
+        doc.reviewed_at = None
+        note_suffix = f" Reason: {reason.strip()}" if reason and reason.strip() else ""
+        cls._log_review_action(
+            db=db,
+            document_id=doc.id,
+            action="reopened",
+            actor_id=reviewer.id,
+            notes=f"Approved document reopened to needs_review; posting reversed.{note_suffix}",
+        )
+
+    @classmethod
+    def patch_document_line(
+        cls,
+        db: Session,
+        document_id: uuid.UUID,
+        line_id: uuid.UUID,
+        updates: Dict[str, Any],
+        reviewer: User,
+    ) -> InvoiceDocumentLine:
+        """
+        Updates a single OCR document line, including manual product_id selection.
+        Marks manually matched lines so DocumentValidationService._match_products never overwrites them.
+        """
+        if reviewer.role not in ["admin", "business_unit_manager", "first_line_manager"]:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You do not have permission to edit invoice document lines.",
+            )
+        doc = db.query(InvoiceDocument).filter(InvoiceDocument.id == document_id).first()
+        if not doc:
+            raise HTTPException(status_code=404, detail="Invoice document not found.")
+        if doc.status not in ["needs_review", "extracted"]:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Cannot edit lines of document in '{doc.status}' status.",
+            )
+        line = (
+            db.query(InvoiceDocumentLine)
+            .filter(InvoiceDocumentLine.id == line_id, InvoiceDocumentLine.document_id == document_id)
+            .first()
+        )
+        if not line:
+            raise HTTPException(status_code=404, detail="Invoice document line not found.")
+
+        prod_id = updates.get("product_id") or updates.get("matched_product_id")
+        if prod_id is not None:
+            from app.models.product import Product
+            prod_uuid = cls._coerce_uuid(prod_id)
+            prod = db.query(Product).filter(Product.id == prod_uuid).first()
+            if not prod:
+                raise HTTPException(status_code=404, detail="Product not found.")
+            prev_val = str(line.matched_product_id) if line.matched_product_id else None
+            line.matched_product_id = prod.id
+            line.match_confidence = Decimal("100.00")
+            line.is_manually_corrected = True
+            ln_ex = dict(line.extra_fields or {})
+            ln_ex["manually_matched"] = True
+            ln_ex.pop("suggested_product_match", None)
+            ln_ex.pop("suggested_product_matches", None)
+            if isinstance(ln_ex.get("cell_warnings"), dict):
+                ln_ex["cell_warnings"].pop("product_name", None)
+            line.extra_fields = ln_ex
+            cls._log_review_action(
+                db=db,
+                document_id=doc.id,
+                action="corrected",
+                field_name=f"line[{line.line_number}].matched_product_id",
+                previous_value=prev_val,
+                new_value=str(prod.id),
+                actor_id=reviewer.id,
+                notes="Manual product_id override by reviewer.",
+            )
+
+        for field_name in ("description", "product_name", "product_code", "batch_number", "location", "unit_of_measure"):
+            if field_name in updates:
+                setattr(line, field_name, updates[field_name])
+        for dec_field in ("quantity", "unit_price", "discount", "discount_value", "tax_amount", "line_total"):
+            if dec_field in updates:
+                setattr(line, dec_field, cls._coerce_decimal(updates[dec_field]))
+        if "expiry_date" in updates:
+            line.expiry_date = cls._coerce_date(updates["expiry_date"])
+
+        db.flush()
+        curr_lines = list(doc.lines or [])
+        cls._revalidate_after_corrections(db, doc, curr_lines)
+        db.commit()
+        db.refresh(line)
+        return line
 
     @classmethod
     def _coerce_date(cls, val: Any) -> Optional[date]:
@@ -760,7 +1329,7 @@ class DocumentIntakeService:
         doc.supplier_name = "Navigen Pharm"
         doc.seller_name = "Navigen Pharm"
 
-        uuid_fields = {"employee_id", "distributor_id", "hco_id", "distributor_warehouse_id"}
+        uuid_fields = {"employee_id", "distributor_id", "hco_id", "distributor_warehouse_id", "source_warehouse_id"}
         date_fields = {"supply_date", "extracted_invoice_date"}
         dec_fields = {
             "subtotal",
@@ -773,6 +1342,8 @@ class DocumentIntakeService:
         header_fields = [
             "order_number",
             "extracted_invoice_number",
+            "direction",
+            "source_warehouse_id",
             "supply_date",
             "extracted_invoice_date",
             "employee_id",
@@ -1025,8 +1596,38 @@ class DocumentIntakeService:
         fc = dict(doc.field_confidences or {})
         if doc.total_amount is not None and "total_amount" not in fc:
             fc["total_amount"] = 95.0
+        if (doc.order_number or doc.extracted_invoice_number) and "order_number" not in fc:
+            fc["order_number"] = 95.0
+        if (doc.distributor_id is not None or doc.hco_id is not None) and "buyer_name" not in fc:
+            fc["buyer_name"] = 95.0
+
+        cleaned_extra = dict(doc.extra_fields or {})
+        low_crit = list(cleaned_extra.get("low_confidence_critical_fields") or [])
+        if doc.total_amount is not None:
+            low_crit = [f for f in low_crit if not str(f).startswith("total_amount")]
+            if isinstance(cleaned_extra.get("money_disagreement_flags"), dict):
+                mflags = dict(cleaned_extra["money_disagreement_flags"])
+                mflags.pop("total_amount", None)
+                if mflags:
+                    cleaned_extra["money_disagreement_flags"] = mflags
+                else:
+                    cleaned_extra.pop("money_disagreement_flags", None)
+        if doc.order_number or doc.extracted_invoice_number:
+            low_crit = [f for f in low_crit if not (str(f).startswith("order_number") or str(f).startswith("invoice_number"))]
+            cleaned_extra.pop("order_number_review_flag", None)
+        if doc.distributor_id is not None or doc.hco_id is not None:
+            low_crit = [f for f in low_crit if not (str(f).startswith("buyer_name") or str(f).startswith("customer_name"))]
+            cleaned_extra.pop("suggested_customer_match", None)
+        cleaned_extra["low_confidence_critical_fields"] = low_crit
+
         doc_adapter = SimpleNamespace(
             lines=line_adapters,
+            order_number=doc.order_number,
+            invoice_number=doc.extracted_invoice_number,
+            customer_name=doc.customer_name,
+            buyer_name=doc.buyer_name,
+            supply_date=doc.supply_date,
+            invoice_date=doc.extracted_invoice_date,
             total_amount=doc.total_amount,
             subtotal=doc.subtotal,
             discount_total=doc.discount_total,
@@ -1034,7 +1635,7 @@ class DocumentIntakeService:
             additional_charges=doc.additional_charges,
             field_confidences=fc,
             overall_confidence=doc.overall_confidence if doc.overall_confidence is not None else Decimal("85.00"),
-            extra_fields=dict(doc.extra_fields or {}),
+            extra_fields=cleaned_extra,
             validation_errors=[],
             validation_warnings=[],
         )
@@ -1045,9 +1646,14 @@ class DocumentIntakeService:
         doc.validation_warnings = list(dict.fromkeys((doc_adapter.validation_warnings or []) + warnings))
         doc.overall_confidence = doc_adapter.overall_confidence
         merged_extra = dict(doc_adapter.extra_fields or {})
+        has_incomplete_lines = any(
+            ln.quantity is None or ln.unit_price is None or ln.line_total is None
+            for ln in curr_lines
+        )
         merged_extra["needs_review"] = (
             bool(merged_extra.get("needs_review"))
             or bool(doc.validation_errors)
+            or has_incomplete_lines
             or float(doc.overall_confidence or 0) < settings.OCR_REVIEW_CONFIDENCE_THRESHOLD
         )
         doc.extra_fields = merged_extra
@@ -1168,7 +1774,7 @@ class DocumentIntakeService:
             employee_name=doc.employee_name,
             whatsapp=doc.whatsapp,
             distributor_id=effective_dist_id,
-            hco_id=hco_id or doc.hco_id,
+            hco_id=None if effective_dist_id else (hco_id or doc.hco_id),
             distributor_warehouse_id=effective_wh_id,
             customer_name=doc.customer_name or dist.name,
             previous_account_balance=doc.previous_account_balance,
@@ -1260,7 +1866,7 @@ class DocumentIntakeService:
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Representatives can only delete their own unapproved intake documents.",
             )
-        if actor.role in ("business_unit_manager", "first_line_manager", "bum", "flm") and actor.business_unit:
+        if actor.role in ("business_unit_manager", "first_line_manager") and actor.business_unit:
             submitter = db.query(User).filter(User.id == doc.submitted_by_id).first()
             if submitter and submitter.business_unit != actor.business_unit:
                 raise HTTPException(
@@ -1334,7 +1940,7 @@ class DocumentIntakeService:
                 if os.path.commonpath([abs_target, abs_root]) == abs_root and os.path.isfile(abs_target):
                     os.remove(abs_target)
                     file_removed = True
-            except Exception as exc:
+            except OSError as exc:
                 logger.warning(f"Post-delete file cleanup skipped for {doc_number}: {exc}")
 
         return {
@@ -1368,3 +1974,150 @@ class DocumentIntakeService:
             actor_id=actor_id,
         )
         db.add(log)
+
+    @classmethod
+    def _notify_managers_for_review(cls, db: Session, doc: InvoiceDocument) -> List[str]:
+        """
+        Notify the submitting rep's first-line manager (via users.manager_id)
+        and business-unit manager (via users.business_unit) when a document
+        enters 'needs_review'. Never crashes on missing managers or SMTP errors,
+        and logs every skipped or failed delivery.
+        """
+        from app.core.config import settings
+        from app.services.email_service import EmailDeliveryError, EmailService
+
+        if (doc.extra_fields or {}).get("manager_review_notified_at"):
+            logger.info(
+                "Skipping duplicate manager review notification for document %s (already notified at %s).",
+                doc.id,
+                doc.extra_fields.get("manager_review_notified_at"),
+            )
+            return []
+
+        submitter = db.query(User).filter(User.id == doc.submitted_by_id).first()
+        if not submitter or submitter.role != "rep":
+            logger.info(
+                "Skipping manager review notification for document %s: submitter %s has role '%s' (not 'rep').",
+                doc.id,
+                doc.submitted_by_id,
+                submitter.role if submitter else None,
+            )
+            return []
+
+        recipients_by_id: Dict[uuid.UUID, User] = {}
+
+        if submitter.manager_id:
+            flm = (
+                db.query(User)
+                .filter(User.id == submitter.manager_id, User.is_active.is_(True))
+                .first()
+            )
+            if flm and flm.email:
+                recipients_by_id[flm.id] = flm
+            else:
+                logger.warning(
+                    "Rep %s (%s) manager_id=%s did not resolve to an active user with email for document %s.",
+                    submitter.id,
+                    submitter.full_name,
+                    submitter.manager_id,
+                    doc.id,
+                )
+        else:
+            logger.warning(
+                "Rep %s (%s) has no manager_id configured for document %s.",
+                submitter.id,
+                submitter.full_name,
+                doc.id,
+            )
+
+        if submitter.business_unit:
+            bums = (
+                db.query(User)
+                .filter(
+                    User.role == "business_unit_manager",
+                    User.business_unit == submitter.business_unit,
+                    User.is_active.is_(True),
+                )
+                .all()
+            )
+            if not bums:
+                logger.warning(
+                    "No active business_unit_manager found for business_unit='%s' (rep %s, document %s).",
+                    submitter.business_unit,
+                    submitter.id,
+                    doc.id,
+                )
+            for bum in bums:
+                if bum.email:
+                    recipients_by_id[bum.id] = bum
+        else:
+            logger.warning(
+                "Rep %s (%s) has no business_unit configured for document %s.",
+                submitter.id,
+                submitter.full_name,
+                doc.id,
+            )
+
+        if not recipients_by_id:
+            logger.warning(
+                "No manager recipients resolved for rep %s (document %s); review notification not sent.",
+                submitter.id,
+                doc.id,
+            )
+            return []
+
+        document_ref = (
+            doc.order_number
+            or doc.extracted_invoice_number
+            or doc.document_number
+            or str(doc.id)
+        )
+        amount_display = (
+            f"{doc.total_amount} {doc.currency or 'EGP'}"
+            if doc.total_amount is not None
+            else "Unresolved"
+        )
+        review_url = f"{settings.FRONTEND_URL}/ocr-invoices/{doc.id}"
+
+        sent_emails: List[str] = []
+        failed_errors: List[str] = []
+        for manager in recipients_by_id.values():
+            try:
+                EmailService.send_invoice_review_notification(
+                    to_email=manager.email,
+                    manager_name=manager.full_name or "Manager",
+                    rep_name=submitter.full_name or submitter.email,
+                    document_ref=document_ref,
+                    document_id=str(doc.id),
+                    amount_display=amount_display,
+                    review_url=review_url,
+                )
+                sent_emails.append(manager.email)
+            except EmailDeliveryError as exc:
+                logger.warning(
+                    "Failed to send manager review email for document %s to %s: %s",
+                    doc.id,
+                    EmailService._mask_email(manager.email),
+                    exc,
+                )
+                failed_errors.append(str(exc))
+
+        if sent_emails:
+            doc.extra_fields = {
+                **(doc.extra_fields or {}),
+                "manager_review_notified_at": datetime.now(timezone.utc).isoformat(),
+            }
+            db.commit()
+        elif failed_errors:
+            warnings = list(doc.validation_warnings or [])
+            msg = "Manager email notification could not be delivered (SMTP unconfigured or failed)."
+            if msg not in warnings:
+                warnings.append(msg)
+            doc.validation_warnings = warnings
+            doc.extra_fields = {
+                **(doc.extra_fields or {}),
+                "manager_notification_error": failed_errors[0],
+            }
+            db.commit()
+
+        return sent_emails

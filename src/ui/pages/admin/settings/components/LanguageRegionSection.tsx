@@ -2,8 +2,7 @@
 
 import { Languages, Calendar, Coins, Check, ArrowRightLeft } from 'lucide-react'
 import { useT, type Language } from '@/lib/i18n'
-import { useStore } from '@/data/mock/store'
-import { settingsStore, updatePreferences } from '@/data/mock/settings'
+import { useUserPreferences, updatePreferences } from '@/lib/preferences/userPreferences'
 
 export interface LanguageRegionSectionProps {
   onAction?: (msg: string) => void
@@ -11,7 +10,7 @@ export interface LanguageRegionSectionProps {
 
 export function LanguageRegionSection({ onAction }: LanguageRegionSectionProps) {
   const { t, lang, setLang } = useT()
-  const prefs = useStore(settingsStore)
+  const prefs = useUserPreferences()
 
   const handleLanguageChange = (newLang: Language) => {
     if (newLang !== lang) {

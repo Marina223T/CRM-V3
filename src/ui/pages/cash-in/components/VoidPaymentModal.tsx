@@ -6,7 +6,7 @@ import { Button } from '@/ui/design-system/components/Button'
 import { StandardModal } from '@/ui/design-system/components/Modal'
 import { useT } from '@/lib/i18n'
 import { formatCurrency } from '@/lib/format'
-import type { PaymentRecord } from '@/data/mock/cash-in'
+import type { PaymentRecord } from '@/types/domain'
 
 export interface VoidPaymentModalProps {
   payment: PaymentRecord | null

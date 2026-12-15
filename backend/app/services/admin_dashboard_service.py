@@ -403,37 +403,27 @@ def get_product_commercial_matrix(
 
     prod_ids = [p.id for p in products]
 
-    # 2. Sell-In delivered quantities & values in period
-    net_factor = case(
-        (SellInOrder.subtotal > 0, SellInOrder.total_amount / SellInOrder.subtotal),
-        else_=Decimal("1"),
-    )
+    # 2. Sell-In quantities & values in period (Source of Truth: confirmed Invoices net of credits)
     si_q = (
         select(
-            SellInDispatchLine.product_id,
-            func.coalesce(func.sum(SellInDispatchLine.delivered_quantity), Decimal("0.00")).label("deliv_qty"),
+            InvoiceLine.product_id,
+            func.coalesce(func.sum(InvoiceLine.invoiced_quantity - InvoiceLine.credited_quantity), Decimal("0.00")).label("deliv_qty"),
             func.coalesce(
-                func.sum(
-                    SellInDispatchLine.delivered_quantity
-                    * (SellInOrderLine.line_total / SellInOrderLine.ordered_quantity)
-                    * net_factor
-                ),
+                func.sum(InvoiceLine.line_total - InvoiceLine.credited_amount),
                 Decimal("0.00"),
             ).label("deliv_val"),
         )
-        .select_from(SellInDispatchLine)
-        .join(SellInDispatch, SellInDispatch.id == SellInDispatchLine.dispatch_id)
-        .join(SellInOrder, SellInOrder.id == SellInDispatch.order_id)
-        .join(SellInOrderLine, SellInOrderLine.id == SellInDispatchLine.order_line_id)
+        .select_from(InvoiceLine)
+        .join(Invoice, Invoice.id == InvoiceLine.invoice_id)
         .where(
             and_(
-                SellInDispatch.status.in_(["delivered", "partially_delivered"]),
-                cast(SellInDispatch.dispatch_date, Date) >= start_date,
-                cast(SellInDispatch.dispatch_date, Date) <= end_date,
-                SellInDispatchLine.product_id.in_(prod_ids),
+                Invoice.status.in_(ELIGIBLE_INVOICE_STATUSES),
+                Invoice.issue_date >= start_date,
+                Invoice.issue_date <= end_date,
+                InvoiceLine.product_id.in_(prod_ids),
             )
         )
-        .group_by(SellInDispatchLine.product_id)
+        .group_by(InvoiceLine.product_id)
     )
     si_rows = {r.product_id: (Decimal(str(r.deliv_qty)), Decimal(str(r.deliv_val))) for r in db.execute(si_q).all()}
 
@@ -623,14 +613,10 @@ def get_action_center_counts(db: Session) -> AdminDashboardActionCenter:
         select(func.count(User.id)).where(User.approval_status == "pending")
     ).scalar() or 0
 
-    # Scheduled or unapproved visit plans/visits awaiting review
+    # Visit plans awaiting manager approval
+    from app.models.visit_plan import VisitPlan
     pending_plans = db.execute(
-        select(func.count(Visit.id)).where(
-            and_(
-                Visit.status == "scheduled",
-                Visit.planned_date >= datetime.now(timezone.utc),
-            )
-        )
+        select(func.count(VisitPlan.id)).where(VisitPlan.status == "pending")
     ).scalar() or 0
 
     # Expiring batches in next 90 days with active stock
@@ -772,7 +758,7 @@ def get_recent_activities(db: Session) -> List[AdminDashboardRecentActivity]:
     invs = (
         db.execute(
             select(Invoice, Distributor.name.label("dist_name"), User.full_name.label("creator_name"))
-            .join(Distributor, Distributor.id == Invoice.distributor_id)
+            .outerjoin(Distributor, Distributor.id == Invoice.distributor_id)
             .join(User, User.id == Invoice.created_by_id)
             .where(Invoice.status.in_(ELIGIBLE_INVOICE_STATUSES))
             .order_by(Invoice.issue_date.desc(), Invoice.created_at.desc())
@@ -900,10 +886,11 @@ def get_admin_dashboard_metrics(
     top_reps = get_top_reps_leaderboard(db, p_start, p_end)
     recent_acts = get_recent_activities(db)
 
-    # Enterprise Target Quota
+    # Enterprise Target Quota: strictly company-level sales_value targets overlapping the selected period
     company_target_q = select(Target).where(
         and_(
             Target.scope_type == "company",
+            Target.target_type == "sales_value",
             Target.status == "active",
             Target.period_start <= p_end,
             Target.period_end >= p_start,
@@ -918,21 +905,8 @@ def get_admin_dashboard_metrics(
         tgt_amount = float(comp_tgt.target_value)
         quota_pct = round((float(net_rev) / tgt_amount * 100), 1) if tgt_amount > 0 else 0.0
     else:
-        # Fallback to sum of targets or default pacing target
-        sum_targets_q = select(func.coalesce(func.sum(Target.target_value), Decimal("0.00"))).where(
-            and_(
-                Target.status == "active",
-                Target.period_start <= p_end,
-                Target.period_end >= p_start,
-            )
-        )
-        total_targets = Decimal(str(db.execute(sum_targets_q).scalar() or "0.00"))
-        if total_targets > Decimal("0.00"):
-            tgt_amount = float(total_targets)
-            quota_pct = round((float(net_rev) / tgt_amount * 100), 1)
-        else:
-            tgt_amount = None
-            quota_pct = None
+        tgt_amount = None
+        quota_pct = None
 
     enterprise_quota = {
         "target_amount_egp": tgt_amount,

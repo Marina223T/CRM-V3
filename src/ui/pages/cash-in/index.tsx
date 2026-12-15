@@ -16,6 +16,8 @@ import { Toast } from '@/ui/design-system/components/Toast'
 import { useT } from '@/lib/i18n'
 import { formatCurrency } from '@/lib/format'
 import { cashInApi } from '@/lib/cash-in/cash-in-service'
+import { useLiveRefresh } from '@/lib/hooks/use-live-resource'
+import { showSuccessToast } from '@/lib/feedback/mutation-feedback'
 import type { CashInKPIs, CashReceiptRecord, DistributorARSummary } from '@/lib/cash-in/cash-in-service'
 import { RecordCollectionDrawer } from './components/RecordCollectionDrawer'
 import { OutstandingInvoicesView } from './components/OutstandingInvoicesView'
@@ -64,9 +66,8 @@ export default function CashInPage({
   const [toastMessage, setToastMessage] = useState<string | null>(null)
 
   const showToast = (msg: string) => {
-    setToastMessage(msg)
+    showSuccessToast(msg)
     onAction?.(msg)
-    window.setTimeout(() => setToastMessage(null), 4000)
   }
 
   // ── Load KPIs ───────────────────────────────────────────────────────────────
@@ -115,6 +116,12 @@ export default function CashInPage({
     loadReceipts()
     loadDistributorSummary()
   }, [loadKpis, loadReceipts, loadDistributorSummary])
+
+  useLiveRefresh(['cash-in', 'invoices'], () => {
+    void loadKpis()
+    void loadReceipts()
+    void loadDistributorSummary()
+  })
 
   // ── Handlers ────────────────────────────────────────────────────────────────
   const handleReceiptCreated = useCallback((receipt: CashReceiptRecord) => {

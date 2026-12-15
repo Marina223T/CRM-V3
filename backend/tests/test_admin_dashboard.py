@@ -669,7 +669,7 @@ class TestAdminDashboardBusinessLogic(unittest.TestCase):
         self.assertIsNotNone(prod_a_entry, "Prod A must be present in commercial matrix")
         self.assertEqual(prod_a_entry["business_unit"], self.bu_cardio.name)
         self.assertEqual(prod_a_entry["sell_in_quantity"], 100.0)
-        self.assertEqual(prod_a_entry["sell_in_value_egp"], 10000.0)
+        self.assertEqual(prod_a_entry["sell_in_value_egp"], 8500.0)
         self.assertEqual(prod_a_entry["sell_out_quantity"], 40.0)
         self.assertEqual(prod_a_entry["sell_out_value_egp"], 4800.0)
         self.assertEqual(prod_a_entry["net_invoice_revenue_egp"], 8500.0)

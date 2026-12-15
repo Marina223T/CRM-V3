@@ -1,9 +1,18 @@
 'use client'
 
-import { Info, Database, RotateCcw, Cloud, Server, ShieldCheck, CheckCircle2 } from 'lucide-react'
+import { useState } from 'react'
+import { Info, Database, Cloud, Server, ShieldCheck, CheckCircle2, Mail } from 'lucide-react'
 import { Button } from '@/ui/design-system/components/Button'
 import { useT } from '@/lib/i18n'
-import { resetDemoData } from '@/data/mock/store'
+import { showErrorToast, showSuccessToast } from '@/lib/feedback/mutation-feedback'
+
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api/v1'
+
+function getCsrfHeaders(): Record<string, string> {
+  if (typeof document === 'undefined') return {}
+  const match = document.cookie.match(/(?:^|;\s*)navigen_csrf=([^;]+)/)
+  return match ? { 'X-CSRF-Token': decodeURIComponent(match[1]) } : {}
+}
 
 export interface SystemInfoSectionProps {
   onAction?: (msg: string) => void
@@ -11,17 +20,39 @@ export interface SystemInfoSectionProps {
 
 export function SystemInfoSection({ onAction }: SystemInfoSectionProps) {
   const { t, lang } = useT()
+  const [testEmail, setTestEmail] = useState('')
+  const [sendingTest, setSendingTest] = useState(false)
+  const [testResult, setTestResult] = useState<{ kind: 'success' | 'error'; text: string } | null>(null)
 
-  const handleReset = () => {
-    if (
-      window.confirm(
-        lang === 'ar'
-          ? 'هل أنت متأكد من رغبتك في إعادة ضبط بيانات المحاكاة؟ سيتم استعادة كافة السجلات الافتراضية للفواتير والمستودعات والتحصيلات.'
-          : 'Are you sure you want to reset all mock demo data? All invoices, warehouses, and collection payments will revert to seed defaults.',
-      )
-    ) {
-      resetDemoData()
-      onAction?.(lang === 'ar' ? 'تمت إعادة ضبط البيانات الافتراضية بنجاح' : 'Demo data restored to defaults')
+  const handleSendTestEmail = async () => {
+    const target = testEmail.trim()
+    if (!target) {
+      setTestResult({ kind: 'error', text: lang === 'ar' ? 'يرجى إدخال البريد الإلكتروني' : 'Please enter a recipient email address.' })
+      return
+    }
+    setSendingTest(true)
+    setTestResult(null)
+    try {
+      const res = await fetch(`${API_BASE}/admin/email/test`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', ...getCsrfHeaders() },
+        body: JSON.stringify({ to_email: target }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        const errMsg = typeof data?.detail === 'string' ? data.detail : `SMTP test failed (${res.status})`
+        setTestResult({ kind: 'error', text: errMsg })
+        return
+      }
+      const okMsg = `Sent via ${data.provider || 'smtp'} to ${data.recipient || target} (message_id: ${data.message_id || 'ok'})`
+      setTestResult({ kind: 'success', text: okMsg })
+      showSuccessToast(okMsg)
+    } catch (err) {
+      const msg = showErrorToast(err, 'Failed to send test email')
+      setTestResult({ kind: 'error', text: msg })
+    } finally {
+      setSendingTest(false)
     }
   }
 
@@ -76,7 +107,7 @@ export function SystemInfoSection({ onAction }: SystemInfoSectionProps) {
               {lang === 'ar' ? 'محرك التخزين النشط' : 'Storage Engine'}
             </span>
             <strong style={{ fontSize: '14px', color: 'var(--emerald, #10b981)', display: 'block', marginTop: '2px' }}>
-              Reactive Store (localStorage)
+              Backend API (PostgreSQL)
             </strong>
           </div>
 
@@ -182,45 +213,70 @@ export function SystemInfoSection({ onAction }: SystemInfoSectionProps) {
         </div>
       </div>
 
-      {/* Reset Demo Data Maintenance */}
+      {/* SMTP Email Verification Card */}
       <div
         style={{
           padding: '22px',
           borderRadius: '16px',
-          border: '1.5px solid rgba(225, 29, 72, 0.25)',
-          background: 'rgba(225, 29, 72, 0.02)',
+          border: '1px solid var(--border-card, #e2e8f0)',
+          background: 'var(--card-bg, #ffffff)',
           display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: '16px',
+          flexDirection: 'column',
+          gap: '12px',
         }}
       >
-        <div>
-          <strong style={{ fontSize: '15px', color: 'var(--rose, #e11d48)', display: 'block' }}>
-            {t('admin.settings.demoDataTitle')}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          <Mail size={18} style={{ color: 'var(--sky, #0284c7)' }} />
+          <strong style={{ fontSize: '15px', color: 'var(--heading-text)' }}>
+            {lang === 'ar' ? 'اختبار إعدادات البريد الإلكتروني (SMTP)' : 'SMTP Email Configuration Test'}
           </strong>
-          <span style={{ fontSize: '12px', color: 'var(--muted-text)', marginTop: '2px', display: 'block', maxWidth: '480px', lineHeight: 1.45 }}>
-            {t('admin.settings.demoDataDesc')}
-          </span>
         </div>
-
-        <Button
-          variant="secondary"
-          type="button"
-          onClick={handleReset}
-          style={{
-            background: 'rgba(225, 29, 72, 0.08)',
-            borderColor: 'rgba(225, 29, 72, 0.3)',
-            color: 'var(--rose, #e11d48)',
-            fontWeight: 700,
-            height: '40px',
-            padding: '0 18px',
-          }}
-        >
-          <RotateCcw size={15} style={{ marginInlineEnd: '6px' }} />
-          {t('admin.settings.resetDemoButton')}
-        </Button>
+        <span style={{ fontSize: '12.5px', color: 'var(--muted-text)' }}>
+          {lang === 'ar'
+            ? 'أرسل رسالة تجريبية للتحقق من إعدادات خادم البريد الإلكتروني.'
+            : 'Send a live test email via POST /api/v1/admin/email/test to verify your SMTP credentials.'}
+        </span>
+        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
+          <input
+            type="email"
+            value={testEmail}
+            onChange={(e) => setTestEmail(e.target.value)}
+            placeholder="recipient@example.com"
+            style={{
+              flex: '1 1 260px',
+              padding: '9px 12px',
+              borderRadius: '8px',
+              border: '1px solid var(--border-soft)',
+              background: 'var(--surface-raised)',
+              color: 'var(--heading-text)',
+              fontSize: '13px',
+            }}
+          />
+          <Button
+            variant="primary"
+            type="button"
+            onClick={handleSendTestEmail}
+            loading={sendingTest}
+            disabled={sendingTest}
+          >
+            {lang === 'ar' ? 'إرسال بريد تجريبي' : 'Send Test Email'}
+          </Button>
+        </div>
+        {testResult && (
+          <div
+            role={testResult.kind === 'error' ? 'alert' : 'status'}
+            style={{
+              padding: '10px 12px',
+              borderRadius: '8px',
+              fontSize: '12.5px',
+              fontWeight: 600,
+              background: testResult.kind === 'error' ? 'rgba(225, 29, 72, 0.08)' : 'rgba(16, 185, 129, 0.1)',
+              color: testResult.kind === 'error' ? 'var(--rose, #e11d48)' : 'var(--emerald, #059669)',
+            }}
+          >
+            {testResult.text}
+          </div>
+        )}
       </div>
     </div>
   )

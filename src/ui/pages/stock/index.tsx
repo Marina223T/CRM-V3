@@ -22,6 +22,9 @@ import { StockToolbar, type StockFiltersState } from './components/StockToolbar'
 import { StockActionModal, type StockActionType } from './components/StockActionModal'
 import { StockListItem } from './components/StockListItem'
 import { inventoryClient, type StockBalanceItem } from '@/lib/inventory/inventory-service'
+import { productService, type ProductItem } from '@/lib/products/product-service'
+import { useLiveResource } from '@/lib/hooks/use-live-resource'
+import { showSuccessToast } from '@/lib/feedback/mutation-feedback'
 import { useT } from '@/lib/i18n'
 import type { UserRole } from '@/lib/auth/types'
 import type { StockProductRecord } from './mock-data'
@@ -49,11 +52,7 @@ export default function StockPage({
 }: StockPageProps) {
   const { t } = useT()
 
-  const [balances, setBalances] = useState<StockBalanceItem[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
   const [viewMode, setViewMode] = useState<'list' | 'cards'>('cards')
-
   const [searchQuery, setSearchQuery] = useState('')
   const [activeFilters, setActiveFilters] = useState<StockFiltersState>({
     product: 'All products',
@@ -61,35 +60,42 @@ export default function StockPage({
     location: 'All locations',
   })
 
+  const {
+    data: stockBundle,
+    loading,
+    error,
+    reload: fetchBalances,
+  } = useLiveResource(
+    async () => {
+      const [balRes, prodRes] = await Promise.all([
+        inventoryClient.listBalances({
+          search: searchQuery || undefined,
+          stockStatus: activeFilters.expiryStatus !== 'All expiry statuses' ? activeFilters.expiryStatus : undefined,
+          pageSize: 100,
+        }),
+        productService.fetchProducts({
+          activeOnly: true,
+          search: searchQuery || undefined,
+          pageSize: 200,
+        }),
+      ])
+      return { balances: balRes.items, products: prodRes.items }
+    },
+    ['stock', 'warehouses', 'products', 'invoices', 'sell-in'],
+    [searchQuery, activeFilters.expiryStatus],
+    { errorFallback: 'Failed to load stock balances' },
+  )
+
+  const balances = useMemo(() => stockBundle?.balances || [], [stockBundle])
+  const allProducts = useMemo(() => stockBundle?.products || [], [stockBundle])
+
   // Action modal
   const [activeAction, setActiveAction] = useState<StockActionType | null>(null)
   const [toastMessage, setToastMessage] = useState<string | null>(null)
 
   const showToast = (msg: string) => {
-    setToastMessage(msg)
-    window.setTimeout(() => setToastMessage(null), 5000)
+    showSuccessToast(msg)
   }
-
-  const fetchBalances = useCallback(async () => {
-    try {
-      setLoading(true)
-      setError(null)
-      const res = await inventoryClient.listBalances({
-        search: searchQuery || undefined,
-        stockStatus: activeFilters.expiryStatus !== 'All expiry statuses' ? activeFilters.expiryStatus : undefined,
-        pageSize: 100,
-      })
-      setBalances(res.items)
-    } catch (err: any) {
-      setError(err.message || 'Failed to load stock balances')
-    } finally {
-      setLoading(false)
-    }
-  }, [searchQuery, activeFilters.expiryStatus])
-
-  useEffect(() => {
-    fetchBalances()
-  }, [fetchBalances])
 
   // Summary KPIs across current inventory balances
   const kpis = useMemo(() => {
@@ -114,9 +120,9 @@ export default function StockPage({
     }
   }, [balances])
 
-  // Filtered stock based on location and product
+  // Filtered stock based on location and product, including active catalog products with 0 stock
   const displayedStock = useMemo(() => {
-    return balances.filter((item) => {
+    const filteredBalances = balances.filter((item) => {
       if (activeFilters.product !== 'All products' && item.product_name !== activeFilters.product) {
         return false
       }
@@ -125,7 +131,41 @@ export default function StockPage({
       }
       return true
     })
-  }, [balances, activeFilters])
+
+    if (activeFilters.location !== 'All locations' || activeFilters.expiryStatus !== 'All expiry statuses') {
+      return filteredBalances
+    }
+
+    const presentProductIds = new Set(balances.map((b) => b.product_id))
+    const zeroRows: StockBalanceItem[] = allProducts
+      .filter((p: ProductItem) => {
+        if (presentProductIds.has(p.id)) return false
+        if (activeFilters.product !== 'All products' && p.name !== activeFilters.product) return false
+        return true
+      })
+      .map((p: ProductItem) => ({
+        id: `zero-${p.id}`,
+        warehouse_id: '',
+        warehouse_name: 'Unassigned',
+        warehouse_code: '—',
+        product_id: p.id,
+        product_name: p.name,
+        product_code: p.code || '—',
+        product_category: p.category_name || 'Pharmaceutical',
+        batch_id: null,
+        batch_number: null,
+        expiry_date: null,
+        quantity: 0,
+        reserved_quantity: 0,
+        available_quantity: 0,
+        base_unit: 'unit',
+        min_threshold: 0,
+        stock_status: 'out_of_stock' as const,
+        updated_at: p.updated_at,
+      }))
+
+    return [...filteredBalances, ...zeroRows]
+  }, [balances, allProducts, activeFilters])
 
   // Grouped products for Cards view mode
   const groupedProducts = useMemo(() => {
@@ -166,7 +206,7 @@ export default function StockPage({
     })
 
     return Array.from(map.values()).map((p) => {
-      const status = p.expired > 0 ? 'Expired' : p.expiring > 0 ? 'Low stock' : 'Healthy'
+      const status = p.expired > 0 ? 'Expired' : p.expiring > 0 ? 'Low stock' : p.available === 0 ? 'Out of stock' : 'Healthy'
       const totalUnits = p.available + p.reserved
       const stockRecord: StockProductRecord = {
         name: p.product_name,
@@ -533,7 +573,6 @@ export default function StockPage({
         onClose={() => setActiveAction(null)}
         onSuccess={(msg) => {
           showToast(msg)
-          fetchBalances()
         }}
         role={role as any}
         currentUserName={currentUserName}

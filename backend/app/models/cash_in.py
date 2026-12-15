@@ -51,7 +51,13 @@ class CashReceipt(Base):
     distributor_id = Column(
         UUID(as_uuid=True),
         ForeignKey("distributors.id", ondelete="RESTRICT"),
-        nullable=False,
+        nullable=True,
+        index=True,
+    )
+    hco_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("hcos.id", ondelete="RESTRICT"),
+        nullable=True,
         index=True,
     )
 
@@ -101,6 +107,7 @@ class CashReceipt(Base):
 
     # Relationships (selectin to avoid outer-join FOR UPDATE conflicts)
     distributor = relationship("Distributor", foreign_keys=[distributor_id], lazy="selectin")
+    hco = relationship("HCO", foreign_keys=[hco_id], lazy="selectin")
     creator = relationship("User", foreign_keys=[created_by_id], lazy="selectin")
     voider = relationship("User", foreign_keys=[voided_by_id], lazy="selectin")
     allocations = relationship(
@@ -116,6 +123,10 @@ class CashReceipt(Base):
         CheckConstraint("unallocated_amount >= 0", name="chk_receipt_unalloc_nonneg"),
         CheckConstraint("unallocated_amount <= amount", name="chk_receipt_unalloc_lte_amount"),
         CheckConstraint("status != 'confirmed' OR unallocated_amount = 0", name="chk_receipt_confirmed_zero_unalloc"),
+        CheckConstraint(
+            "(distributor_id IS NOT NULL AND hco_id IS NULL) OR (distributor_id IS NULL AND hco_id IS NOT NULL)",
+            name="chk_cash_receipts_exactly_one_counterparty",
+        ),
         Index("ix_cash_receipts_dist_status", "distributor_id", "status"),
         Index("ix_cash_receipts_date", "receipt_date"),
     )

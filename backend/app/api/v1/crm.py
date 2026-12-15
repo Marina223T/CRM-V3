@@ -1,7 +1,7 @@
 import uuid
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -26,6 +26,9 @@ from app.schemas.crm import (
     SpecialtyListResponse,
     SpecialtyResponse,
     SpecialtyUpdate,
+    RegionCreate,
+    RegionListResponse,
+    RegionResponse,
     TerritoryCreate,
     TerritoryListResponse,
     TerritoryResponse,
@@ -210,7 +213,7 @@ def archive_specialty(
 def get_hcos(
     status_filter: Optional[str] = Query("active", alias="status"),
     search: Optional[str] = Query(None),
-    limit: int = Query(100, ge=1, le=500),
+    limit: int = Query(100, ge=1, le=200),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -390,7 +393,7 @@ def get_hcps(
     status_filter: Optional[str] = Query("active", alias="status"),
     specialty: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
-    limit: int = Query(100, ge=1, le=500),
+    limit: int = Query(100, ge=1, le=200),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -455,6 +458,8 @@ def create_hcp(
         city=hcp.city,
         governorate=hcp.governorate,
         address=hcp.address,
+        latitude=float(hcp.latitude) if hcp.latitude is not None else None,
+        longitude=float(hcp.longitude) if hcp.longitude is not None else None,
         phone=hcp.phone,
         email=hcp.email,
         license_number=hcp.license_number,
@@ -466,6 +471,7 @@ def create_hcp(
         associated_hco_count=0,
         created_at=hcp.created_at,
         updated_at=hcp.updated_at,
+        updated_by_id=str(hcp.updated_by_id) if getattr(hcp, "updated_by_id", None) else None,
     )
 
 
@@ -478,6 +484,9 @@ def get_hcp_detail(
     hcp = db.get(HCP, hcp_id)
     if not hcp:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Healthcare Professional not found.")
+    visible_reps = crm_service.get_authorized_rep_ids(db, current_user)
+    if visible_reps is not None and hcp.assigned_rep_id not in visible_reps:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied: Healthcare Professional outside your scope.")
     return HCPResponse(
         id=str(hcp.id),
         full_name=hcp.full_name,
@@ -493,6 +502,8 @@ def get_hcp_detail(
         city=hcp.city,
         governorate=hcp.governorate,
         address=hcp.address,
+        latitude=float(hcp.latitude) if hcp.latitude is not None else None,
+        longitude=float(hcp.longitude) if hcp.longitude is not None else None,
         phone=hcp.phone,
         email=hcp.email,
         license_number=hcp.license_number,
@@ -504,6 +515,7 @@ def get_hcp_detail(
         associated_hco_count=len(hcp.affiliations),
         created_at=hcp.created_at,
         updated_at=hcp.updated_at,
+        updated_by_id=str(hcp.updated_by_id) if getattr(hcp, "updated_by_id", None) else None,
     )
 
 
@@ -531,6 +543,8 @@ def update_hcp(
         city=hcp.city,
         governorate=hcp.governorate,
         address=hcp.address,
+        latitude=float(hcp.latitude) if hcp.latitude is not None else None,
+        longitude=float(hcp.longitude) if hcp.longitude is not None else None,
         phone=hcp.phone,
         email=hcp.email,
         license_number=hcp.license_number,
@@ -542,6 +556,7 @@ def update_hcp(
         associated_hco_count=len(hcp.affiliations),
         created_at=hcp.created_at,
         updated_at=hcp.updated_at,
+        updated_by_id=str(hcp.updated_by_id) if getattr(hcp, "updated_by_id", None) else None,
     )
 
 
@@ -568,6 +583,8 @@ def archive_hcp(
         city=hcp.city,
         governorate=hcp.governorate,
         address=hcp.address,
+        latitude=float(hcp.latitude) if hcp.latitude is not None else None,
+        longitude=float(hcp.longitude) if hcp.longitude is not None else None,
         phone=hcp.phone,
         email=hcp.email,
         license_number=hcp.license_number,
@@ -579,6 +596,7 @@ def archive_hcp(
         associated_hco_count=len(hcp.affiliations),
         created_at=hcp.created_at,
         updated_at=hcp.updated_at,
+        updated_by_id=str(hcp.updated_by_id) if getattr(hcp, "updated_by_id", None) else None,
     )
 
 
@@ -654,7 +672,7 @@ def get_unified_clients(
     assigned_rep_id: Optional[uuid.UUID] = Query(None),
     status_filter: Optional[str] = Query("active", alias="status"),
     search: Optional[str] = Query(None),
-    limit: int = Query(100, ge=1, le=500),
+    limit: int = Query(100, ge=1, le=200),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -671,4 +689,43 @@ def get_unified_clients(
         search=search,
         limit=limit,
         offset=offset,
+    )
+
+
+# ─── Regions ─────────────────────────────────────────────────────────────────
+
+@router.get("/regions", response_model=RegionListResponse)
+def list_regions(
+    search: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    rows = crm_service.list_regions(db, search=search, active_only=True)
+    items = [
+        RegionResponse(
+            id=str(r.id),
+            name=r.name,
+            name_ar=r.name_ar,
+            is_active=r.is_active,
+            created_at=r.created_at,
+        )
+        for r in rows
+    ]
+    return {"items": items, "total": len(items)}
+
+
+@router.post("/regions", response_model=RegionResponse, status_code=status.HTTP_201_CREATED)
+def create_region(
+    payload: RegionCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    reg = crm_service.create_region(db, payload, current_user)
+    db.commit()
+    return RegionResponse(
+        id=str(reg.id),
+        name=reg.name,
+        name_ar=reg.name_ar,
+        is_active=reg.is_active,
+        created_at=reg.created_at,
     )

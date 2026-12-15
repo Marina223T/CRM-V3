@@ -18,6 +18,7 @@ from datetime import date
 from decimal import Decimal
 
 import pymupdf
+import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
@@ -80,7 +81,20 @@ SANITIZED_ARABIC_HTML = """
   <p><b>المورد:</b> شركة الأفق للأدوية</p>
   <p><b>العميل:</b> صيدلية الشفاء</p>
   <hr/>
-  <p>بنادول إكسترا 500   30   360.00   10800.00</p>
+  <table style="width:100%; border-collapse:collapse; text-align:right;" cellpadding="6">
+    <tr>
+      <th>الصنف</th>
+      <th>الكمية</th>
+      <th>السعر</th>
+      <th>الإجمالي</th>
+    </tr>
+    <tr>
+      <td>بنادول إكسترا 500</td>
+      <td>30</td>
+      <td>360.00</td>
+      <td>10800.00</td>
+    </tr>
+  </table>
   <hr/>
   <p><b>الإجمالي:</b> 10800.00</p>
 </div>
@@ -95,10 +109,26 @@ SANITIZED_ENGLISH_HTML = """
   <p><b>Seller:</b> Nile Med Distribution</p>
   <p><b>Buyer:</b> Delta Care Clinic</p>
   <hr/>
-  <pre style="font-family: monospace; font-size: 11px;">
-Amoxicillin 500mg          12    25.00    300.00
-Ibuprofen 400mg             8    15.00    120.00
-  </pre>
+  <table style="width:100%; border-collapse:collapse; text-align:left;" cellpadding="8">
+    <tr>
+      <th style="width:40%;">Description</th>
+      <th style="width:15%;">Quantity</th>
+      <th style="width:20%;">Unit Price</th>
+      <th style="width:25%;">Line Total</th>
+    </tr>
+    <tr>
+      <td>Amoxicillin 500mg</td>
+      <td>12</td>
+      <td>25.00</td>
+      <td>300.00</td>
+    </tr>
+    <tr>
+      <td>Ibuprofen 400mg</td>
+      <td>8</td>
+      <td>15.00</td>
+      <td>120.00</td>
+    </tr>
+  </table>
   <hr/>
   <p><b>Subtotal:</b> 420.00 EGP</p>
   <p><b>Grand Total:</b> 420.00 EGP</p>
@@ -370,6 +400,7 @@ class TestArabicRTLAndMapping:
                 file_hash=uuid.uuid4().hex,
                 mime_type="image/png",
                 source="website",
+                direction="purchase",
                 status="needs_review",
                 currency="EGP",
                 total_amount=Decimal("8100.00"),

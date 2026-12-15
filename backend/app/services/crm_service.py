@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.models.affiliation import HcpHcoAffiliation
 from app.models.hco import HCO
 from app.models.hcp import HCP
+from app.models.region import Region
 from app.models.specialty import Specialty
 from app.models.territory import Territory, UserTerritoryAssignment
 from app.models.user import User
@@ -509,6 +510,8 @@ def create_hco(db: Session, payload: HCOCreate, user: User) -> HCO:
         city=payload.city.strip() if payload.city else None,
         governorate=payload.governorate.strip() if payload.governorate else None,
         address=payload.address.strip() if payload.address else None,
+        latitude=payload.latitude,
+        longitude=payload.longitude,
         phone=payload.phone.strip() if payload.phone else None,
         email=payload.email.strip().lower() if payload.email else None,
         assigned_rep_id=assigned_id,
@@ -649,6 +652,8 @@ def create_hcp(db: Session, payload: HCPCreate, user: User) -> HCP:
         city=payload.city.strip() if payload.city else None,
         governorate=payload.governorate.strip() if payload.governorate else None,
         address=payload.address.strip() if payload.address else None,
+        latitude=payload.latitude,
+        longitude=payload.longitude,
         phone=payload.phone.strip() if payload.phone else None,
         email=payload.email.strip().lower() if payload.email else None,
         license_number=payload.license_number.strip() if payload.license_number else None,
@@ -656,6 +661,7 @@ def create_hcp(db: Session, payload: HCPCreate, user: User) -> HCP:
         relationship_status=payload.relationship_status,
         notes=payload.notes.strip() if payload.notes else None,
         is_active=True,
+        updated_by_id=user.id,
     )
     db.add(hcp)
     db.flush()
@@ -706,6 +712,10 @@ def update_hcp(db: Session, hcp_id: uuid.UUID, payload: HCPUpdate, user: User) -
         hcp.governorate = payload.governorate.strip() if payload.governorate else None
     if payload.address is not None:
         hcp.address = payload.address.strip() if payload.address else None
+    if payload.latitude is not None:
+        hcp.latitude = payload.latitude
+    if payload.longitude is not None:
+        hcp.longitude = payload.longitude
     if payload.phone is not None:
         hcp.phone = payload.phone.strip() if payload.phone else None
     if payload.email is not None:
@@ -722,6 +732,7 @@ def update_hcp(db: Session, hcp_id: uuid.UUID, payload: HCPUpdate, user: User) -
         hcp.is_active = payload.is_active
 
     hcp.updated_at = _get_utc_now()
+    hcp.updated_by_id = user.id
     db.flush()
 
     log_action(
@@ -747,6 +758,7 @@ def archive_hcp(db: Session, hcp_id: uuid.UUID, user: User) -> HCP:
 
     hcp.is_active = False
     hcp.updated_at = _get_utc_now()
+    hcp.updated_by_id = user.id
     db.flush()
 
     log_action(
@@ -1100,3 +1112,56 @@ def get_unified_clients(
     paged = results[offset : offset + limit]
 
     return {"items": paged, "total": total}
+
+
+# ─── Regions ─────────────────────────────────────────────────────────────────
+
+def normalize_region_name(name: str) -> str:
+    return " ".join(name.strip().split()).casefold()
+
+
+def clean_region_name(name: str) -> str:
+    return " ".join(name.strip().split())
+
+
+def list_regions(db: Session, search: Optional[str] = None, active_only: bool = True) -> list[Region]:
+    q = db.query(Region)
+    if active_only:
+        q = q.filter(Region.is_active == True)
+    if search and search.strip():
+        term = f"%{search.strip()}%"
+        q = q.filter(or_(Region.name.ilike(term), Region.name_ar.ilike(term)))
+    return q.order_by(Region.name.asc()).all()
+
+
+def create_region(db: Session, payload, user: User) -> Region:
+    check_commercial_write_access(user)
+    cleaned = clean_region_name(payload.name)
+    if not cleaned:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Region name cannot be empty.")
+    norm = cleaned.casefold()
+    existing = db.query(Region).filter(Region.normalized_name == norm).first()
+    if existing:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Region '{existing.name}' already exists.",
+        )
+    name_ar = clean_region_name(payload.name_ar) if getattr(payload, "name_ar", None) else None
+    reg = Region(
+        name=cleaned,
+        name_ar=name_ar or None,
+        normalized_name=norm,
+        is_active=True,
+        created_by_id=user.id,
+    )
+    db.add(reg)
+    db.flush()
+    log_action(
+        db=db,
+        action="region_created",
+        actor_id=user.id,
+        target_type="Region",
+        target_id=str(reg.id),
+        new_value={"name": reg.name, "name_ar": reg.name_ar},
+    )
+    return reg

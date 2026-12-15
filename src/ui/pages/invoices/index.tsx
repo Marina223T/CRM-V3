@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useMemo, useState } from 'react'
+import { useLiveResource } from '@/lib/hooks/use-live-resource'
+import { showErrorToast, showSuccessToast } from '@/lib/feedback/mutation-feedback'
 import { FileText, Plus, RefreshCw, AlertCircle, Trash2, Eye } from 'lucide-react'
 import { Button } from '@/ui/design-system/components/Button'
 import { StandardModal } from '@/ui/design-system/components/Modal'
@@ -28,11 +30,26 @@ export default function InvoicesPage({
 }: InvoicesPageProps) {
   const { t, lang } = useT()
 
-  const [invoices, setInvoices] = useState<InvoiceRecord[]>([])
-  const [kpis, setKpis] = useState<InvoiceSummaryKPIs | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const {
+    data: invoiceBundle,
+    loading,
+    error,
+    reload: loadData,
+  } = useLiveResource(
+    async () => {
+      const [invRes, kpiRes] = await Promise.all([
+        invoiceApi.getInvoices({ page_size: 100 }),
+        invoiceApi.getSummaryKPIs(),
+      ])
+      return { invoices: invRes.items || [], kpis: kpiRes }
+    },
+    ['invoices', 'cash-in', 'sell-in', 'stock'],
+    [],
+    { errorFallback: 'Failed to connect to invoice server.' },
+  )
 
+  const invoices = useMemo(() => invoiceBundle?.invoices || [], [invoiceBundle])
+  const kpis = invoiceBundle?.kpis || null
   const [searchQuery, setSearchQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState(filter || 'all')
   const [createModalOpen, setCreateModalOpen] = useState(false)
@@ -43,41 +60,20 @@ export default function InvoicesPage({
   const [deleting, setDeleting] = useState(false)
   const [actionBanner, setActionBanner] = useState<{ kind: 'success' | 'error'; text: string } | null>(null)
 
-  const loadData = async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const [invRes, kpiRes] = await Promise.all([
-        invoiceApi.getInvoices({ page_size: 100 }),
-        invoiceApi.getSummaryKPIs(),
-      ])
-      setInvoices(invRes.items || [])
-      setKpis(kpiRes)
-    } catch (err: any) {
-      console.error('Failed to load invoices:', err)
-      setError(err.message || 'Failed to connect to invoice server.')
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  useEffect(() => {
-    loadData()
-  }, [])
-
   const handleIssueInvoice = async (id: string) => {
     setIssuingId(id)
     setActionBanner(null)
     try {
       await invoiceApi.issueInvoice(id)
-      await loadData()
       if (selectedInvoice && selectedInvoice.id === id) {
         const updated = await invoiceApi.getInvoice(id)
         setSelectedInvoice(updated)
       }
+      showSuccessToast('Invoice issued successfully.')
       setActionBanner({ kind: 'success', text: 'Invoice issued successfully.' })
     } catch (err: any) {
-      setActionBanner({ kind: 'error', text: err.message || 'Failed to issue invoice.' })
+      const msg = showErrorToast(err, 'Failed to issue invoice.')
+      setActionBanner({ kind: 'error', text: msg })
     } finally {
       setIssuingId(null)
     }

@@ -136,7 +136,7 @@ def _resolve_authorized_rep_ids(
 
 
 def _assert_report_access(current_user: User, report_name: str) -> None:
-    """Marketing Manager is restricted only to marketing-authorized reports."""
+    """Enforce report-level RBAC (e.g. financial reports restricted to admin/managers; marketing_manager scoped)."""
     if current_user.role == "marketing_manager":
         allowed = ("sales_distribution", "inventory")
         if report_name not in allowed:
@@ -144,6 +144,11 @@ def _assert_report_access(current_user: User, report_name: str) -> None:
                 status_code=403,
                 detail=f"Marketing Manager is not authorized to access '{report_name}' report.",
             )
+    if report_name == "financial" and current_user.role not in ("admin", "business_unit_manager", "first_line_manager"):
+        raise HTTPException(
+            status_code=403,
+            detail="Field representatives are not authorized to access financial reports.",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -526,6 +531,40 @@ def get_visits_medical_report(
             )
         )
 
+    from app.models.visit_plan import VisitPlan, VisitPlanItem
+
+    plan_q = (
+        select(
+            func.count(VisitPlanItem.id).label("planned_total"),
+            func.count(VisitPlanItem.id).filter(VisitPlanItem.status == "completed").label("planned_completed"),
+        )
+        .select_from(VisitPlanItem)
+        .join(VisitPlan, VisitPlan.id == VisitPlanItem.plan_id)
+        .where(VisitPlan.status == "approved")
+    )
+    if allowed_rep_ids is not None:
+        plan_q = plan_q.where(VisitPlan.rep_id.in_(allowed_rep_ids))
+    if params.start_date:
+        plan_q = plan_q.where(VisitPlanItem.planned_date >= params.start_date.date())
+    if params.end_date:
+        plan_q = plan_q.where(VisitPlanItem.planned_date <= params.end_date.date())
+    p_row = db.execute(plan_q).one()
+    planned_total = int(p_row.planned_total or 0)
+    planned_completed = int(p_row.planned_completed or 0)
+    plan_adherence = (
+        (Decimal(str(planned_completed)) / Decimal(str(planned_total))) * Decimal("100")
+        if planned_total > 0
+        else None
+    )
+    unplanned_q = select(func.count(Visit.id)).where(Visit.is_unplanned.is_(True))
+    if allowed_rep_ids is not None:
+        unplanned_q = unplanned_q.where(Visit.rep_id.in_(allowed_rep_ids))
+    if params.start_date:
+        unplanned_q = unplanned_q.where(Visit.planned_date >= params.start_date)
+    if params.end_date:
+        unplanned_q = unplanned_q.where(Visit.planned_date <= params.end_date)
+    unplanned_cnt = int(db.execute(unplanned_q).scalar() or 0)
+
     completion_rate = None
     if total_visits > 0:
         completion_rate = (Decimal(str(completed_visits)) / Decimal(str(total_visits))) * Decimal("100")
@@ -539,6 +578,10 @@ def get_visits_medical_report(
         hcp_coverage_count=len(unique_hcps),
         hco_coverage_count=len(unique_hcos),
         total_samples_distributed=total_samples,
+        planned_visits_count=planned_total,
+        completed_planned_visits_count=planned_completed,
+        unplanned_visits_count=unplanned_cnt,
+        plan_adherence_pct=plan_adherence,
     )
 
     return VisitsMedicalReportResponse(

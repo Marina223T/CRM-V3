@@ -5,6 +5,7 @@ export interface BottomSheetProps {
   onClose: () => void
   children: ReactNode
   className?: string
+  closeOnBackdrop?: boolean
 }
 
 export function BottomSheet({
@@ -12,11 +13,12 @@ export function BottomSheet({
   onClose,
   children,
   className = '',
+  closeOnBackdrop = false,
 }: BottomSheetProps) {
   if (!isOpen) return null
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" onClick={closeOnBackdrop ? onClose : undefined}>
       <div
         className={`bottom-sheet-panel ${className}`}
         onClick={(e) => e.stopPropagation()}

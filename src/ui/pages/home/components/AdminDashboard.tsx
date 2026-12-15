@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
+import { useLiveRefresh } from '@/lib/hooks/use-live-resource'
 import {
   TrendingUp,
   Award,
@@ -627,6 +628,10 @@ export function AdminDashboard({
     loadData(dateRange)
   }, [dateRange])
 
+  useLiveRefresh(['dashboard', 'visit-plans', 'budgets', 'invoices', 'sell-in', 'sell-out', 'cash-in', 'targets', 'visits', 'stock', 'clients', 'products', 'users', 'warehouses'], () => {
+    void loadData(dateRange)
+  })
+
   // Area Trend Chart data points from backend pacing trend
   const revenueTrendPoints = useMemo(() => {
     if (!dashboardData?.pacing_trend?.length) {
@@ -875,7 +880,13 @@ export function AdminDashboard({
         <DarkHeroCard
           badge={isAr ? 'نسبة الهدف' : 'Quota Attainment'}
           title={isAr ? 'تحقيق الأهداف الكلية' : 'Enterprise Quota'}
-          amount={`${quota?.achievement_pct ?? 0}%`}
+          amount={
+            quota?.achievement_pct != null
+              ? `${quota.achievement_pct}%`
+              : isAr
+              ? 'لا يوجد هدف للشركة'
+              : 'No company target set'
+          }
           subtitle={
             isAr
               ? `${quota?.active_reps_count ?? 0} مندوب ميداني نشط عبر الجمهورية`
@@ -884,7 +895,11 @@ export function AdminDashboard({
           progressPct={quota?.achievement_pct ?? 0}
           footerLeft={isAr ? 'حالة الأداء' : 'Enterprise Pace'}
           footerRight={
-            (quota?.achievement_pct ?? 0) >= 100
+            quota?.achievement_pct == null
+              ? isAr
+                ? 'غير محدد'
+                : 'Unconfigured'
+              : quota.achievement_pct >= 100
               ? isAr
                 ? 'متجاوز للمستهدف'
                 : 'Exceeding Quota'

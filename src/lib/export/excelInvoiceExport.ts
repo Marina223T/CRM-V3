@@ -5,8 +5,8 @@
  */
 
 import ExcelJS from 'exceljs'
-import type { StoredInvoice } from '@/data/mock/invoices'
-import type { ExtractedInvoiceData } from '@/lib/ocr/mockOcrService'
+import type { StoredInvoice } from '@/types/domain'
+import type { ExtractedInvoiceData } from '@/lib/ocr/invoice-helpers'
 
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 

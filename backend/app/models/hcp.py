@@ -7,6 +7,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Numeric,
     Text,
 )
 from sqlalchemy.dialects.postgresql import UUID
@@ -41,6 +42,8 @@ class HCP(Base):
     city = Column(Text, nullable=True)
     governorate = Column(Text, nullable=True)
     address = Column(Text, nullable=True)
+    latitude = Column(Numeric(10, 7), nullable=True)
+    longitude = Column(Numeric(10, 7), nullable=True)
     phone = Column(Text, nullable=True)
     email = Column(Text, nullable=True)
     license_number = Column(Text, nullable=True)
@@ -66,6 +69,7 @@ class HCP(Base):
         default=lambda: datetime.now(timezone.utc),
         onupdate=lambda: datetime.now(timezone.utc),
     )
+    updated_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
 
     # Relationships
     specialty = relationship("Specialty", back_populates="hcps")

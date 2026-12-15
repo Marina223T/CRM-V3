@@ -291,3 +291,20 @@ class TestTableUnderstanding(unittest.TestCase):
         parsed = OCREngine._parse_invoice_text(raw_text, [90.0])
         self.assertEqual(parsed.customer_name, "مخزن الرحمة ميت غمر لتجارة الأدوية")
         self.assertEqual(parsed.employee_name, "د/ شيرين على محمد حسن")
+
+    def test_adjacent_item_token_merged_across_right_boundary(self):
+        # Exact bounding boxes & text from DOC-20261214-ECDBCC01 line 1:
+        # item column [524.5, 622.5], unit_price column [622.5, 703.0]
+        tokens = [
+            OCRToken("الكمية", 428.0, 478.0, 700.0, 725.0, 712.5, 95.0, 1),
+            OCRToken("الصنف", 540.0, 607.0, 700.0, 725.0, 712.5, 95.0, 1),
+            OCRToken("السعر", 638.0, 688.0, 700.0, 725.0, 712.5, 95.0, 1),
+            OCRToken("115", 428.0, 478.0, 758.0, 781.0, 769.5, 95.0, 1),
+            OCRToken("قرص30 ", 540.0, 616.0, 760.0, 783.0, 771.5, 82.92, 1),
+            OCRToken("بيفاتو", 616.0, 651.0, 762.0, 779.0, 770.5, 95.36, 1),
+        ]
+        res = extract_table_rows(tokens)
+        self.assertEqual(len(res.rows), 1)
+        row = res.rows[0]
+        self.assertEqual(row.joined_text("item"), "بيفاتو قرص30")
+        self.assertNotIn("unit_price", row.cells)

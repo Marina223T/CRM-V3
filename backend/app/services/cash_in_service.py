@@ -26,6 +26,7 @@ from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Session
 
 from app.models.cash_in import CashReceipt, CashReceiptAllocation
+from app.models.hco import HCO
 from app.models.invoice import Invoice, CreditNote
 from app.models.sell_out import Distributor
 from app.models.user import User
@@ -81,7 +82,7 @@ def _accessible_distributor_ids(db: Session, current_user: User) -> Optional[Lis
 
     if current_user.role == "rep":
         q = q.filter(or_(Inv.created_by_id == current_user.id, Inv.employee_id == current_user.id))
-    elif current_user.role in ("flm", "bum"):
+    elif current_user.role in ("first_line_manager", "business_unit_manager"):
         # Get all reps in this region
         reps_q = db.query(User.id).filter(
             User.role == "rep",
@@ -98,6 +99,8 @@ def _accessible_distributor_ids(db: Session, current_user: User) -> Optional[Lis
                 Inv.created_by_id == current_user.id,
             )
         )
+    else:
+        return []
 
     return [row[0] for row in q.all()]
 
@@ -114,15 +117,17 @@ def _enrich_receipt(receipt: CashReceipt) -> Dict[str, Any]:
             "invoice_id": str(a.invoice_id),
             "invoice_number": inv.invoice_number if inv else None,
             "order_number": (inv.order_number or inv.invoice_number) if inv else None,
-            "distributor_id": str(inv.distributor_id) if inv else None,
+            "distributor_id": str(inv.distributor_id) if (inv and inv.distributor_id) else None,
             "allocated_amount": a.allocated_amount,
             "created_at": a.created_at,
         })
     return {
         "id": str(receipt.id),
         "receipt_number": receipt.receipt_number,
-        "distributor_id": str(receipt.distributor_id),
+        "distributor_id": str(receipt.distributor_id) if receipt.distributor_id else None,
         "distributor_name": receipt.distributor.name if receipt.distributor else None,
+        "hco_id": str(receipt.hco_id) if receipt.hco_id else None,
+        "hco_name": receipt.hco.name if receipt.hco else None,
         "receipt_date": receipt.receipt_date,
         "currency": receipt.currency,
         "amount": receipt.amount,
@@ -178,20 +183,25 @@ class CashInService:
             if dup:
                 return _enrich_receipt(dup)
 
-        # Verify distributor
-        distributor = db.query(Distributor).filter(
-            Distributor.id == payload.distributor_id
-        ).first()
-        if not distributor:
-            raise HTTPException(status_code=404, detail="Distributor not found.")
-
-        # Scope check
+        # Verify counterparty (either distributor_id OR hco_id)
         accessible = _accessible_distributor_ids(db, current_user)
-        if accessible is not None and payload.distributor_id not in accessible:
-            raise HTTPException(
-                status_code=403,
-                detail="You do not have permission to record payments for this distributor.",
-            )
+        if payload.distributor_id is not None:
+            distributor = db.query(Distributor).filter(
+                Distributor.id == payload.distributor_id
+            ).first()
+            if not distributor:
+                raise HTTPException(status_code=404, detail="Distributor not found.")
+            if accessible is not None and payload.distributor_id not in accessible:
+                raise HTTPException(
+                    status_code=403,
+                    detail="You do not have permission to record payments for this distributor.",
+                )
+        elif payload.hco_id is not None:
+            hco = db.query(HCO).filter(HCO.id == payload.hco_id).first()
+            if not hco:
+                raise HTTPException(status_code=404, detail="HCO / Pharmacy not found.")
+        else:
+            raise HTTPException(status_code=400, detail="Either distributor_id or hco_id is required.")
 
         if not payload.allocations:
             raise HTTPException(status_code=400, detail="At least one invoice allocation is required.")
@@ -237,13 +247,21 @@ class CashInService:
                     detail=f"Invoice {al.invoice_id} not found.",
                 )
 
-            # Cross-distributor protection
-            if inv.distributor_id != payload.distributor_id:
+            # Cross-counterparty protection
+            if payload.distributor_id is not None and inv.distributor_id != payload.distributor_id:
                 raise HTTPException(
                     status_code=400,
                     detail=(
                         f"Invoice {inv.invoice_number} belongs to a different distributor. "
                         "Cross-distributor payment allocation is not permitted."
+                    ),
+                )
+            if payload.hco_id is not None and inv.hco_id != payload.hco_id:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"Invoice {inv.invoice_number} belongs to a different HCO / Pharmacy. "
+                        "Cross-counterparty payment allocation is not permitted."
                     ),
                 )
 
@@ -267,6 +285,7 @@ class CashInService:
             id=receipt_id,
             receipt_number=_next_receipt_number(db),
             distributor_id=payload.distributor_id,
+            hco_id=payload.hco_id,
             receipt_date=payload.receipt_date,
             currency="EGP",
             amount=payload.amount,
@@ -309,7 +328,8 @@ class CashInService:
             new_value={
                 "receipt_number": receipt.receipt_number,
                 "amount": str(payload.amount),
-                "distributor_id": str(payload.distributor_id),
+                "distributor_id": str(payload.distributor_id) if payload.distributor_id else None,
+                "hco_id": str(payload.hco_id) if payload.hco_id else None,
                 "allocations": [
                     {"invoice_id": str(a.invoice_id), "amount": str(a.allocated_amount)}
                     for a in payload.allocations
@@ -358,7 +378,7 @@ class CashInService:
 
         # Scope check
         accessible = _accessible_distributor_ids(db, current_user)
-        if accessible is not None and receipt.distributor_id not in accessible:
+        if accessible is not None and receipt.distributor_id is not None and receipt.distributor_id not in accessible:
             raise HTTPException(
                 status_code=403,
                 detail="You do not have permission to void this receipt.",
@@ -468,7 +488,7 @@ class CashInService:
             raise HTTPException(status_code=404, detail="Cash receipt not found.")
 
         accessible = _accessible_distributor_ids(db, current_user)
-        if accessible is not None and receipt.distributor_id not in accessible:
+        if accessible is not None and receipt.distributor_id is not None and receipt.distributor_id not in accessible:
             raise HTTPException(status_code=403, detail="You do not have access to this receipt.")
 
         return _enrich_receipt(receipt)

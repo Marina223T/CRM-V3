@@ -438,3 +438,74 @@ export async function fetchAdminDashboardData(
   return await res.json()
 }
 
+
+export interface BackendAuditLogItem {
+  id: number
+  actor_id: string | null
+  actor_name: string
+  actor_email: string | null
+  actor_role: string | null
+  action: string
+  entity_type: string | null
+  entity_id: string | null
+  before: Record<string, unknown> | null
+  after: Record<string, unknown> | null
+  ip_address: string | null
+  created_at: string | null
+}
+
+export interface AuditLogsListResult {
+  items: BackendAuditLogItem[]
+  total: number
+  page: number
+  page_size: number
+  total_pages: number
+}
+
+export interface AuditLogsQueryParams {
+  actor_id?: string
+  action?: string
+  entity_type?: string
+  start_date?: string
+  end_date?: string
+  search?: string
+  sort_by?: 'created_at' | 'action' | 'entity_type'
+  sort_dir?: 'asc' | 'desc'
+  page?: number
+  page_size?: number
+}
+
+export async function fetchAuditLogs(params?: AuditLogsQueryParams): Promise<AuditLogsListResult> {
+  const q = new URLSearchParams()
+  if (params?.actor_id) q.set('actor_id', params.actor_id)
+  if (params?.action) q.set('action', params.action)
+  if (params?.entity_type) q.set('entity_type', params.entity_type)
+  if (params?.start_date) q.set('start_date', params.start_date)
+  if (params?.end_date) q.set('end_date', params.end_date)
+  if (params?.search) q.set('search', params.search)
+  if (params?.sort_by) q.set('sort_by', params.sort_by)
+  if (params?.sort_dir) q.set('sort_dir', params.sort_dir)
+  if (params?.page) q.set('page', String(params.page))
+  if (params?.page_size) q.set('page_size', String(params.page_size))
+
+  const res = await fetch(`${API_BASE}/admin/audit-logs?${q.toString()}`, {
+    method: 'GET',
+    credentials: 'include',
+  })
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}))
+    throw new Error(err.detail || 'Failed to fetch audit logs')
+  }
+  return res.json()
+}
+
+export function getAuditLogsExportUrl(params?: AuditLogsQueryParams): string {
+  const q = new URLSearchParams()
+  if (params?.actor_id) q.set('actor_id', params.actor_id)
+  if (params?.action) q.set('action', params.action)
+  if (params?.entity_type) q.set('entity_type', params.entity_type)
+  if (params?.start_date) q.set('start_date', params.start_date)
+  if (params?.end_date) q.set('end_date', params.end_date)
+  if (params?.search) q.set('search', params.search)
+  return `${API_BASE}/admin/audit-logs/export?${q.toString()}`
+}

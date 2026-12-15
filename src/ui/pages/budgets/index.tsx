@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useEffect, useCallback } from 'react'
 import {
   Wallet,
   Plus,
@@ -22,19 +22,14 @@ import { Toast } from '@/ui/design-system/components/Toast'
 import { EmptyState } from '@/ui/design-system/components/EmptyState'
 import { useT } from '@/lib/i18n'
 import { formatCurrency, formatDate } from '@/lib/format'
-import { useStore } from '@/data/mock/store'
 import {
-  budgetsStore,
-  expensesStore,
-  approveExpense,
-  rejectExpense,
-  calculateBudgetMetrics,
-  getBudgetAlerts,
-  getSpendingByEmployee,
-  getSpendingByCategory,
-  getSpendingByTerritory,
-  type ExpenseRecord,
-} from '@/data/mock/budgets'
+  fetchBudgetsOverview,
+  apiVoidBudgetExpense,
+  type ApiBudgetOverview,
+} from '@/lib/budgets/budgets-service'
+import { useLiveRefresh } from '@/lib/hooks/use-live-resource'
+import { showErrorToast } from '@/lib/feedback/mutation-feedback'
+import type { ExpenseRecord } from '@/types/domain'
 import { CreateBudgetDrawer } from './components/CreateBudgetDrawer'
 import { RecordExpenseDrawer } from './components/RecordExpenseDrawer'
 
@@ -48,10 +43,73 @@ export default function BudgetsPage({
   currentUserName = 'Alex Morgan',
 }: BudgetsPageProps) {
   const { lang } = useT()
-  const isManager = role === 'admin'
+  const isManager = role === 'admin' || role === 'business_unit_manager'
 
-  const budgets = useStore(budgetsStore)
-  const expenses = useStore(expensesStore)
+  const [overview, setOverview] = useState<ApiBudgetOverview | null>(null)
+
+  const loadOverview = useCallback(async () => {
+    try {
+      const data = await fetchBudgetsOverview()
+      setOverview(data)
+    } catch (err) {
+      showErrorToast(err, lang === 'ar' ? 'تعذر تحميل الميزانيات' : 'Failed to load budgets')
+    }
+  }, [lang])
+
+  useEffect(() => {
+    let active = true
+    fetchBudgetsOverview()
+      .then((data) => {
+        if (active) setOverview(data)
+      })
+      .catch((err) => {
+        if (active) showErrorToast(err, lang === 'ar' ? 'تعذر تحميل الميزانيات' : 'Failed to load budgets')
+      })
+    return () => {
+      active = false
+    }
+  }, [role, loadOverview, lang])
+
+  useLiveRefresh(['budgets'], loadOverview)
+
+  const budgets = useMemo(
+    () =>
+      (overview?.budgets || []).map((b) => ({
+        id: b.id,
+        name: b.name,
+        category: b.category,
+        type: (b.scope_type === 'rep' ? 'employee' : b.scope_type === 'territory' ? 'territory' : b.scope_type === 'business_unit' ? 'activity' : 'company') as 'employee' | 'territory' | 'activity' | 'company',
+        targetEntity: b.scope_id || 'Company',
+        allocatedAmount: Number(b.amount_allocated),
+        spent: Number(b.spent_amount),
+        remaining: Number(b.remaining_amount),
+        pctUsed: Number(b.pct_used),
+        period: `${b.period_start} – ${b.period_end}`,
+        notes: undefined as string | undefined,
+        status: b.status,
+      })),
+    [overview]
+  )
+  const expenses = useMemo(
+    () =>
+      (overview?.recent_expenses || []).map((e) => ({
+        id: e.id,
+        budgetId: e.budget_id,
+        budgetName: e.budget_name || '',
+        employeeName: e.created_by_name || 'User',
+        territory: '',
+        category: e.category,
+        amount: Number(e.amount),
+        date: e.expense_date,
+        description: e.description,
+        notes: e.void_reason || '',
+        rejectionReason: e.void_reason || undefined,
+        relatedVisitClient: e.reference_id || undefined,
+        attachmentName: undefined as string | undefined,
+        status: (e.status === 'voided' ? 'Rejected' : 'Approved') as 'Pending' | 'Approved' | 'Rejected',
+      })),
+    [overview]
+  )
 
   const [activeTab, setActiveTab] = useState<'allocation' | 'expenses' | 'reports'>('allocation')
   const [createBudgetOpen, setCreateBudgetOpen] = useState(false)
@@ -72,8 +130,28 @@ export default function BudgetsPage({
   }
 
   // Dashboard Aggregates
-  const metrics = useMemo(() => calculateBudgetMetrics(), [budgets, expenses])
-  const alerts = useMemo(() => getBudgetAlerts(), [budgets, expenses])
+  const metrics = useMemo(
+    () => ({
+      totalAllocated: Number(overview?.total_allocated || 0),
+      totalSpent: Number(overview?.total_spent || 0),
+      remainingBudget: Number(overview?.total_remaining || 0),
+      utilizationPct: Number(overview?.pct_used || 0),
+      pendingExpenses: 0,
+    }),
+    [overview]
+  )
+  const alerts = useMemo(
+    () =>
+      budgets
+        .filter((b) => b.pctUsed >= 80)
+        .map((b) => ({
+          id: b.id,
+          budgetId: b.id,
+          severity: (b.pctUsed >= 100 ? 'critical' : 'warning') as 'critical' | 'warning',
+          message: `${b.name}: ${b.pctUsed}% used`,
+        })),
+    [budgets]
+  )
 
   // Filtered Expenses
   const displayedExpenses = useMemo(() => {
@@ -88,31 +166,27 @@ export default function BudgetsPage({
   }, [expenses, role, currentUserName, expenseStatusFilter])
 
   // Reports data
-  const empSpending = useMemo(() => getSpendingByEmployee(), [expenses])
-  const catSpending = useMemo(() => getSpendingByCategory(), [expenses])
-  const terSpending = useMemo(() => getSpendingByTerritory(), [expenses])
+  const empSpending = useMemo(() => [] as { name: string; total: number }[], [])
+  const catSpending = useMemo(() => [] as { category: string; spent: number }[], [])
+  const terSpending = useMemo(() => [] as { territory: string; spent: number }[], [])
 
-  const handleApproveExpense = (id: string) => {
-    try {
-      approveExpense(id, currentUserName)
-      notify(lang === 'ar' ? 'تمت الموافقة على النفقة بنجاح' : 'Expense approved successfully')
-    } catch (err) {
-      notify((err as Error).message)
-    }
+  const handleApproveExpense = (_id: string) => {
+    notify(lang === 'ar' ? 'النفقات ترحّل مباشرة عند التسجيل' : 'Expenses are posted immediately on creation')
   }
 
-  const handleConfirmReject = () => {
+  const handleConfirmReject = async () => {
     if (!rejectExpenseId) return
     if (!rejectReason.trim()) {
-      setRejectError(lang === 'ar' ? 'سبب الرفض مطلوب' : 'Rejection notes are required')
+      setRejectError(lang === 'ar' ? 'سبب الإلغاء مطلوب' : 'Void reason is required')
       return
     }
     try {
-      rejectExpense(rejectExpenseId, rejectReason.trim(), currentUserName)
+      await apiVoidBudgetExpense(rejectExpenseId, rejectReason.trim())
+      await loadOverview()
       setRejectExpenseId(null)
       setRejectReason('')
       setRejectError(null)
-      notify(lang === 'ar' ? 'تم رفض المطالبة وحفظ السبب' : 'Expense claim rejected with notes')
+      notify(lang === 'ar' ? 'تم إلغاء النفقة وحفظ السبب' : 'Expense voided with reason')
     } catch (err) {
       setRejectError((err as Error).message)
     }
@@ -670,8 +744,8 @@ export default function BudgetsPage({
       <CreateBudgetDrawer
         isOpen={createBudgetOpen}
         onClose={() => setCreateBudgetOpen(false)}
-        onSaved={(newBudget) => {
-          notify(lang === 'ar' ? `تم اعتماد ميزانية ${newBudget.name}` : `Budget ${newBudget.name} created`)
+        onSaved={() => {
+          void loadOverview()
         }}
       />
 
@@ -679,8 +753,9 @@ export default function BudgetsPage({
       <RecordExpenseDrawer
         isOpen={recordExpenseOpen}
         onClose={() => setRecordExpenseOpen(false)}
-        onSaved={(newExp) => {
-          notify(lang === 'ar' ? `تم تسجيل مطالبة ${newExp.amount} ج.م` : `Expense claim of ${newExp.amount} EGP recorded`)
+        budgets={overview?.budgets || []}
+        onSaved={() => {
+          void loadOverview()
         }}
         currentUserName={currentUserName}
       />

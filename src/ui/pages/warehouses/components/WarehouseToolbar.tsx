@@ -38,7 +38,13 @@ export function WarehouseToolbar({
   const filterBtnRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    setDraft(activeFilters)
+    let cancelled = false
+    Promise.resolve().then(() => {
+      if (!cancelled) setDraft(activeFilters)
+    })
+    return () => {
+      cancelled = true
+    }
   }, [activeFilters])
 
   const activeCount =

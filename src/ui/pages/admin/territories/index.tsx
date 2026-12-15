@@ -8,6 +8,8 @@ import { useT } from '@/lib/i18n'
 import { TerritoryGrid } from './components/TerritoryGrid'
 import { TerritoryFormDrawer } from './components/TerritoryFormDrawer'
 import { crmService, type TerritoryItem } from '@/lib/crm/crm-service'
+import { useLiveRefresh } from '@/lib/hooks/use-live-resource'
+import { showSuccessToast } from '@/lib/feedback/mutation-feedback'
 
 export default function AdminTerritoriesPage() {
   const { t, lang } = useT()
@@ -19,8 +21,7 @@ export default function AdminTerritoriesPage() {
   const [toastMessage, setToastMessage] = useState<string | null>(null)
 
   const showToast = (msg: string) => {
-    setToastMessage(msg)
-    window.setTimeout(() => setToastMessage(null), 3500)
+    showSuccessToast(msg)
   }
 
   const loadTerritories = useCallback(async () => {
@@ -39,6 +40,8 @@ export default function AdminTerritoriesPage() {
   useEffect(() => {
     loadTerritories()
   }, [loadTerritories])
+
+  useLiveRefresh(['territories'], loadTerritories)
 
   const handleOpenAdd = () => {
     setSelectedTerritory(null)

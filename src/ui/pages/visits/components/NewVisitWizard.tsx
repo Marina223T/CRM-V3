@@ -24,30 +24,28 @@ import { crmService, type ClientUnifiedItem } from '@/lib/crm/crm-service'
 import { productService, type ProductItem } from '@/lib/products/product-service'
 import { warehouseClient, type WarehouseItem } from '@/lib/inventory/inventory-service'
 import { visitService } from '@/lib/visits/visit-service'
-import { customersStore, updateCustomer, type Customer } from '@/data/mock/customers'
-import { productsStore } from '@/data/mock/products'
-import {
-  batchesStore,
-  stockMovementsStore,
-  addStockMovement,
-  getRepAvailableSampleStock,
-  allocateRepSampleFefo,
-} from '@/data/mock/stockDerived'
-import { visitsStore, addVisit, createJointVisitInvitation, type StoredVisit } from '@/data/mock/visits'
-import {
-  getDoctorClinicLocations,
-  registerDoctorClinicLocation,
-  validateVisitGeofence,
-  recordVisitLocally,
-  type DoctorClinicLocation,
-  type GeofenceValidationResult,
-} from '@/data/mock/locations'
-import { getEligibleDoubleVisitParticipants, type EligibleDoubleVisitParticipant } from '@/data/mock/dataScope'
-import { usersStore } from '@/data/mock/users'
-import { useStore } from '@/data/mock/store'
 import { useT } from '@/lib/i18n'
 import { saveVisitImage } from '@/lib/storage/visitImageDb'
 import type { UserRole } from '@/lib/auth/types'
+
+interface DoctorClinicLocation {
+  clinicId: string
+  clinicName: string
+  latitude: number
+  longitude: number
+  isPrimary?: boolean
+}
+
+interface GeofenceValidationResult {
+  status: 'verified' | 'first_visit_needed' | 'inaccurate_gps' | 'outside_geofence'
+  isWithinGeofence: boolean
+  distanceMeters?: number
+  permittedRadiusMeters?: number
+  maxAccuracyThresholdMeters?: number
+  clinicLocation?: DoctorClinicLocation
+  messageEn: string
+  messageAr: string
+}
 
 export interface NewVisitWizardProps {
   isOpen?: boolean
@@ -92,13 +90,9 @@ export function NewVisitWizard({
   onSave,
   onViewVisit,
   role = 'admin',
-  currentUserName = 'Alex Morgan',
+  currentUserName = '',
 }: NewVisitWizardProps) {
   const { t, lang } = useT()
-  const allCustomers = useStore(customersStore)
-  const catalogProducts = useStore(productsStore)
-  const stockMovements = useStore(stockMovementsStore)
-  const allBatches = useStore(batchesStore)
 
   const reactionOptions = [
     { id: 'interested', emoji: '😍', label: t('visits.new.interested') },
@@ -175,34 +169,23 @@ export function NewVisitWizard({
     }
   }, [initialClientId])
 
-  // Filter active customers (prefer real PostgreSQL CRM HCPs)
+  // Filter active customers from real PostgreSQL CRM HCPs/HCOs
   const activeCustomers = useMemo(() => {
-    if (apiClients.length > 0) {
-      return apiClients.map((c) => ({
-        id: c.id,
-        name: c.name,
-        name_ar: c.name_ar || undefined,
-        specialty: c.specialty || 'General Practitioner',
-        region: c.region || 'Cairo',
-        classification: c.classification || 'Class A',
-        repName: c.rep_name || currentUserName,
-        rep_id: c.rep_id || undefined,
-        last_visit_date: undefined,
-        status: c.status || 'Active',
-        active: c.active,
-        deleted_at: null,
-      }))
-    }
-    const list = allCustomers.filter((c) => !c.deleted_at && c.active !== false && c.status !== 'Inactive')
-    if (role === 'rep') {
-      return list.filter(
-        (c) =>
-          (c.repName && c.repName.toLowerCase() === currentUserName.toLowerCase()) ||
-          (c.rep_id && currentUserName && c.rep_id.toLowerCase().includes(currentUserName.toLowerCase().split(' ')[0]))
-      )
-    }
-    return list
-  }, [apiClients, allCustomers, role, currentUserName])
+    return apiClients.map((c) => ({
+      id: c.id,
+      name: c.name,
+      name_ar: c.name_ar || undefined,
+      specialty: c.specialty || 'General Practitioner',
+      region: c.region || '',
+      classification: c.classification || 'Class A',
+      repName: c.rep_name || currentUserName,
+      rep_id: c.rep_id || undefined,
+      last_visit_date: undefined,
+      status: c.status || 'Active',
+      active: c.active,
+      deleted_at: null,
+    }))
+  }, [apiClients, currentUserName])
 
   const filteredCustomers = useMemo(() => {
     if (!clientSearch.trim()) return activeCustomers
@@ -218,8 +201,8 @@ export function NewVisitWizard({
 
   // Selected client object
   const selectedClient = useMemo(() => {
-    return allCustomers.find((c) => c.id === selectedClientId) || null
-  }, [allCustomers, selectedClientId])
+    return activeCustomers.find((c) => c.id === selectedClientId) || null
+  }, [activeCustomers, selectedClientId])
 
   // Set default next visit date according to classification
   useEffect(() => {
@@ -232,54 +215,17 @@ export function NewVisitWizard({
     }
   }, [selectedClient, nextVisitDate])
 
-  // Available products (prefer PostgreSQL catalog products)
+  // Available products from PostgreSQL catalog
   const productOptions = useMemo(() => {
-    if (apiProducts.length > 0) {
-      return apiProducts.map((p) => p.name)
-    }
-    const names = catalogProducts.map((p) => p.name)
-    if (names.length > 0) return names
-    return [
-      'Bevato',
-      'Naviro D3 50,000 IU',
-      'Naviro D3 10,000 IU',
-      'Naviro D3 Drops',
-      'Navigen Product 5',
-    ]
-  }, [apiProducts, catalogProducts])
+    return apiProducts.map((p) => p.name)
+  }, [apiProducts])
 
-  // Representative consistency: ensure visit records are consistent with selected doctor and rep
   const effectiveRepName = role === 'rep' ? currentUserName : (selectedClient?.repName || currentUserName)
-  const allUsers = useStore(usersStore)
+  const availableJointReps: Array<{ id: string; name: string; role: string; displayLabel?: string; displayLabel_ar?: string }> = []
 
-  // Prevent primary representative from selecting themselves for Double Visit
-  // and load eligible regional participants (same-region Reps, FLMs, and BUMs)
-  const availableJointReps = useMemo(() => {
-    return getEligibleDoubleVisitParticipants(
-      { name: effectiveRepName, role, region: selectedClient?.region },
-      allUsers
-    )
-  }, [effectiveRepName, role, selectedClient?.region, allUsers])
+  const getAvailableSampleStock = (_productName: string) => 0
 
-  // Sample stock available per product for this specific representative from their buffer
-  const getAvailableSampleStock = (productName: string) => {
-    return getRepAvailableSampleStock(
-      effectiveRepName,
-      productName,
-      allBatches,
-      stockMovements
-    )
-  }
-
-  const doctorClinics = useMemo(() => {
-    return selectedClient?.id ? getDoctorClinicLocations(selectedClient.id) : []
-  }, [selectedClient])
-
-  useEffect(() => {
-    if (doctorClinics.length > 0 && !selectedClinicId) {
-      setSelectedClinicId(doctorClinics[0].clinicId)
-    }
-  }, [doctorClinics, selectedClinicId])
+  const doctorClinics: DoctorClinicLocation[] = []
 
   const handleVerifyGps = () => {
     if (typeof window === 'undefined' || !navigator.geolocation) {
@@ -300,31 +246,18 @@ export function NewVisitWizard({
         setCapturedCoords({ latitude: lat, longitude: lng, accuracy: acc })
         setGpsCapturedAt(capturedAt)
 
-        const validation = validateVisitGeofence({
-          customerId: selectedClient?.id || '',
-          clinicId: selectedClinicId || undefined,
-          latitude: lat,
-          longitude: lng,
-          accuracy: acc,
+        const isGoodAccuracy = acc <= 100
+        setGeofenceResult({
+          status: isGoodAccuracy ? 'verified' : 'first_visit_needed',
+          isWithinGeofence: isGoodAccuracy,
+          messageEn: 'Coordinates captured for server-side verification.',
+          messageAr: 'تم التقاط الإحداثيات للتحقق على الخادم.',
         })
-
-        setGeofenceResult(validation)
-
-        if (validation.status === 'verified') {
-          setGpsVerified(true)
-          setGpsStatus('verified')
-          setGpsLocationText(`Verified • ${validation.distanceMeters}m from clinic (±${Math.round(acc)}m)`)
-        } else if (validation.status === 'first_visit_needed') {
-          setGpsVerified(false)
-          setGpsStatus('unverified')
-          setGpsLocationText(
-            `Coordinates captured (${lat.toFixed(4)}°, ${lng.toFixed(4)}°, ±${Math.round(acc)}m) - Target coordinates unavailable; confirm clinic or save with captured GPS`
-          )
-        } else {
-          setGpsVerified(false)
-          setGpsStatus('unverified')
-          setErrorMsg(lang === 'ar' ? validation.messageAr : validation.messageEn)
-        }
+        setGpsVerified(isGoodAccuracy)
+        setGpsStatus(isGoodAccuracy ? 'verified' : 'unverified')
+        setGpsLocationText(
+          `Coordinates captured (${lat.toFixed(4)}°, ${lng.toFixed(4)}°, ±${Math.round(acc)}m)`
+        )
       },
       (err) => {
         setGpsVerifying(false)
@@ -349,33 +282,26 @@ export function NewVisitWizard({
   const handleConfirmClinicLocation = () => {
     if (!capturedCoords || !selectedClient) return
     const clinicName = newClinicName.trim() || `${selectedClient.name} - Clinic`
-    try {
-      const reg = registerDoctorClinicLocation({
-        customerId: selectedClient.id || `c-${Date.now()}`,
-        customerName: selectedClient.name,
-        clinicName,
-        latitude: capturedCoords.latitude,
-        longitude: capturedCoords.longitude,
-        accuracy: capturedCoords.accuracy,
-        confirmedBy: currentUserName,
-      })
-      setSelectedClinicId(reg.clinicId)
-      setGpsVerified(true)
-      setGpsStatus('verified')
-      setGpsLocationText(`Registered & Verified • ${reg.clinicName}`)
-      setGeofenceResult({
-        status: 'verified',
-        isWithinGeofence: true,
-        distanceMeters: 0,
-        permittedRadiusMeters: 100,
-        maxAccuracyThresholdMeters: 50,
-        clinicLocation: reg,
-        messageEn: 'Reference clinic location confirmed and registered.',
-        messageAr: 'تم تأكيد وتسجيل الموقع المرجعي للعيادة بنجاح.',
-      })
-    } catch (err) {
-      setErrorMsg((err as Error).message)
+    const reg: DoctorClinicLocation = {
+      clinicId: `clinic-${Date.now()}`,
+      clinicName,
+      latitude: capturedCoords.latitude,
+      longitude: capturedCoords.longitude,
     }
+    setSelectedClinicId(reg.clinicId)
+    setGpsVerified(true)
+    setGpsStatus('verified')
+    setGpsLocationText(`Coordinates captured • ${reg.clinicName}`)
+    setGeofenceResult({
+      status: 'verified',
+      isWithinGeofence: true,
+      distanceMeters: 0,
+      permittedRadiusMeters: 100,
+      maxAccuracyThresholdMeters: 50,
+      clinicLocation: reg,
+      messageEn: 'Reference clinic coordinates attached.',
+      messageAr: 'تم إرفاق إحداثيات العيادة.',
+    })
   }
 
   const steps = [
@@ -504,49 +430,10 @@ export function NewVisitWizard({
 
     try {
       const now = new Date()
-      const totalSamples = Object.values(samples).reduce((a, b) => a + b, 0)
-      const today = now.toISOString().split('T')[0]
-
-      // Primary reaction
       const firstProduct = selectedProducts[0] || ''
       const firstReactionKey = reactions[firstProduct] || 'interested'
-      const matchedReaction = reactionOptions.find((r) => r.id === firstReactionKey) || reactionOptions[0]
 
-      // 1. Verify sample availability per representative: prevent distributing more
-      // samples than available in the representative's transferred stock buffer.
-      for (const p of selectedProducts) {
-        const qty = samples[p] || 0
-        if (qty > 0) {
-          const avail = getAvailableSampleStock(p)
-          if (qty > avail) {
-            setErrorMsg(
-              `Cannot distribute ${qty} units of ${p}. Only ${avail} units available in representative buffer.`
-            )
-            setIsSaving(false)
-            return
-          }
-        }
-      }
-
-      // 2. Allocate every sample quantity from the representative's buffer
-      // FEFO-sorted batches. If any allocation fails, nothing is persisted.
-      const sampleAllocations = selectedProducts.flatMap((p) => {
-        const qty = samples[p] || 0
-        if (qty <= 0) return []
-        return allocateRepSampleFefo(
-          effectiveRepName,
-          p,
-          qty,
-          allBatches,
-          stockMovements
-        )
-      })
-
-      const selectedJointRep = isDoubleVisit
-        ? availableJointReps.find((r) => r.id === jointRepId) || availableJointReps[0]
-        : undefined
-
-      // 2.5 Persist presentation image in IndexedDB (never store full-size Base64 in LocalStorage)
+      // Persist presentation image in IndexedDB (never store full-size Base64 in LocalStorage)
       const imageId = `visit-img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
       try {
         await saveVisitImage(
@@ -565,141 +452,70 @@ export function NewVisitWizard({
         return
       }
 
-      // 2.7 Persist visit & samples to PostgreSQL database when operating with real records
       const isUuid = (str?: string | null) => Boolean(str && /^[0-9a-fA-F-]{36}$/.test(str))
-      if (selectedClient?.id && isUuid(selectedClient.id)) {
-        try {
-          const matchedProducts = selectedProducts
-            .map((pName) => {
-              const found = apiProducts.find((ap) => ap.name.toLowerCase() === pName.toLowerCase())
-              return found ? { product_id: found.id, reaction: reactions[pName] || 'interested' } : null
+      if (!selectedClient?.id || !isUuid(selectedClient.id)) {
+        setErrorMsg(t('visits.new.noClientSelected'))
+        setIsSaving(false)
+        return
+      }
+
+      const totalSamples = Object.values(samples).reduce((a, b) => a + b, 0)
+      const matchedProducts = selectedProducts
+        .map((pName) => {
+          const found = apiProducts.find((ap) => ap.name.toLowerCase() === pName.toLowerCase())
+          return found ? { product_id: found.id, reaction: reactions[pName] || 'interested' } : null
+        })
+        .filter(Boolean) as { product_id: string; reaction: string }[]
+
+      const created = await visitService.createVisit({
+        hcp_id: selectedClient.id,
+        rep_id: (selectedClient.rep_id && isUuid(selectedClient.rep_id)) ? selectedClient.rep_id : '00000000-0000-0000-0000-000000000000',
+        planned_date: now.toISOString(),
+        purpose: notes.trim() || t('visits.new.presentation', { products: selectedProducts.slice(0, 2).join(' & ') }),
+        notes: notes.trim() || t('visits.new.defaultNote'),
+        products: matchedProducts,
+        next_visit_date: nextVisitDate ? new Date(nextVisitDate).toISOString() : null,
+        is_double_visit: Boolean(isDoubleVisit),
+      })
+
+      await visitService.completeVisit(created.id, {
+        actual_date: now.toISOString(),
+        reaction: firstReactionKey,
+        reaction_notes: notes.trim(),
+        notes: notes.trim() || t('visits.new.defaultNote'),
+        outcome: `Detailing visit completed for ${selectedProducts.join(', ')}`,
+        gps_verified: gpsVerified,
+        captured_latitude: capturedCoords?.latitude ? Number(capturedCoords.latitude.toFixed(7)) : null,
+        captured_longitude: capturedCoords?.longitude ? Number(capturedCoords.longitude.toFixed(7)) : null,
+        captured_accuracy: capturedCoords?.accuracy ? Number(capturedCoords.accuracy.toFixed(2)) : null,
+        gps_captured_at: gpsCapturedAt || now.toISOString(),
+        location_status: gpsVerified ? 'Location Verified' : 'Location Pending',
+        presentation_image_key: imageId,
+      })
+
+      if (apiWarehouses.length > 0 && totalSamples > 0) {
+        const targetWarehouseId = apiWarehouses[0].id
+        for (const pName of selectedProducts) {
+          const qty = samples[pName] || 0
+          const found = apiProducts.find((ap) => ap.name.toLowerCase() === pName.toLowerCase())
+          if (qty > 0 && found) {
+            await visitService.distributeSample({
+              hcp_id: selectedClient.id,
+              product_id: found.id,
+              warehouse_id: targetWarehouseId,
+              package_quantity: qty,
+              visit_id: created.id,
+              notes: `Sample delivered during visit ${created.visit_code || created.id}`,
             })
-            .filter(Boolean) as { product_id: string; reaction: string }[]
-
-          const created = await visitService.createVisit({
-            hcp_id: selectedClient.id,
-            rep_id: (selectedClient.rep_id && isUuid(selectedClient.rep_id)) ? selectedClient.rep_id : '00000000-0000-0000-0000-000000000000',
-            planned_date: now.toISOString(),
-            purpose: notes.trim() || t('visits.new.presentation', { products: selectedProducts.slice(0, 2).join(' & ') }),
-            notes: notes.trim() || t('visits.new.defaultNote'),
-            products: matchedProducts,
-            next_visit_date: nextVisitDate ? new Date(nextVisitDate).toISOString() : null,
-            is_double_visit: Boolean(isDoubleVisit),
-          })
-
-          await visitService.completeVisit(created.id, {
-            actual_date: now.toISOString(),
-            reaction: firstReactionKey,
-            reaction_notes: notes.trim(),
-            notes: notes.trim() || t('visits.new.defaultNote'),
-            outcome: `Detailing visit completed for ${selectedProducts.join(', ')}`,
-            gps_verified: gpsVerified,
-            captured_latitude: capturedCoords?.latitude ? Number(capturedCoords.latitude.toFixed(7)) : null,
-            captured_longitude: capturedCoords?.longitude ? Number(capturedCoords.longitude.toFixed(7)) : null,
-            captured_accuracy: capturedCoords?.accuracy ? Number(capturedCoords.accuracy.toFixed(2)) : null,
-            gps_captured_at: gpsCapturedAt || now.toISOString(),
-            location_status: gpsVerified ? 'Location Verified' : 'Location Pending',
-            presentation_image_key: imageId,
-          })
-
-          // If samples were distributed and warehouses exist
-          if (apiWarehouses.length > 0 && totalSamples > 0) {
-            const targetWarehouseId = apiWarehouses[0].id
-            for (const pName of selectedProducts) {
-              const qty = samples[pName] || 0
-              const found = apiProducts.find((ap) => ap.name.toLowerCase() === pName.toLowerCase())
-              if (qty > 0 && found) {
-                await visitService.distributeSample({
-                  hcp_id: selectedClient.id,
-                  product_id: found.id,
-                  warehouse_id: targetWarehouseId,
-                  package_quantity: qty,
-                  visit_id: created.id,
-                  notes: `Sample delivered during visit ${created.visit_code || created.id}`,
-                })
-              }
-            }
-          }
-        } catch (backendErr: any) {
-          console.warn('Backend visit persistence notification:', backendErr)
-          if (backendErr?.message && (backendErr.message.includes('Quota') || backendErr.message.includes('stock') || backendErr.message.includes('Stock'))) {
-            setErrorMsg(backendErr.message)
-            setIsSaving(false)
-            return
           }
         }
       }
 
-      // 3. Add visit to visitsStore with consistent representative and actual GPS verification
-      const newVisit = recordVisitLocally({
-        clientName: selectedClient.name,
-        clientName_ar: selectedClient.name_ar,
-        repName: effectiveRepName,
-        date: now.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
-        time: now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
-        detail: t('visits.new.presentation', { products: selectedProducts.slice(0, 2).join(' & ') }),
-        status: 'Completed',
-        productsPresented: selectedProducts,
-        samplesQuantity: totalSamples,
-        reactionEmoji: matchedReaction.emoji,
-        reactionLabel: matchedReaction.label,
-        notes: notes.trim() || t('visits.new.defaultNote'),
-        nextVisitDate: formatDisplayDate(nextVisitDate || addDaysToDate(14)),
-        gpsVerified: gpsVerified,
-        presentationImageId: imageId,
-        presentationImageName: presentationImageName || undefined,
-        isDoubleVisit: Boolean(isDoubleVisit),
-        jointRepId: selectedJointRep?.id,
-        jointRepName: selectedJointRep?.name,
-        jointVisitStatus: isDoubleVisit ? 'Pending' : undefined,
-        clinicId: selectedClinicId || undefined,
-        capturedLatitude: capturedCoords?.latitude,
-        capturedLongitude: capturedCoords?.longitude,
-        capturedAccuracy: capturedCoords?.accuracy,
-        gpsCapturedAt: gpsCapturedAt || undefined,
-        geofenceDistanceMeters: geofenceResult?.distanceMeters,
-        locationStatus: gpsVerified ? 'Location Verified' : 'Location Pending',
-      }, isOfflineMode)
-
-      if (isDoubleVisit && selectedJointRep) {
-        createJointVisitInvitation({
-          visitId: newVisit.id,
-          primaryRepId: newVisit.repId || 'u-admin-1',
-          primaryRepName: effectiveRepName,
-          invitedRepId: selectedJointRep.id,
-          invitedRepName: selectedJointRep.name,
-          clientName: selectedClient.name,
-          date: newVisit.date,
-          time: newVisit.time,
-        })
-      }
-
-      // 4. Record the pre-allocated sample movements against the representative's custody
-      sampleAllocations.forEach((allocation) => {
-        addStockMovement({
-          productName: allocation.productName,
-          batch_id: allocation.batchId,
-          batchNumber: allocation.batchNumber,
-          quantity: allocation.quantity,
-          type: 'sample',
-          date: today,
-          customer_id: selectedClient.id ?? undefined,
-          customerName: selectedClient.name,
-          repName: effectiveRepName,
-        })
-      })
-
-      // 4. Update client's last visit date and status
-      updateCustomer(selectedClient.id!, {
-        last_visit_date: now.toISOString().split('T')[0],
-        status: 'Active',
-      })
-
-      setSavedVisitId(newVisit.id)
+      setSavedVisitId(created.id)
       setCurrentStep(5)
       onSave?.()
-    } catch {
-      setErrorMsg(t('visits.new.saveFailed'))
+    } catch (err: any) {
+      setErrorMsg(err?.message || t('visits.new.saveFailed'))
     } finally {
       setIsSaving(false)
     }
@@ -1240,12 +1056,12 @@ export function NewVisitWizard({
                           gap: '8px',
                           padding: '10px 14px',
                           borderRadius: '8px',
-                          background: geofenceResult?.status === 'out_of_range' ? 'rgba(239, 68, 68, 0.08)' : 'var(--surface-raised, rgba(0,0,0,0.03))',
-                          border: geofenceResult?.status === 'out_of_range' ? '1px solid rgba(239, 68, 68, 0.25)' : '1px solid var(--border-soft)',
+                          background: geofenceResult?.status === 'outside_geofence' ? 'rgba(239, 68, 68, 0.08)' : 'var(--surface-raised, rgba(0,0,0,0.03))',
+                          border: geofenceResult?.status === 'outside_geofence' ? '1px solid rgba(239, 68, 68, 0.25)' : '1px solid var(--border-soft)',
                           fontSize: '13px',
                         }}
                       >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: geofenceResult?.status === 'out_of_range' ? 'var(--rose-text)' : 'var(--muted-text)' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: geofenceResult?.status === 'outside_geofence' ? 'var(--rose-text)' : 'var(--muted-text)' }}>
                           <MapPin size={16} />
                           <span>
                             {geofenceResult?.messageEn ||

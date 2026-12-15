@@ -58,7 +58,9 @@ def register_user(
             detail="An account with this email already exists.",
         )
 
-    # Public registration is strictly for ordinary employee accounts with 'rep' role
+    # Public registration is strictly for ordinary employee accounts with 'rep' role.
+    # Leave updated_by_id as None: the record does not exist yet and there is no
+    # pre-existing authenticated actor during self-registration.
     user = User(
         email=clean_email,
         full_name=full_name.strip(),
@@ -105,12 +107,17 @@ def register_user(
         user_agent=user_agent,
     )
 
-    # Send verification email
+    # Send verification email (only skip in test env when SMTP is unconfigured and EMAIL_REQUIRED=false)
     try:
         EmailService.send_verification_otp(clean_email, user.full_name, otp)
     except EmailDeliveryError as exc:
-        # If SMTP is not configured in dev, we log without leaking OTP
-        pass
+        if settings.APP_ENV == "test" and not settings.EMAIL_REQUIRED and not settings.SMTP_HOST:
+            pass
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Unable to send verification email. Please contact support or try again later.",
+            ) from exc
 
     return user
 
@@ -198,6 +205,7 @@ def verify_email(
     # Valid OTP
     token.used_at = now
     user.is_email_verified = True
+    user.updated_by_id = user.id
     db.flush()
 
     log_action(
@@ -286,8 +294,14 @@ def resend_verification(
 
     try:
         EmailService.send_verification_otp(clean_email, user.full_name, otp)
-    except EmailDeliveryError:
-        pass
+    except EmailDeliveryError as exc:
+        if settings.APP_ENV == "test" and not settings.EMAIL_REQUIRED and not settings.SMTP_HOST:
+            pass
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Unable to send verification email. Please contact support or try again later.",
+            ) from exc
 
     return True
 
@@ -496,8 +510,14 @@ def request_password_reset(db: Session, email: str, ip_address: str | None = Non
 
         try:
             EmailService.send_password_reset(clean_email, user.full_name, raw_token)
-        except EmailDeliveryError:
-            pass
+        except EmailDeliveryError as exc:
+            if settings.APP_ENV == "test" and not settings.EMAIL_REQUIRED and not settings.SMTP_HOST:
+                pass
+            else:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Unable to send password reset email. Please try again later.",
+                ) from exc
 
 
 def reset_password(db: Session, raw_token: str, new_password: str, ip_address: str | None = None, user_agent: str | None = None) -> None:
@@ -536,6 +556,7 @@ def reset_password(db: Session, raw_token: str, new_password: str, ip_address: s
     user = token_obj.user
     token_obj.used_at = now
     user.password_hash = hash_password(new_password)
+    user.updated_by_id = user.id
 
     # Security: Revoke all existing active sessions for this user after password reset
     db.execute(
@@ -554,6 +575,64 @@ def reset_password(db: Session, raw_token: str, new_password: str, ip_address: s
         actor_id=user.id,
         target_type="User",
         target_id=str(user.id),
+        ip_address=ip_address,
+        user_agent=user_agent,
+    )
+
+
+def change_password(
+    db: Session,
+    user: User,
+    current_password: str,
+    new_password: str,
+    current_session_token: str | None = None,
+    ip_address: str | None = None,
+    user_agent: str | None = None,
+) -> None:
+    db_user = db.query(User).filter(User.id == user.id).one()
+
+    if not verify_password(current_password, db_user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Current password is incorrect.",
+        )
+
+    if new_password == current_password or verify_password(new_password, db_user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="New password must be different from your current password.",
+        )
+
+    is_valid_pw, pw_err = validate_password_strength(new_password)
+    if not is_valid_pw:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=pw_err,
+        )
+
+    db_user.password_hash = hash_password(new_password)
+    db_user.updated_by_id = db_user.id
+
+    revoke_stmt = (
+        update(SessionModel)
+        .where(
+            SessionModel.user_id == db_user.id,
+            SessionModel.is_revoked.is_(False),
+        )
+        .values(is_revoked=True)
+    )
+    if current_session_token:
+        current_hash = hash_session_token(current_session_token)
+        revoke_stmt = revoke_stmt.where(SessionModel.session_token_hash != current_hash)
+    db.execute(revoke_stmt)
+    db.flush()
+
+    log_action(
+        db=db,
+        action="password_changed",
+        actor_id=db_user.id,
+        target_type="User",
+        target_id=str(db_user.id),
         ip_address=ip_address,
         user_agent=user_agent,
     )
@@ -618,7 +697,9 @@ def accept_invitation(
     # Mark invitation accepted
     invitation.accepted_at = now
 
-    # Update user state: set password, activate account, verify email
+    # Update user state: set password, activate account, verify email.
+    # Leave updated_by_id as None: invitation acceptance has no authenticated session
+    # yet (the account is being activated for the first time; audit_logs records actor_id=user.id).
     user.password_hash = hash_password(password)
     user.is_email_verified = True
     user.approval_status = "approved"

@@ -5,11 +5,9 @@ import { Button } from '@/ui/design-system/components/Button'
 import { StatusPill } from '@/ui/design-system/components/StatusPill'
 import { useT } from '@/lib/i18n'
 import { formatProductName } from '@/lib/format'
-import { respondToJointVisitInvitation } from '@/data/mock/visits'
-import { usersStore } from '@/data/mock/users'
 import { getVisitImage } from '@/lib/storage/visitImageDb'
 import type { UserRole } from '@/lib/auth/types'
-import type { VisitRecord } from '../mock-data'
+import type { VisitRecord } from '../types'
 
 export interface VisitDetailDrawerProps {
   isOpen: boolean
@@ -56,33 +54,6 @@ export function VisitDetailDrawer({
   const clientName = lang === 'ar' ? (visit.clientName_ar || visit.clientName) : visit.clientName
   const repName = lang === 'ar' ? (visit.repName_ar || visit.repName) : visit.repName
   const date = lang === 'ar' ? (visit.date_ar || visit.date) : visit.date
-
-  const isInvitedRep = Boolean(
-    (visit.jointRepName && visit.jointRepName.toLowerCase() === currentUserName.toLowerCase()) ||
-    (visit.jointRepId && usersStore.get().find((u) => u.name.toLowerCase() === currentUserName.toLowerCase())?.id === visit.jointRepId) ||
-    role === 'admin'
-  )
-
-  const handleRespond = (response: 'Accepted' | 'Rejected') => {
-    try {
-      let reason: string | undefined
-      if (response === 'Rejected') {
-        const inputReason = window.prompt(
-          lang === 'ar' ? 'يرجى كتابة سبب رفض الدعوة:' : 'Please enter a reason for rejecting the invitation:'
-        )
-        if (inputReason === null) return // cancelled prompt
-        reason = inputReason.trim() || (lang === 'ar' ? 'تعارض في المواعيد' : 'Schedule conflict')
-      }
-      respondToJointVisitInvitation(visit.id, response, currentUserName, reason)
-      onAction?.(
-        response === 'Accepted'
-          ? (lang === 'ar' ? 'تم قبول دعوة الزيارة المشتركة' : 'Joint visit invitation accepted')
-          : (lang === 'ar' ? 'تم رفض دعوة الزيارة المشتركة' : 'Joint visit invitation rejected')
-      )
-    } catch (err) {
-      alert((err as Error).message)
-    }
-  }
 
   return (
     <StandardModal
@@ -193,36 +164,6 @@ export function VisitDetailDrawer({
                 {visit.jointRepName}
               </div>
             </div>
-
-            {/* Accept / Reject actions for invited rep */}
-            {visit.jointVisitStatus === 'Pending' && isInvitedRep && (
-              <div
-                style={{
-                  display: 'flex',
-                  gap: '8px',
-                  marginTop: '6px',
-                  paddingTop: '8px',
-                  borderTop: '1px solid rgba(2, 132, 199, 0.15)',
-                }}
-              >
-                <Button
-                  variant="primary"
-                  type="button"
-                  onClick={() => handleRespond('Accepted')}
-                  style={{ flex: 1, height: '32px', fontSize: '12px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px' }}
-                >
-                  <Check size={14} /> {lang === 'ar' ? 'قبول الدعوة' : 'Accept Invitation'}
-                </Button>
-                <Button
-                  variant="secondary"
-                  type="button"
-                  onClick={() => handleRespond('Rejected')}
-                  style={{ flex: 1, height: '32px', fontSize: '12px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px', color: 'var(--rose-text)' }}
-                >
-                  <X size={14} /> {lang === 'ar' ? 'رفض الدعوة' : 'Reject'}
-                </Button>
-              </div>
-            )}
           </div>
         )}
 

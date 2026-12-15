@@ -4,9 +4,11 @@ import {
   CheckCircle2, Clock, AlertCircle, ArrowUpRight, BadgeDollarSign
 } from 'lucide-react'
 import { Button } from '@/ui/design-system/components/Button'
-import { invoicesStore } from '@/data/mock/invoices'
-import { salesOrdersStore, type SalesOrder } from '@/data/mock/sales-orders'
-import { useStore } from '@/data/mock/store'
+import { useLiveResource } from '@/lib/hooks/use-live-resource'
+import { sellInApi } from '@/lib/sell-in/sell-in-service'
+import { warehouseClient } from '@/lib/inventory/inventory-service'
+import { ocrApi } from '@/lib/ocr/ocr-service'
+import { sellOutApi } from '@/lib/sell-out/sell-out-service'
 import { useT } from '@/lib/i18n'
 import { formatCurrency } from '@/lib/format'
 
@@ -18,15 +20,35 @@ export interface DistributionOverviewProps {
 
 export default function DistributionOverviewPage({
   onNavigate,
-  role = 'admin',
-  currentUserName = 'Alex Morgan',
 }: DistributionOverviewProps) {
   const { t, lang } = useT()
-  const invoices = useStore(invoicesStore)
-  const salesOrders = useStore(salesOrdersStore)
 
-  const pendingInvoices = invoices.filter((i) => i.status === 'Pending')
-  const totalOrdersAmount = salesOrders.reduce((sum: number, order: SalesOrder) => sum + (order.total || 0), 0)
+  const { data: overviewData } = useLiveResource(
+    async () => {
+      const [ordersRes, docsRes, whRes, soRes] = await Promise.allSettled([
+        sellInApi.getOrders({ page_size: 200 }),
+        ocrApi.getDocuments({ limit: 200 }),
+        warehouseClient.list({ pageSize: 200 }),
+        sellOutApi.listTransactions({ page_size: 200 }),
+      ])
+      const orders = ordersRes.status === 'fulfilled' ? (ordersRes.value.items || []) : []
+      const docs = docsRes.status === 'fulfilled' ? (docsRes.value || []) : []
+      const warehouses = whRes.status === 'fulfilled' ? (whRes.value.items || []) : []
+      const sellOutTx = soRes.status === 'fulfilled' ? (soRes.value.items || []) : []
+      return { orders, docs, warehouses, sellOutTx }
+    },
+    ['sell-in', 'invoices', 'warehouses', 'sell-out', 'stock'],
+  )
+
+  const salesOrders = overviewData?.orders || []
+  const pendingInvoices = (overviewData?.docs || []).filter((d) => d.status === 'needs_review')
+  const warehousesCount = overviewData?.warehouses.length || 0
+  const sellOutCount = overviewData?.sellOutTx.length || 0
+  const totalOrdersAmount = salesOrders.reduce((sum, order) => sum + Number(order.total_amount || 0), 0)
+  const totalSellOutValue = (overviewData?.sellOutTx || []).reduce(
+    (sum, tx) => sum + Number((tx as any).total_value || 0),
+    0,
+  )
 
   const quickLinks = [
     {
@@ -165,10 +187,10 @@ export default function DistributionOverviewPage({
             </div>
           </div>
           <div style={{ fontSize: '24px', fontWeight: 800, color: 'var(--heading-text)' }}>
-            3
+            {warehousesCount}
           </div>
           <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
-            {lang === 'ar' ? 'القاهرة المركزية، الجيزة، الإسكندرية' : 'Cairo Central, Giza Hub, Alex'}
+            {lang === 'ar' ? 'مستودع مسجل' : 'registered warehouses'}
           </span>
         </div>
 
@@ -193,10 +215,10 @@ export default function DistributionOverviewPage({
             </div>
           </div>
           <div style={{ fontSize: '24px', fontWeight: 800, color: 'var(--heading-text)' }}>
-            $842,500
+            {formatCurrency(totalSellOutValue)}
           </div>
-          <span style={{ fontSize: '11px', color: 'var(--green-text, #059669)', fontWeight: 600 }}>
-            +14.2% {lang === 'ar' ? 'مقارنة بالشهر السابق' : 'vs last period'}
+          <span style={{ fontSize: '11px', color: 'var(--muted-text)', fontWeight: 600 }}>
+            {sellOutCount} {lang === 'ar' ? 'حركة بيع مسجلة' : 'sell-out transactions'}
           </span>
         </div>
       </div>

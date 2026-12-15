@@ -16,6 +16,7 @@ import {
   type ProductItem,
   type ProductCategoryItem,
 } from '@/lib/products/product-service'
+import { useLiveRefresh } from '@/lib/hooks/use-live-resource'
 
 export function CatalogTable() {
   const { t, lang } = useT()
@@ -80,6 +81,8 @@ export function CatalogTable() {
   useEffect(() => {
     loadData()
   }, [loadData])
+
+  useLiveRefresh(['products', 'stock'], loadData)
 
   // --- Inline Edit Handlers ---
   const handleStartInlineEdit = (item: ProductItem) => {

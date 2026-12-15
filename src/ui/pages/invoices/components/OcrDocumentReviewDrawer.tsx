@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react'
+import React, { useState, useEffect, useRef, useMemo } from 'react'
 import {
   FileText,
   CheckCircle,
@@ -19,7 +19,9 @@ import { Button } from '@/ui/design-system/components/Button'
 import { StatusPill } from '@/ui/design-system/components/StatusPill'
 import { formatCurrency, formatDate } from '@/lib/format'
 import { useT } from '@/lib/i18n'
-import { ocrApi, type InvoiceDocumentRecord, type InvoiceDocumentLineRecord } from '@/lib/ocr/ocr-service'
+import { ocrApi, filterLiveOcrMessages, type InvoiceDocumentRecord, type InvoiceDocumentLineRecord } from '@/lib/ocr/ocr-service'
+import { warehouseClient, type WarehouseItem } from '@/lib/inventory/inventory-service'
+import { productService, type ProductItem } from '@/lib/products/product-service'
 import {
   formatOcrErrorMessage,
   formatValidationMessageForDisplay,
@@ -136,6 +138,22 @@ export function OcrDocumentReviewDrawer({
   const [rejecting, setRejecting] = useState(false)
   const [rejectionReason, setRejectionReason] = useState('')
 
+  // Reopen (for approved documents)
+  const [reopening, setReopening] = useState(false)
+  const [reopenReason, setReopenReason] = useState('')
+  const [reopenError, setReopenError] = useState<string | null>(null)
+
+  // Posting controls (direction & source warehouse) + inline approval error
+  const [selectedDirection, setSelectedDirection] = useState<'' | 'sale' | 'purchase'>('')
+  const [selectedSourceWarehouseId, setSelectedSourceWarehouseId] = useState('')
+  const [approveError, setApproveError] = useState<string | null>(null)
+
+  // Per-line manual product picker
+  const [catalogProducts, setCatalogProducts] = useState<ProductItem[]>([])
+  const [companyWarehouses, setCompanyWarehouses] = useState<WarehouseItem[]>([])
+  const [productSearchByLine, setProductSearchByLine] = useState<Record<string, string>>({})
+  const [pickingLineId, setPickingLineId] = useState<string | null>(null)
+
   // Lookups for real DB Employees & Customers (Distributors / Warehouses / HCOs)
   const [employees, setEmployees] = useState<Array<{ id: string; full_name: string; role: string; phone?: string | null }>>([])
   const [distributors, setDistributors] = useState<Array<{ id: string; name: string; name_ar?: string | null; code?: string | null }>>([])
@@ -155,9 +173,6 @@ export function OcrDocumentReviewDrawer({
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false)
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false)
   const [deleteReason, setDeleteReason] = useState('')
-  const [confirmGeminiOpen, setConfirmGeminiOpen] = useState(false)
-  const [geminiLoading, setGeminiLoading] = useState(false)
-  const [geminiError, setGeminiError] = useState<string | null>(null)
   const [paddleLoading, setPaddleLoading] = useState(false)
   const [paddleError, setPaddleError] = useState<string | null>(null)
   const [showTechnicalDebug, setShowTechnicalDebug] = useState(false)
@@ -177,30 +192,26 @@ export function OcrDocumentReviewDrawer({
     }
   }
 
-  const handleCompareWithGemini = async () => {
-    if (!doc) return
-    setGeminiLoading(true)
-    setGeminiError(null)
-    try {
-      const updated = await ocrApi.reprocessHybrid(doc.id, true)
-      setDoc(updated)
-      setConfirmGeminiOpen(false)
-      onUpdated()
-    } catch (err: any) {
-      setGeminiError(err?.message || 'Hybrid OCR failed.')
-    } finally {
-      setGeminiLoading(false)
-    }
-  }
   const [actionMessage, setActionMessage] = useState<string | null>(null)
 
   const loadLookups = async () => {
     try {
-      const [emps, custs] = await Promise.all([ocrApi.listEmployees(), ocrApi.listCustomers()])
+      const [emps, custs, whRes, prodRes] = await Promise.all([
+        ocrApi.listEmployees(),
+        ocrApi.listCustomers(),
+        warehouseClient.list({ activeOnly: true, pageSize: 100 }).catch(() => ({ items: [] as WarehouseItem[] })),
+        productService.fetchProducts({ activeOnly: true, pageSize: 200 }).catch(() => ({ items: [] as ProductItem[] })),
+      ])
       setEmployees(emps || [])
       setDistributors(custs?.distributors || [])
       setWarehouses(custs?.warehouses || [])
       setHcos(custs?.hcos || [])
+      const cw = whRes?.items || []
+      setCompanyWarehouses(cw)
+      if (cw.length === 1) {
+        setSelectedSourceWarehouseId((prev) => prev || cw[0].id)
+      }
+      setCatalogProducts(prodRes?.items || [])
     } catch {
       // Non-fatal lookup fallback
     }
@@ -235,6 +246,8 @@ export function OcrDocumentReviewDrawer({
       if (res.distributor_id) {
         setDistributorId(res.distributor_id)
       }
+      setSelectedDirection((res.direction as '' | 'sale' | 'purchase') || '')
+      setSelectedSourceWarehouseId(res.source_warehouse_id || '')
     } catch (err: any) {
       setError(err.message || 'Failed to load document details.')
     } finally {
@@ -253,19 +266,31 @@ export function OcrDocumentReviewDrawer({
   }
 
   useEffect(() => {
-    if (isOpen && documentId) {
-      loadDocument(documentId)
-      loadLookups()
-      setIsEditing(false)
-      setRejecting(false)
-      setConverting(false)
-      setConfirmDiscardOpen(false)
-      setConfirmDeleteOpen(false)
-      setDeleteReason('')
-      setActionMessage(null)
-      setActiveTab('fields')
-    } else {
-      setDoc(null)
+    let cancelled = false
+    Promise.resolve().then(() => {
+      if (cancelled) return
+      if (isOpen && documentId) {
+        void loadDocument(documentId)
+        void loadLookups()
+        setIsEditing(false)
+        setRejecting(false)
+        setReopening(false)
+        setReopenReason('')
+        setReopenError(null)
+        setApproveError(null)
+        setPickingLineId(null)
+        setConverting(false)
+        setConfirmDiscardOpen(false)
+        setConfirmDeleteOpen(false)
+        setDeleteReason('')
+        setActionMessage(null)
+        setActiveTab('fields')
+      } else {
+        setDoc(null)
+      }
+    })
+    return () => {
+      cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, documentId])
@@ -282,12 +307,56 @@ export function OcrDocumentReviewDrawer({
   const handleApprove = async () => {
     if (!doc) return
     setActionLoading(true)
+    setApproveError(null)
     try {
+      const desiredWh = selectedDirection === 'sale' ? (selectedSourceWarehouseId || null) : null
+      if (
+        selectedDirection &&
+        (selectedDirection !== (doc.direction || '') || desiredWh !== (doc.source_warehouse_id || null))
+      ) {
+        await ocrApi.reviewDocument(doc.id, 'correct', {
+          direction: selectedDirection,
+          source_warehouse_id: desiredWh,
+        })
+      }
       await ocrApi.reviewDocument(doc.id, 'approve')
       await loadDocument(doc.id)
       onUpdated()
     } catch (err: any) {
-      alert(err.message || 'Approval failed.')
+      setApproveError(err?.message || 'Approval failed.')
+    } finally {
+      setActionLoading(false)
+    }
+  }
+
+  const handleSelectLineProduct = async (lineId: string, productId: string) => {
+    if (!doc || !productId) return
+    setActionLoading(true)
+    setApproveError(null)
+    try {
+      await ocrApi.patchDocumentLine(doc.id, lineId, { product_id: productId })
+      setPickingLineId(null)
+      await loadDocument(doc.id)
+      onUpdated()
+    } catch (err: any) {
+      setApproveError(err?.message || 'Failed to update line product.')
+    } finally {
+      setActionLoading(false)
+    }
+  }
+
+  const handleReopen = async () => {
+    if (!doc || !reopenReason.trim()) return
+    setActionLoading(true)
+    setReopenError(null)
+    try {
+      await ocrApi.reviewDocument(doc.id, 'reopen', undefined, reopenReason.trim())
+      setReopening(false)
+      setReopenReason('')
+      await loadDocument(doc.id)
+      onUpdated()
+    } catch (err: any) {
+      setReopenError(err?.message || 'Reopen failed.')
     } finally {
       setActionLoading(false)
     }
@@ -388,7 +457,7 @@ export function OcrDocumentReviewDrawer({
       await loadDocument(doc.id)
       onUpdated()
     } catch (err: any) {
-      alert(err.message || 'Failed to save corrections.')
+      setError(err?.message || 'Failed to save corrections.')
     } finally {
       setActionLoading(false)
     }
@@ -433,6 +502,31 @@ export function OcrDocumentReviewDrawer({
     whiteSpace: 'nowrap',
     transition: 'all 0.15s ease',
   })
+
+  const liveValidationState = useMemo(() => {
+    const srcHeader = isEditing ? editedHeader : doc
+    const srcLines = isEditing ? editedLines : (doc?.lines || [])
+    const totalRaw = srcHeader?.total_amount
+    const totalNum = totalRaw !== null && totalRaw !== undefined && totalRaw !== '' ? Number(totalRaw) : NaN
+    const ord = String(srcHeader?.order_number ?? doc?.extracted_invoice_number ?? '').trim()
+    const hasCust = Boolean(srcHeader?.distributor_id || srcHeader?.hco_id || srcHeader?.distributor_warehouse_id)
+    const hasInc = srcLines.some((l) => l.quantity == null || l.unit_price == null || l.line_total == null)
+    return {
+      hasTotal: Number.isFinite(totalNum) && totalNum > 0,
+      hasOrderNumber: ord.length > 0,
+      hasCustomer: hasCust,
+      hasIncompleteLines: hasInc,
+    }
+  }, [isEditing, editedHeader, editedLines, doc])
+
+  const liveValidationErrors = useMemo(
+    () => filterLiveOcrMessages(doc?.validation_errors || [], liveValidationState),
+    [doc?.validation_errors, liveValidationState]
+  )
+  const liveValidationWarnings = useMemo(
+    () => filterLiveOcrMessages(doc?.validation_warnings || [], liveValidationState),
+    [doc?.validation_warnings, liveValidationState]
+  )
 
   const panelCardStyle: React.CSSProperties = {
     padding: '12px 14px',
@@ -493,25 +587,13 @@ export function OcrDocumentReviewDrawer({
                       variant="secondary"
                       type="button"
                       onClick={handleReprocessPaddle}
-                      disabled={actionLoading || geminiLoading || paddleLoading}
+                      disabled={actionLoading || paddleLoading}
                       loading={paddleLoading}
                     >
                       <RefreshCw size={14} data-icon="inline-start" />
                       {lang === 'ar' ? 'إعادة المعالجة بـ PaddleOCR (تجريبي)' : 'Reprocess with PaddleOCR (Test)'}
                     </Button>
                   )}
-                  <Button
-                    variant="secondary"
-                    type="button"
-                    onClick={() => {
-                      setGeminiError(null)
-                      setConfirmGeminiOpen(true)
-                    }}
-                    disabled={actionLoading || geminiLoading || paddleLoading}
-                  >
-                    <Sparkles size={14} data-icon="inline-start" />
-                    {lang === 'ar' ? 'مقارنة مع Gemini' : 'Compare with Gemini'}
-                  </Button>
                   <button
                     type="button"
                     onClick={() => setRejecting(true)}
@@ -541,7 +623,9 @@ export function OcrDocumentReviewDrawer({
                     disabled={
                       actionLoading ||
                       isEditing ||
-                      !doc.distributor_id ||
+                      !selectedDirection ||
+                      (selectedDirection === 'sale' && !selectedSourceWarehouseId) ||
+                      (!doc.distributor_id && !doc.hco_id) ||
                       doc.total_amount == null ||
                       doc.validation_errors.length > 0 ||
                       editedLines.some((l) => l.quantity == null || l.unit_price == null || l.line_total == null)
@@ -552,6 +636,34 @@ export function OcrDocumentReviewDrawer({
                     {lang === 'ar' ? 'اعتماد الاستخراج' : 'Approve Extraction'}
                   </Button>
                 </>
+              )}
+
+              {canReview && doc.status === 'approved' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReopening(true)
+                    setReopenError(null)
+                  }}
+                  disabled={actionLoading || reopening}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    padding: '8px 14px',
+                    borderRadius: '8px',
+                    border: '1px solid #d97706',
+                    background: 'rgba(245, 158, 11, 0.1)',
+                    color: '#b45309',
+                    fontWeight: 600,
+                    fontSize: '13px',
+                    cursor: actionLoading || reopening ? 'not-allowed' : 'pointer',
+                    opacity: actionLoading || reopening ? 0.5 : 1,
+                  }}
+                >
+                  <RefreshCw size={14} />
+                  {lang === 'ar' ? 'إعادة فتح للمراجعة' : 'Reopen'}
+                </button>
               )}
 
               {canReview && doc.status === 'approved' && !doc.created_draft_invoice_id && (
@@ -699,15 +811,33 @@ export function OcrDocumentReviewDrawer({
                 <span style={{ fontWeight: 600, color: 'var(--heading-text)' }}>
                   {doc.status === 'approved'
                     ? (lang === 'ar' ? 'تم التحقق والاعتماد' : 'Verified')
-                    : (doc.overall_confidence !== null && Number(doc.overall_confidence) < 70) || doc.validation_warnings.length > 0
+                    : (doc.overall_confidence !== null && Number(doc.overall_confidence) < 70) || liveValidationWarnings.length > 0
                       ? (lang === 'ar' ? 'يحتاج مراجعة بشرية' : 'Needs review')
                       : (lang === 'ar' ? 'جاهز للمراجعة' : 'Ready for review')}
                 </span>
               </div>
             </div>
 
+            {error && (
+              <div
+                role="alert"
+                style={{
+                  margin: '10px 16px 0',
+                  padding: '8px 12px',
+                  borderRadius: '8px',
+                  background: 'rgba(239, 68, 68, 0.1)',
+                  border: '1px solid rgba(239, 68, 68, 0.35)',
+                  color: 'var(--rose-text, #ef4444)',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                }}
+              >
+                {error}
+              </div>
+            )}
+
             {/* Validation warnings */}
-            {(doc.validation_errors.length > 0 || doc.validation_warnings.length > 0) && (
+            {(liveValidationErrors.length > 0 || liveValidationWarnings.length > 0) && (
               <div
                 style={{
                   padding: '10px 16px',
@@ -718,12 +848,12 @@ export function OcrDocumentReviewDrawer({
                   gap: '4px',
                 }}
               >
-                {doc.validation_errors.map((e, i) => (
+                {liveValidationErrors.map((e, i) => (
                   <div key={i} style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: 'var(--rose-text, #ef4444)', fontWeight: 600 }}>
                     <XCircle size={13} style={{ flexShrink: 0 }} /> {e}
                   </div>
                 ))}
-                {doc.validation_warnings.map((w, i) => {
+                {liveValidationWarnings.map((w, i) => {
                   const dupMatch = w.match(/already uploaded as\s+(DOC-[A-Za-z0-9\-]+)/i)
                   const safeMsg = formatValidationMessageForDisplay(w, lang)
                   return (
@@ -792,12 +922,12 @@ export function OcrDocumentReviewDrawer({
                 {doc?.extra_fields?.engine_version && (
                   <span><strong>{lang === 'ar' ? 'الإصدار' : 'Version'}</strong> {doc.extra_fields.engine_version}</span>
                 )}
-                {doc.extra_fields.fallback_reason && (
+                {doc.extra_fields?.fallback_reason && (
                   <span style={{ color: 'var(--amber-text, #b45309)' }}>
                     <strong>{lang === 'ar' ? 'تم استخدام محرك بديل' : 'Fallback engine used'}</strong> {doc.extra_fields.fallback_reason}
                   </span>
                 )}
-                {doc.extra_fields.external_used && (
+                {doc.extra_fields?.external_used && (
                   <span style={{ color: 'var(--rose-text, #ef4444)' }}>
                     <strong>{lang === 'ar' ? 'ذكاء اصطناعي خارجي' : 'External AI used'}</strong>
                   </span>
@@ -924,8 +1054,13 @@ export function OcrDocumentReviewDrawer({
 
                     {/* 3. تاريخ التوريد (Supply Date — No Due Date) */}
                     <div style={panelCardStyle}>
-                      <span style={{ fontSize: '13px', color: 'var(--muted-text)', display: 'block', marginBottom: '6px', fontWeight: 600 }}>
+                      <span style={{ fontSize: '13px', color: 'var(--muted-text)', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', marginBottom: '6px', fontWeight: 600 }}>
                         {lang === 'ar' ? 'تاريخ التوريد' : 'تاريخ التوريد (Supply Date)'}
+                        {(doc.field_sources?.supply_date === 'inferred' || doc.extra_fields?.supply_date_year_inferred || doc.extra_fields?.invoice_date_year_inferred) && (
+                          <span style={{ fontSize: '11px', padding: '1px 7px', borderRadius: '999px', background: '#fef3c7', color: '#b45309', border: '1px solid #fcd34d' }}>
+                            {lang === 'ar' ? 'سنة مُستنتجة' : 'Inferred year'}
+                          </span>
+                        )}
                       </span>
                       {isEditing ? (
                         <input
@@ -995,9 +1130,21 @@ export function OcrDocumentReviewDrawer({
                           onChange={(e) => setEditedHeader({ ...editedHeader, whatsapp: e.target.value })}
                           style={fieldStyle}
                         />
+                      ) : doc.whatsapp ? (
+                        <a
+                          href={`https://wa.me/${(() => {
+                            const d = doc.whatsapp.replace(/\D/g, '')
+                            return d.startsWith('01') && d.length === 11 ? `2${d}` : d
+                          })()}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={{ fontWeight: 600, fontSize: '15px', fontFamily: 'monospace', color: 'var(--emerald, #10b981)', textDecoration: 'underline' }}
+                        >
+                          {doc.whatsapp}
+                        </a>
                       ) : (
-                        <span style={{ fontWeight: 600, fontSize: '15px', fontFamily: 'monospace', color: doc.whatsapp ? 'var(--heading-text)' : '#d97706' }}>
-                          {doc.whatsapp || (lang === 'ar' ? 'غير مكتشف' : 'Not detected')}
+                        <span style={{ fontWeight: 600, fontSize: '15px', fontFamily: 'monospace', color: '#d97706' }}>
+                          {lang === 'ar' ? 'غير مكتشف' : 'Not detected'}
                         </span>
                       )}
                     </div>
@@ -1111,8 +1258,13 @@ export function OcrDocumentReviewDrawer({
                   {/* Account Balance Fields (Explicitly separate from line totals & Cash Receipts) */}
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '12px' }}>
                     <div style={panelCardStyle}>
-                      <span style={{ fontSize: '13px', color: 'var(--muted-text)', display: 'block', marginBottom: '6px', fontWeight: 600 }}>
+                      <span style={{ fontSize: '13px', color: 'var(--muted-text)', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', marginBottom: '6px', fontWeight: 600 }}>
                         {lang === 'ar' ? 'الحساب السابق (دائن)' : 'الحساب السابق (دائن) / Previous Balance'}
+                        {(doc.field_sources?.previous_account_balance === 'derived' || doc.extra_fields?.previous_account_balance_derived) && (
+                          <span style={{ fontSize: '11px', padding: '1px 7px', borderRadius: '999px', background: '#dbeafe', color: '#1d4ed8', border: '1px solid #93c5fd' }}>
+                            {lang === 'ar' ? 'مُشتق (الحالي − الإجمالي)' : 'Derived (current − total)'}
+                          </span>
+                        )}
                       </span>
                       {isEditing ? (
                         <input
@@ -1337,12 +1489,38 @@ export function OcrDocumentReviewDrawer({
                                         {line.product_name || line.description || '—'}
                                       </span>
                                       <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginTop: '4px', flexWrap: 'wrap' }}>
-                                        {line.matched_product_name ? (
-                                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '2px 8px', borderRadius: '4px', background: 'rgba(16,185,129,0.1)', color: 'var(--emerald, #10b981)', fontSize: '12px', fontWeight: 600 }}>
-                                            <Check size={12} /> {line.matched_product_name}
-                                          </span>
+                                        {line.matched_product_id && line.matched_product_name ? (
+                                          <>
+                                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '2px 8px', borderRadius: '4px', background: 'rgba(16,185,129,0.1)', color: 'var(--emerald, #10b981)', fontSize: '12px', fontWeight: 600 }}>
+                                              <Check size={12} /> {line.matched_product_name}
+                                            </span>
+                                            {(line.is_manually_corrected || line.extra_fields?.manually_matched) && (
+                                              <span style={{ fontSize: '11px', padding: '1px 6px', borderRadius: '999px', background: '#dbeafe', color: '#1d4ed8', fontWeight: 600 }}>
+                                                {lang === 'ar' ? 'تطابق يدوي' : 'Manual'}
+                                              </span>
+                                            )}
+                                          </>
                                         ) : (
-                                          <span style={{ color: 'var(--muted-text)', fontSize: '12px' }}>{lang === 'ar' ? 'غير مطابق بالكتالوج' : 'Catalog unmatched'}</span>
+                                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '2px 8px', borderRadius: '4px', background: 'rgba(245, 158, 11, 0.14)', color: '#b45309', fontSize: '12px', fontWeight: 600 }}>
+                                            <AlertTriangle size={12} />
+                                            {Array.isArray(line.extra_fields?.suggested_product_matches) && line.extra_fields.suggested_product_matches.length > 0
+                                              ? (lang === 'ar' ? 'مقترح فقط — اختر الصنف قبل الاعتماد (422)' : 'Suggested only — pick product before approve (422)')
+                                              : (lang === 'ar' ? 'غير مطابق — اختر الصنف قبل الاعتماد (422)' : 'Unmatched — pick product before approve (422)')}
+                                          </span>
+                                        )}
+                                        {!(line.batch_number || '').trim() && (
+                                          <span style={{ fontSize: '11px', padding: '2px 7px', borderRadius: '999px', background: 'rgba(239, 68, 68, 0.12)', color: '#ef4444', fontWeight: 600 }}>
+                                            {lang === 'ar' ? 'رقم التشغيلة مفقود — مطلوب قبل اعتماد البيع (422)' : 'Missing batch number — required for sale approval (422)'}
+                                          </span>
+                                        )}
+                                        {canReview && doc.status !== 'approved' && (
+                                          <button
+                                            type="button"
+                                            onClick={() => setPickingLineId(pickingLineId === line.id ? null : line.id)}
+                                            style={{ fontSize: '11px', padding: '2px 8px', borderRadius: '6px', border: '1px solid var(--border-soft)', background: 'var(--surface-raised)', color: 'var(--heading-text)', cursor: 'pointer', fontWeight: 600 }}
+                                          >
+                                            {pickingLineId === line.id ? (lang === 'ar' ? 'إغلاق' : 'Close') : (lang === 'ar' ? 'اختيار الصنف' : 'Pick product')}
+                                          </button>
                                         )}
                                         {(line.location || line.extra_fields?.location) && (
                                           <span style={{ fontSize: '12px', color: 'var(--muted-text)', fontFamily: 'monospace' }}>
@@ -1350,6 +1528,64 @@ export function OcrDocumentReviewDrawer({
                                           </span>
                                         )}
                                       </div>
+                                      {/* Top suggestions from suggested_product_matches */}
+                                      {!line.matched_product_id && Array.isArray(line.extra_fields?.suggested_product_matches) && line.extra_fields.suggested_product_matches.length > 0 && (
+                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '6px' }}>
+                                          {line.extra_fields.suggested_product_matches.map((sug: any) => (
+                                            <div key={sug.product_id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', padding: '4px 8px', borderRadius: '6px', background: 'rgba(245, 158, 11, 0.08)', border: '1px solid rgba(245, 158, 11, 0.25)', fontSize: '12px' }}>
+                                              <span>
+                                                <strong>{sug.name_ar || sug.name}</strong> ({sug.score}%)
+                                              </span>
+                                              {canReview && doc.status !== 'approved' && (
+                                                <button
+                                                  type="button"
+                                                  disabled={actionLoading}
+                                                  onClick={() => handleSelectLineProduct(line.id, sug.product_id)}
+                                                  style={{ padding: '2px 8px', borderRadius: '4px', border: 'none', background: '#10b981', color: '#fff', fontWeight: 600, fontSize: '11px', cursor: 'pointer' }}
+                                                >
+                                                  {lang === 'ar' ? 'اعتماد' : 'Accept'}
+                                                </button>
+                                              )}
+                                            </div>
+                                          ))}
+                                        </div>
+                                      )}
+                                      {/* Searchable product picker */}
+                                      {pickingLineId === line.id && canReview && doc.status !== 'approved' && (
+                                        <div style={{ marginTop: '6px', padding: '8px', borderRadius: '8px', border: '1px solid var(--border-soft)', background: 'var(--surface-raised)', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                                          <input
+                                            type="text"
+                                            value={productSearchByLine[line.id] || ''}
+                                            onChange={(e) => setProductSearchByLine({ ...productSearchByLine, [line.id]: e.target.value })}
+                                            placeholder={lang === 'ar' ? 'ابحث عن الصنف...' : 'Search products...'}
+                                            style={{ ...fieldStyle, minHeight: '32px', padding: '6px 10px', fontSize: '12px' }}
+                                          />
+                                          <select
+                                            value={line.matched_product_id || ''}
+                                            onChange={(e) => {
+                                              if (e.target.value) handleSelectLineProduct(line.id, e.target.value)
+                                            }}
+                                            style={{ ...fieldStyle, minHeight: '34px', padding: '6px 10px', fontSize: '12px' }}
+                                          >
+                                            <option value="">{lang === 'ar' ? '— اختر صنفاً —' : '— Select product —'}</option>
+                                            {catalogProducts
+                                              .filter((p) => {
+                                                const q = (productSearchByLine[line.id] || '').trim().toLowerCase()
+                                                if (!q) return true
+                                                return (
+                                                  (p.name || '').toLowerCase().includes(q) ||
+                                                  (p.name_ar || '').toLowerCase().includes(q) ||
+                                                  (p.code || '').toLowerCase().includes(q)
+                                                )
+                                              })
+                                              .map((p) => (
+                                                <option key={p.id} value={p.id}>
+                                                  {p.name_ar ? `${p.name_ar} — ${p.name}` : p.name} ({p.code})
+                                                </option>
+                                              ))}
+                                          </select>
+                                        </div>
+                                      )}
                                     </div>
                                   )}
                                   <CellFlag role="item" />
@@ -1494,7 +1730,14 @@ export function OcrDocumentReviewDrawer({
                                       style={{ ...fieldStyle, width: '140px' }}
                                     />
                                   ) : (
-                                    line.expiry_date || '—'
+                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                      <span>{line.expiry_date || '—'}</span>
+                                      {(line.field_sources?.expiry_date === 'inferred' || line.extra_fields?.expiry_date_year_inferred) && (
+                                        <span style={{ fontSize: '11px', padding: '1px 6px', borderRadius: '999px', background: '#fef3c7', color: '#b45309', border: '1px solid #fcd34d' }}>
+                                          {lang === 'ar' ? 'سنة مُستنتجة' : 'Inferred year'}
+                                        </span>
+                                      )}
+                                    </span>
                                   )}
                                 </td>
                                 {isEditing && (
@@ -1523,6 +1766,148 @@ export function OcrDocumentReviewDrawer({
                       </table>
                     </div>
                   </div>
+
+                  {/* Direction & Source Warehouse controls before Approve */}
+                  {canReview && doc.status !== 'approved' && doc.status !== 'rejected' && (
+                    <div
+                      style={{
+                        padding: '14px 16px',
+                        background: 'var(--surface-raised)',
+                        border: '1px solid var(--border-soft)',
+                        borderRadius: '10px',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '10px',
+                      }}
+                    >
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px' }}>
+                        <div>
+                          <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--muted-text)', display: 'block', marginBottom: '4px' }}>
+                            {lang === 'ar' ? 'اتجاه الفاتورة (إلزامي قبل الاعتماد)' : 'Invoice Direction (Required for Approve)'}
+                          </label>
+                          <select
+                            aria-label="Invoice Direction"
+                            value={selectedDirection}
+                            onChange={(e) => {
+                              setSelectedDirection(e.target.value as '' | 'sale' | 'purchase')
+                              setApproveError(null)
+                            }}
+                            style={fieldStyle}
+                          >
+                            <option value="">{lang === 'ar' ? '— اختر الاتجاه —' : '— Select direction —'}</option>
+                            <option value="sale">{lang === 'ar' ? 'بيع (خصم مخزون + مديونية)' : 'Sale (deduct stock + receivable)'}</option>
+                            <option value="purchase">{lang === 'ar' ? 'شراء (مشتريات من مورد)' : 'Purchase (supplier invoice)'}</option>
+                          </select>
+                        </div>
+                        {selectedDirection === 'sale' && (
+                          <div>
+                            <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--muted-text)', display: 'block', marginBottom: '4px' }}>
+                              {lang === 'ar' ? 'مخزن الصرف (Source Warehouse)' : 'Source Warehouse'}
+                            </label>
+                            <select
+                              aria-label="Source Warehouse"
+                              value={selectedSourceWarehouseId}
+                              onChange={(e) => {
+                                setSelectedSourceWarehouseId(e.target.value)
+                                setApproveError(null)
+                              }}
+                              style={fieldStyle}
+                            >
+                              <option value="">{lang === 'ar' ? '— اختر المخزن —' : '— Select warehouse —'}</option>
+                              {companyWarehouses.map((w) => (
+                                <option key={w.id} value={w.id}>
+                                  {w.name} ({w.code})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
+                      </div>
+                      {approveError && (
+                        <div
+                          role="alert"
+                          style={{
+                            padding: '10px 12px',
+                            borderRadius: '8px',
+                            background: 'rgba(239,68,68,0.08)',
+                            border: '1px solid rgba(239,68,68,0.35)',
+                            color: 'var(--rose-text, #ef4444)',
+                            fontSize: '13px',
+                            fontWeight: 600,
+                          }}
+                        >
+                          {approveError}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Reopen approved document dialog */}
+                  {reopening && (
+                    <div
+                      role="dialog"
+                      aria-label="Reopen Approved Document"
+                      style={{
+                        padding: '14px 16px',
+                        background: 'rgba(245, 158, 11, 0.08)',
+                        border: '1px solid #d97706',
+                        borderRadius: '10px',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '10px',
+                      }}
+                    >
+                      <span style={{ fontSize: '12px', fontWeight: 600, color: '#b45309' }}>
+                        {lang === 'ar' ? 'سبب إعادة فتح المستند المعتمد (إلزامي):' : 'Reopen Reason (Mandatory):'}
+                      </span>
+                      <textarea
+                        rows={3}
+                        value={reopenReason}
+                        onChange={(e) => setReopenReason(e.target.value)}
+                        placeholder={lang === 'ar' ? 'اكتب سبب إعادة الفتح...' : 'Explain why this approved document is being reopened...'}
+                        style={{ ...fieldStyle, resize: 'vertical' }}
+                      />
+                      {reopenError && (
+                        <div
+                          role="alert"
+                          style={{
+                            padding: '10px 12px',
+                            borderRadius: '8px',
+                            background: 'rgba(239,68,68,0.08)',
+                            border: '1px solid rgba(239,68,68,0.35)',
+                            color: 'var(--rose-text, #ef4444)',
+                            fontSize: '13px',
+                            fontWeight: 600,
+                          }}
+                        >
+                          {reopenError}
+                        </div>
+                      )}
+                      <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+                        <Button variant="secondary" type="button" onClick={() => { setReopening(false); setReopenError(null) }}>
+                          {lang === 'ar' ? 'إلغاء' : 'Cancel'}
+                        </Button>
+                        <button
+                          type="button"
+                          onClick={handleReopen}
+                          disabled={actionLoading || !reopenReason.trim()}
+                          style={{
+                            padding: '8px 16px',
+                            borderRadius: '8px',
+                            border: 'none',
+                            background: '#d97706',
+                            color: '#fff',
+                            fontWeight: 600,
+                            fontSize: '13px',
+                            cursor: actionLoading || !reopenReason.trim() ? 'not-allowed' : 'pointer',
+                            opacity: actionLoading || !reopenReason.trim() ? 0.5 : 1,
+                          }}
+                        >
+                          {lang === 'ar' ? 'تأكيد إعادة الفتح' : 'Confirm Reopen'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Rejection input panel */}
                   {rejecting && (
@@ -1707,36 +2092,6 @@ export function OcrDocumentReviewDrawer({
             </div>
           </div>
         )}
-      </div>
-    </StandardModal>
-    <StandardModal
-      isOpen={confirmGeminiOpen}
-      onClose={() => !geminiLoading && setConfirmGeminiOpen(false)}
-      title={lang === 'ar' ? 'تأكيد المقارنة مع Gemini' : 'Confirm External Gemini Comparison'}
-      size="sm"
-    >
-      <div style={{ display: 'grid', gap: '12px', fontSize: '13px', color: 'var(--body-text)' }}>
-        <p style={{ margin: 0 }}>
-          {lang === 'ar'
-            ? 'سيتم إرسال مستند الفاتورة المحدد فقط إلى واجهة Google Gemini API للمقارنة.'
-            : 'Only the selected invoice document will be sent to Google Gemini API for comparison.'}
-        </p>
-        <ul style={{ margin: 0, paddingInlineStart: '18px', display: 'grid', gap: '4px' }}>
-          <li>{lang === 'ar' ? 'هذه عملية اختيارية وتظل نتائج EasyOCR متاحة.' : 'This is optional; existing EasyOCR results remain available.'}</li>
-          <li>{lang === 'ar' ? 'نتائج Gemini هي مقترحات وتتطلب مراجعة بشرية.' : 'Gemini outputs are suggestions and require human review.'}</li>
-          <li>{lang === 'ar' ? 'لن يتم اعتماد الفاتورة أو إنشاء أي قيد مالي تلقائياً.' : 'No invoice will be approved or financially processed automatically.'}</li>
-        </ul>
-        {geminiError && (
-          <div style={{ color: 'var(--danger, #dc2626)', fontSize: '12px' }}>{geminiError}</div>
-        )}
-        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '8px' }}>
-          <Button variant="secondary" type="button" onClick={() => setConfirmGeminiOpen(false)} disabled={geminiLoading}>
-            {lang === 'ar' ? 'إلغاء' : 'Cancel'}
-          </Button>
-          <Button variant="primary" type="button" onClick={handleCompareWithGemini} loading={geminiLoading}>
-            {lang === 'ar' ? 'تأكيد وإرسال' : 'Confirm & Compare'}
-          </Button>
-        </div>
       </div>
     </StandardModal>
     </>

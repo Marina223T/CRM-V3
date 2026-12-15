@@ -20,21 +20,20 @@ import {
 import { Button } from '@/ui/design-system/components/Button'
 import { StandardModal } from '@/ui/design-system/components/Modal'
 import { useT } from '@/lib/i18n'
-import { addNotification } from '@/data/mock/notifications'
 import { crmService } from '@/lib/crm/crm-service'
 import { sellOutApi } from '@/lib/sell-out/sell-out-service'
 import {
   recalculateInvoiceTotals,
   createEmptyInvoiceItem,
   type ExtractedInvoiceItem,
-} from '@/lib/ocr/mockOcrService'
+} from '@/lib/ocr/invoice-helpers'
 import {
   formatValidationMessageForDisplay,
   mapOcrDocumentToFormState,
   type CustomerCandidate,
   type EmployeeCandidate,
 } from '@/lib/ocr/ocr-review-view'
-import { DuplicateDocumentError, ocrApi, type InvoiceDocumentRecord } from '@/lib/ocr/ocr-service'
+import { DuplicateDocumentError, filterLiveOcrMessages, ocrApi, type InvoiceDocumentRecord } from '@/lib/ocr/ocr-service'
 import { exportSingleInvoiceToExcel } from '@/lib/export/excelInvoiceExport'
 
 export interface UploadInvoiceModalProps {
@@ -55,7 +54,7 @@ export function UploadInvoiceModal({
   role = 'admin',
 }: UploadInvoiceModalProps) {
   const { t, lang } = useT()
-  const isManagerRole = ['admin', 'business_unit_manager', 'first_line_manager', 'bum', 'flm'].includes(role)
+  const isManagerRole = ['admin', 'business_unit_manager', 'first_line_manager'].includes(role)
   const isAuthorized = isManagerRole || role === 'rep'
   const [dbCustomers, setDbCustomers] = useState<Array<CustomerCandidate & { type?: string }>>([])
   const [dbEmployees, setDbEmployees] = useState<EmployeeCandidate[]>([])
@@ -171,6 +170,24 @@ export function UploadInvoiceModal({
   const { subtotal, totalDiscount, totalTax, grandTotal, hasIncompleteLines } = useMemo(() => {
     return recalculateInvoiceTotals(items)
   }, [items])
+
+  const liveValidationState = useMemo(
+    () => ({
+      hasTotal: Number.isFinite(grandTotal) && grandTotal > 0,
+      hasOrderNumber: orderNumber.trim().length > 0,
+      hasCustomer: Boolean(selectedCustomerId || selectedHcoId || selectedWarehouseId),
+      hasIncompleteLines,
+    }),
+    [grandTotal, orderNumber, selectedCustomerId, selectedHcoId, selectedWarehouseId, hasIncompleteLines]
+  )
+  const liveValidationErrors = useMemo(
+    () => filterLiveOcrMessages(ocrValidationErrors, liveValidationState),
+    [ocrValidationErrors, liveValidationState]
+  )
+  const liveValidationWarnings = useMemo(
+    () => filterLiveOcrMessages(ocrValidationWarnings, liveValidationState),
+    [ocrValidationWarnings, liveValidationState]
+  )
 
   if (!isOpen) return null
 
@@ -628,8 +645,8 @@ export function UploadInvoiceModal({
       return
     }
 
-    if (ocrValidationErrors.length > 0) {
-      setErrorMessage(ocrValidationErrors[0])
+    if (liveValidationErrors.length > 0) {
+      setErrorMessage(liveValidationErrors[0])
       return
     }
 
@@ -690,31 +707,6 @@ export function UploadInvoiceModal({
           selectedHcoId || null,
           selectedWarehouseId || null
         )
-        addNotification({
-          title: 'OCR Invoice Draft Created',
-          title_ar: 'تم اعتماد الفاتورة وإنشاء المسودة',
-          message: `${draftRes.invoice_number} created as Draft for ${activeCustomer?.name || customerName}. Issue when ready for Cash-In.`,
-          message_ar: `تم إنشاء مسودة الفاتورة ${draftRes.invoice_number} للعميل ${activeCustomer?.name || customerName}.`,
-          category: 'invoices',
-          priority: 'info',
-          time: 'Just now',
-          targetPage: 'Invoices & Sell-in',
-          actionLabel: 'View Invoices',
-          actionLabel_ar: 'عرض الفواتير',
-        })
-      } else {
-        addNotification({
-          title: 'OCR Review Corrections Saved',
-          title_ar: 'تم حفظ تعديلات المراجعة',
-          message: `Order ${orderNumber} saved and queued for manager approval.`,
-          message_ar: `تم حفظ الطلب رقم ${orderNumber} لإرساله للاعتماد.`,
-          category: 'invoices',
-          priority: 'info',
-          time: 'Just now',
-          targetPage: 'Invoices & Sell-in',
-          actionLabel: 'View Invoices',
-          actionLabel_ar: 'عرض الفواتير',
-        })
       }
 
       handleClose()
@@ -737,23 +729,41 @@ export function UploadInvoiceModal({
       closeOnEscape={false}
       footer={
         stage === 'review' ? (
-          <>
-            <Button variant="secondary" type="button" onClick={requestClose} disabled={isSubmitting}>
-              {lang === 'ar' ? 'إلغاء' : 'Cancel'}
-            </Button>
-            <Button
-              variant="primary"
-              type="button"
-              onClick={handleConfirmInvoice}
-              disabled={isSubmitting || !isAuthorized || hasIncompleteLines || ocrValidationErrors.length > 0}
-              loading={isSubmitting}
-            >
-              <CheckCircle2 size={16} data-icon="inline-start" />
-              {isSubmitting
-                ? (lang === 'ar' ? 'جارٍ الحفظ والتسجيل...' : 'Saving Invoice...')
-                : (lang === 'ar' ? 'تأكيد وحفظ الفاتورة في النظام' : 'Confirm & Save Invoice')}
-            </Button>
-          </>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', width: '100%' }}>
+            {errorMessage && (
+              <div
+                role="alert"
+                style={{
+                  padding: '8px 12px',
+                  borderRadius: '8px',
+                  background: 'rgba(239, 68, 68, 0.1)',
+                  border: '1px solid rgba(239, 68, 68, 0.35)',
+                  color: 'var(--rose-text, #ef4444)',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                }}
+              >
+                {errorMessage}
+              </div>
+            )}
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <Button variant="secondary" type="button" onClick={requestClose} disabled={isSubmitting}>
+                {lang === 'ar' ? 'إلغاء' : 'Cancel'}
+              </Button>
+              <Button
+                variant="primary"
+                type="button"
+                onClick={handleConfirmInvoice}
+                disabled={isSubmitting || !isAuthorized || hasIncompleteLines || liveValidationErrors.length > 0}
+                loading={isSubmitting}
+              >
+                <CheckCircle2 size={16} data-icon="inline-start" />
+                {isSubmitting
+                  ? (lang === 'ar' ? 'جارٍ الحفظ والتسجيل...' : 'Saving Invoice...')
+                  : (lang === 'ar' ? 'تأكيد وحفظ الفاتورة في النظام' : 'Confirm & Save Invoice')}
+              </Button>
+            </div>
+          </div>
         ) : (
           <Button variant="secondary" type="button" onClick={requestClose} disabled={isSubmitting}>
             {lang === 'ar' ? 'إلغاء' : 'Cancel'}
@@ -1059,7 +1069,7 @@ export function UploadInvoiceModal({
                   <div style={{ fontSize: '12px', color: 'var(--muted-text)', marginTop: '2px' }}>
                     {ocrDocumentNumber ? `OCR Doc: ${ocrDocumentNumber}` : ''}
                     {ocrDocumentId ? ` (${ocrDocumentId.slice(0, 8)}…)` : ''}
-                    {ocrValidationWarnings.length > 0 || (ocrOverallConfidence !== null && ocrOverallConfidence < 70)
+                    {liveValidationWarnings.length > 0 || (ocrOverallConfidence !== null && ocrOverallConfidence < 70)
                       ? ` · ${lang === 'ar' ? 'يحتاج مراجعة' : 'Needs review'}`
                       : ocrDocumentNumber
                         ? ` · ${lang === 'ar' ? 'جاهز للمراجعة' : 'Ready for review'}`
@@ -1100,7 +1110,7 @@ export function UploadInvoiceModal({
             </div>
 
             {/* Validation Errors, Warnings & Raw OCR Text */}
-            {(ocrValidationErrors.length > 0 || ocrValidationWarnings.length > 0 || (showTechnicalDebug && Boolean(ocrRawText))) && (
+            {(liveValidationErrors.length > 0 || liveValidationWarnings.length > 0 || (showTechnicalDebug && Boolean(ocrRawText))) && (
               <div
                 style={{
                   padding: '10px 14px',
@@ -1113,12 +1123,12 @@ export function UploadInvoiceModal({
                   fontSize: '12px',
                 }}
               >
-                {ocrValidationErrors.map((errMsg, i) => (
+                {liveValidationErrors.map((errMsg, i) => (
                   <div key={`err-${i}`} style={{ color: 'var(--rose-text, #ef4444)', fontWeight: 600 }}>
                     • {errMsg}
                   </div>
                 ))}
-                {ocrValidationWarnings.map((warnMsg, i) => (
+                {liveValidationWarnings.map((warnMsg, i) => (
                   <div key={`warn-${i}`} style={{ color: '#d97706', fontSize: '13px' }}>
                     • {formatValidationMessageForDisplay(warnMsg, lang)}
                   </div>
@@ -1680,13 +1690,20 @@ export function UploadInvoiceModal({
                                     minHeight: '40px',
                                     padding: '8px 6px',
                                     borderRadius: '6px',
-                                    border: '1px solid var(--border-soft, #cbd5e1)',
+                                    border: !(item.batchNumber || '').trim()
+                                      ? '1px solid rgba(245, 158, 11, 0.7)'
+                                      : '1px solid var(--border-soft, #cbd5e1)',
                                     background: 'var(--surface-raised)',
                                     color: 'var(--heading-text)',
                                     fontSize: '14px',
                                     textAlign: 'center',
                                   }}
                                 />
+                                {!(item.batchNumber || '').trim() && (
+                                  <div style={{ fontSize: '10px', color: '#d97706', marginTop: '2px', fontWeight: 600 }}>
+                                    {lang === 'ar' ? 'رقم التشغيلة مفقود' : 'Batch missing'}
+                                  </div>
+                                )}
                               </td>
                               {/* 7. الصلاحية */}
                               <td style={{ padding: '8px 6px' }}>

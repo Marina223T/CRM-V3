@@ -58,7 +58,7 @@ export function OcrDocumentInbox({ onOpenUpload, role = 'admin', focusDocumentId
   const [deleting, setDeleting] = useState(false)
   const [actionNotice, setActionNotice] = useState<string | null>(null)
 
-  const canReview = role === 'admin' || role === 'bum' || role === 'flm'
+  const canReview = role === 'admin' || role === 'business_unit_manager' || role === 'first_line_manager'
 
   const loadDocuments = async () => {
     setLoading(true)

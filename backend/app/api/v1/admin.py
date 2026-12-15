@@ -1,10 +1,20 @@
+import csv
+import io
+import json
 import math
 import uuid
+from datetime import date, datetime, time, timezone
+from typing import Optional
+from zoneinfo import ZoneInfo
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import StreamingResponse
+from sqlalchemy import String, cast, func, or_
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, require_admin
 from app.api.v1.auth import _serialize_user
+from app.models.audit_log import AuditLog
 from app.models.invitation import Invitation
 from app.models.user import User
 from app.models.user_permission import UserPermission
@@ -27,6 +37,25 @@ from app.schemas.auth import StandardResponse, UserPermissionsSchema, UserRespon
 from app.services import admin_dashboard_service, admin_service
 
 router = APIRouter(prefix="/admin", tags=["Admin Management"])
+
+
+@router.post("/email/test")
+def send_test_email(
+    payload: dict,
+    current_user: User = Depends(require_admin),
+):
+    """Admin-only endpoint to send a real test email and return the provider response."""
+    from pydantic import EmailStr, TypeAdapter
+    from app.services.email_service import EmailDeliveryError, EmailService
+
+    raw_to = (payload or {}).get("to_email")
+    if not raw_to:
+        raise HTTPException(status_code=400, detail="to_email is required.")
+    to_email = TypeAdapter(EmailStr).validate_python(raw_to)
+    try:
+        return EmailService.send_test_email(str(to_email))
+    except EmailDeliveryError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 def _serialize_invitation(inv: Invitation) -> InvitationResponse:
@@ -435,5 +464,134 @@ def get_admin_dashboard(
         date_range=date_range,
         start_date_str=start_date,
         end_date_str=end_date,
+    )
+
+
+def _build_audit_logs_query(
+    db: Session,
+    actor_id: Optional[uuid.UUID] = None,
+    action: Optional[str] = None,
+    entity_type: Optional[str] = None,
+    start_date: Optional[date] = None,
+    end_date: Optional[date] = None,
+    search: Optional[str] = None,
+    sort_by: str = "created_at",
+    sort_dir: str = "desc",
+):
+    cairo = ZoneInfo("Africa/Cairo")
+    q = db.query(AuditLog, User).outerjoin(User, User.id == AuditLog.actor_id)
+    if actor_id:
+        q = q.filter(AuditLog.actor_id == actor_id)
+    if action and action.strip():
+        q = q.filter(func.lower(AuditLog.action).like(f"%{action.strip().lower()}%"))
+    if entity_type and entity_type.strip():
+        q = q.filter(func.lower(AuditLog.target_type) == entity_type.strip().lower())
+    if start_date:
+        start_dt = datetime.combine(start_date, time.min, tzinfo=cairo).astimezone(timezone.utc)
+        q = q.filter(AuditLog.created_at >= start_dt)
+    if end_date:
+        end_dt = datetime.combine(end_date, time.max, tzinfo=cairo).astimezone(timezone.utc)
+        q = q.filter(AuditLog.created_at <= end_dt)
+    if search and search.strip():
+        term = f"%{search.strip().lower()}%"
+        q = q.filter(
+            or_(
+                func.lower(AuditLog.action).like(term),
+                func.lower(func.coalesce(AuditLog.target_type, "")).like(term),
+                func.lower(func.coalesce(AuditLog.target_id, "")).like(term),
+                func.lower(func.coalesce(User.full_name, "")).like(term),
+                func.lower(func.coalesce(User.email, "")).like(term),
+                func.lower(cast(AuditLog.new_value, String)).like(term),
+            )
+        )
+
+    sort_col = AuditLog.action if sort_by == "action" else (AuditLog.target_type if sort_by == "entity_type" else AuditLog.created_at)
+    q = q.order_by(sort_col.asc() if sort_dir.lower() == "asc" else sort_col.desc(), AuditLog.id.desc())
+    return q
+
+
+def _serialize_audit_row(log: AuditLog, actor: Optional[User]) -> dict:
+    return {
+        "id": log.id,
+        "actor_id": str(log.actor_id) if log.actor_id else None,
+        "actor_name": actor.full_name if actor else "System",
+        "actor_email": actor.email if actor else None,
+        "actor_role": actor.role if actor else None,
+        "action": log.action,
+        "entity_type": log.target_type,
+        "entity_id": log.target_id,
+        "before": log.old_value,
+        "after": log.new_value,
+        "ip_address": str(log.ip_address) if log.ip_address else None,
+        "created_at": log.created_at.isoformat() if log.created_at else None,
+    }
+
+
+@router.get("/audit-logs")
+def list_audit_logs(
+    actor_id: Optional[uuid.UUID] = Query(None),
+    action: Optional[str] = Query(None),
+    entity_type: Optional[str] = Query(None),
+    start_date: Optional[date] = Query(None),
+    end_date: Optional[date] = Query(None),
+    search: Optional[str] = Query(None),
+    sort_by: str = Query("created_at", pattern="^(created_at|action|entity_type)$"),
+    sort_dir: str = Query("desc", pattern="^(asc|desc)$"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=200),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+):
+    q = _build_audit_logs_query(db, actor_id, action, entity_type, start_date, end_date, search, sort_by, sort_dir)
+    total = q.count()
+    rows = q.offset((page - 1) * page_size).limit(page_size).all()
+    return {
+        "items": [_serialize_audit_row(log, actor) for log, actor in rows],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "total_pages": math.ceil(total / page_size) if total > 0 else 1,
+    }
+
+
+@router.get("/audit-logs/export")
+def export_audit_logs_csv(
+    actor_id: Optional[uuid.UUID] = Query(None),
+    action: Optional[str] = Query(None),
+    entity_type: Optional[str] = Query(None),
+    start_date: Optional[date] = Query(None),
+    end_date: Optional[date] = Query(None),
+    search: Optional[str] = Query(None),
+    sort_by: str = Query("created_at", pattern="^(created_at|action|entity_type)$"),
+    sort_dir: str = Query("desc", pattern="^(asc|desc)$"),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+):
+    q = _build_audit_logs_query(db, actor_id, action, entity_type, start_date, end_date, search, sort_by, sort_dir)
+    rows = q.limit(5000).all()
+
+    buf = io.StringIO()
+    buf.write("\ufeff")
+    writer = csv.writer(buf)
+    writer.writerow(["ID", "When (UTC)", "Actor Name", "Actor Email", "Actor Role", "Action", "Entity Type", "Entity ID", "Before", "After", "IP Address"])
+    for log, actor in rows:
+        writer.writerow([
+            log.id,
+            log.created_at.isoformat() if log.created_at else "",
+            actor.full_name if actor else "System",
+            actor.email if actor else "",
+            actor.role if actor else "",
+            log.action,
+            log.target_type or "",
+            log.target_id or "",
+            json.dumps(log.old_value, ensure_ascii=False) if log.old_value is not None else "",
+            json.dumps(log.new_value, ensure_ascii=False) if log.new_value is not None else "",
+            str(log.ip_address) if log.ip_address else "",
+        ])
+    buf.seek(0)
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="audit_logs.csv"'},
     )
 

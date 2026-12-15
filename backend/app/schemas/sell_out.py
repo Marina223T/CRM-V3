@@ -45,6 +45,7 @@ class DistributorResponse(DistributorBase):
     warehouses_count: int = 0
     created_at: datetime
     updated_at: datetime
+    updated_by_id: Optional[uuid.UUID] = None
 
     class Config:
         from_attributes = True

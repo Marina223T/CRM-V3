@@ -23,7 +23,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -99,7 +99,7 @@ def parse_amount(raw: str) -> Optional[Decimal]:
         return None
     try:
         return Decimal(canon)
-    except Exception:
+    except (InvalidOperation, ValueError, TypeError):
         return None
 
 
@@ -118,7 +118,7 @@ def clean_amount_str(raw: str) -> Optional[Decimal]:
                 q4 = val.quantize(Decimal("0.0001")).normalize()
                 return q4 if q4 != val.quantize(Decimal("0.001")) else val.quantize(Decimal("0.001"))
         return val.quantize(Decimal("0.01"))
-    except Exception:
+    except (InvalidOperation, ValueError, TypeError):
         return None
 
 
@@ -233,7 +233,7 @@ def clean_qty_str(raw: str) -> Optional[Decimal]:
         return None
     try:
         return Decimal(cleaned)
-    except Exception:
+    except (InvalidOperation, ValueError, TypeError):
         return None
 
 
@@ -319,6 +319,7 @@ class ExtractedInvoiceData:
     validation_errors: List[str] = field(default_factory=list)
     validation_warnings: List[str] = field(default_factory=list)
     extra_fields: Dict[str, Any] = field(default_factory=dict)
+    raw_extraction: Optional[Dict[str, Any]] = None
 
 
 # ─── Image Preprocessor ──────────────────────────────────────────────────────
@@ -341,8 +342,8 @@ class ImagePreprocessor:
         img = Image.open(io.BytesIO(image_bytes))
         try:
             img = ImageOps.exif_transpose(img)
-        except Exception:
-            pass
+        except (OSError, ValueError, AttributeError) as exc:
+            logger.debug("EXIF transpose skipped: %s", exc)
 
         if img.mode != "RGB":
             img = img.convert("RGB")
@@ -422,7 +423,8 @@ class ImagePreprocessor:
             from app.services.ocr_patches import estimate_skew_fast
 
             return estimate_skew_fast(gray, cv2_mod)
-        except Exception:
+        except (ImportError, RuntimeError, ValueError) as exc:
+            logger.debug("Skew estimation skipped: %s", exc)
             return 0.0
 
 
@@ -449,26 +451,28 @@ def _ctx() -> Dict[str, Any]:
 
 
 def _engine_version(engine_used: str) -> str:
-    """Human-readable version string for the engine that really produced the text."""
-    try:
-        if engine_used.startswith("paddle"):
-            wi = _ctx().get("worker_info") or {}
-            return f"paddleocr-{wi['paddleocr']}" if wi.get("paddleocr") else engine_used
-        if engine_used.startswith("easyocr"):
-            import easyocr
+    """Real installed package version for the engine that produced the text."""
+    import importlib.metadata
 
-            return f"easyocr-{easyocr.__version__}"
-        if engine_used.startswith("pymupdf"):
-            import pymupdf
-
-            return f"pymupdf-{pymupdf.__version__}"
-        if engine_used.startswith("tesseract"):
-            import pytesseract
-
-            return f"pytesseract-{pytesseract.__version__}"
-    except Exception:
-        pass
-    return engine_used
+    base = (engine_used or "").split("(", 1)[0].split("+", 1)[-1].strip().lower()
+    pkg_map = {
+        "paddleocr": "paddleocr",
+        "paddle": "paddleocr",
+        "easyocr": "easyocr",
+        "pymupdf": "pymupdf",
+        "tesseract": "pytesseract",
+    }
+    pkg = pkg_map.get(base)
+    if pkg:
+        try:
+            return importlib.metadata.version(pkg)
+        except importlib.metadata.PackageNotFoundError:
+            pass
+    if base.startswith("paddle"):
+        wi = _ctx().get("worker_info") or {}
+        if wi.get("paddleocr"):
+            return str(wi["paddleocr"])
+    return "unknown"
 
 
 class OCREngine:
@@ -535,7 +539,7 @@ class OCREngine:
                     try:
                         import psutil
                         phys_cnt = psutil.cpu_count(logical=False) or 4
-                    except Exception:
+                    except (ImportError, OSError):
                         phys_cnt = min(4, os.cpu_count() or 4)
                     torch.set_num_threads(max(1, phys_cnt))
                     langs = [l.strip() for l in settings.OCR_LANGUAGES.split(",") if l.strip()]
@@ -565,9 +569,17 @@ class OCREngine:
                     from app.services.invoice_ocr.paddle_worker_adapter import PaddleWorkerAdapter
                     buf = io.BytesIO()
                     Image.new("RGB", (64, 32), "white").save(buf, format="PNG")
-                    PaddleWorkerAdapter.run_ocr(buf.getvalue(), suffix=".png", lang="ar", timeout_s=45)
+                    w_res = PaddleWorkerAdapter.run_ocr(buf.getvalue(), suffix=".png", lang="ar", timeout_s=45)
+                    wi = w_res.get("worker_info") or {}
+                    logger.info(
+                        "OCR_STARTUP engine=paddle worker_reachable=True lang=%s pid=%s paddleocr=%s paddlepaddle=%s",
+                        w_res.get("lang", "ar"),
+                        wi.get("pid"),
+                        wi.get("paddleocr"),
+                        wi.get("paddlepaddle"),
+                    )
                     warmed = True
-                except Exception as pexc:
+                except (OSError, RuntimeError, TimeoutError, ValueError) as pexc:
                     logger.warning(f"PaddleOCR warmup skipped: {pexc}")
             cls.run_startup_selftest()
         except Exception as exc:
@@ -706,6 +718,22 @@ class OCREngine:
                     return_rgb=True,
                     run_refine=False,
                 )
+                two_pass_data: Optional[Tuple[str, str, List[float], List[OCRToken]]] = None
+                if (
+                    settings.OCR_ENGINE == "paddle"
+                    and getattr(settings, "OCR_PADDLE_TWO_PASS", False)
+                    and engine_used.startswith("paddle")
+                    and rgb_for_reread is not None
+                ):
+                    _buf_2000 = io.BytesIO()
+                    Image.fromarray(rgb_for_reread).save(_buf_2000, format="PNG")
+                    two_pass_data = cls._process_image(
+                        image_bytes=_buf_2000.getvalue(),
+                        deps=deps,
+                        prefer_tesseract=False,
+                        return_rgb=False,
+                        run_refine=False,
+                    )
             ocr_ms = int((time.perf_counter() - t_ocr0) * 1000)
 
         if not raw_text or not raw_text.strip():
@@ -714,11 +742,52 @@ class OCREngine:
             )
 
         t_parse0 = time.perf_counter()
-        parsed = cls._parse_invoice_text(
-            raw_text,
-            token_confidences=token_confidences,
-            tokens=tokens,
-        )
+        if not is_pdf and two_pass_data is not None and two_pass_data[0] and two_pass_data[0].strip():
+            raw_text_2000, _, confs_2000, tokens_2000 = two_pass_data
+            header_parsed = cls._parse_invoice_text(
+                raw_text,
+                token_confidences=token_confidences,
+                tokens=tokens,
+            )
+            parsed = cls._parse_invoice_text(
+                raw_text_2000,
+                token_confidences=confs_2000,
+                tokens=tokens_2000,
+            )
+            for _hf in (
+                "seller_name",
+                "customer_name",
+                "buyer_name",
+                "order_number",
+                "invoice_number",
+                "invoice_date",
+                "supply_date",
+                "previous_account_balance",
+                "current_account_balance",
+            ):
+                setattr(parsed, _hf, getattr(header_parsed, _hf))
+                if _hf in header_parsed.field_confidences:
+                    parsed.field_confidences[_hf] = header_parsed.field_confidences[_hf]
+                else:
+                    parsed.field_confidences.pop(_hf, None)
+            for _ek in ("supplier_code", "previous_account_balance_side", "print_date", "print_time"):
+                if _ek in header_parsed.extra_fields:
+                    parsed.extra_fields[_ek] = header_parsed.extra_fields[_ek]
+                else:
+                    parsed.extra_fields.pop(_ek, None)
+            parsed.extra_fields["paddle_two_pass"] = True
+            from app.services.invoice_validator import apply_validation
+            apply_validation(
+                parsed,
+                review_conf_threshold=settings.OCR_REVIEW_CONFIDENCE_THRESHOLD,
+                critical_conf_threshold=settings.OCR_CRITICAL_FIELD_CONF_THRESHOLD,
+            )
+        else:
+            parsed = cls._parse_invoice_text(
+                raw_text,
+                token_confidences=token_confidences,
+                tokens=tokens,
+            )
         if not is_pdf and img_meta.get("low_resolution"):
             parsed.extra_fields["low_resolution"] = True
             parsed.extra_fields["low_resolution_tier"] = img_meta.get("low_resolution_tier", "moderate")
@@ -748,8 +817,8 @@ class OCREngine:
                     if not (parsed.order_number or parsed.invoice_number):
                         parsed.order_number = bc_val
                         parsed.invoice_number = bc_val
-            except Exception:
-                pass
+            except (ImportError, OSError, ValueError, RuntimeError) as exc:
+                logger.warning("Barcode scan skipped: %s", exc)
 
         # Two-pass strategy: run batched targeted rereads when enabled & flagged
         ef = parsed.extra_fields or {}
@@ -757,10 +826,16 @@ class OCREngine:
             ln.location and not re.fullmatch(r"^[A-Z]-\d{1,3}-\d{1,3}$", str(ln.location).strip())
             for ln in parsed.lines
         )
-        has_missing_num = any(
-            ln.quantity is None or ln.unit_price is None or ln.line_total is None
+        has_bad_num = any(
+            ln.quantity is None
+            or ln.quantity <= 0
+            or ln.unit_price is None
+            or ln.unit_price <= 0
+            or ln.line_total is None
+            or ln.line_total <= 0
             for ln in parsed.lines
         )
+        ord_digits = re.sub(r"\D", "", str(parsed.order_number or parsed.invoice_number or ""))
         needs_targeted = (
             ef.get("totals_reconciled") is not True
             or ef.get("balance_reconciled") is False
@@ -768,10 +843,10 @@ class OCREngine:
             or bool(ef.get("format_issues"))
             or bool(ef.get("low_confidence_critical_fields"))
             or has_bad_loc
-            or has_missing_num
+            or has_bad_num
             or not ef.get("supplier_code")
             or len(re.sub(r"\D", "", str(ef.get("supplier_code") or ""))) < 3
-            or not (parsed.order_number or parsed.invoice_number)
+            or len(ord_digits) < 5
             or any(
                 (ln.batch_number and re.fullmatch(r"\d{1,3}", str(ln.batch_number).strip()))
                 for ln in parsed.lines
@@ -784,7 +859,7 @@ class OCREngine:
                     parsed,
                     rgb_for_reread,
                     tokens,
-                    orig_bytes=file_bytes if engine_used.startswith("paddle") else None,
+                    orig_bytes=None,
                 )
 
         bc_val = parsed.extra_fields.get("barcode_value")
@@ -805,6 +880,33 @@ class OCREngine:
             "total": int((time.perf_counter() - t_start) * 1000),
         }
         cls._attach_engine_metadata(parsed, engine_used)
+        active_tokens = (
+            two_pass_data[3]
+            if (not is_pdf and two_pass_data is not None and two_pass_data[0] and two_pass_data[0].strip())
+            else tokens
+        )
+        if is_pdf:
+            preproc_params: Dict[str, Any] = {
+                "is_pdf": True,
+                "dpi": settings.OCR_PDF_DPI,
+                "max_pages": settings.OCR_PDF_MAX_PAGES,
+            }
+        else:
+            preproc_params = {
+                **dict(img_meta or {}),
+                "is_pdf": False,
+                "max_side": settings.OCR_MAX_SIDE,
+                "two_pass": bool(two_pass_data is not None),
+            }
+        parsed.raw_extraction = cls._build_raw_extraction(
+            tokens=active_tokens,
+            parsed=parsed,
+            engine_name=engine_used,
+            engine_version=parsed.extra_fields.get("engine_version") or _engine_version(engine_used),
+            preprocessing=preproc_params,
+            raw_text=raw_text,
+            page_count=page_count,
+        )
         OCR_CACHE.put(key, copy.deepcopy(parsed))
         return parsed
 
@@ -812,6 +914,56 @@ class OCREngine:
     def clear_cache(cls) -> int:
         from app.services.ocr_patches import OCR_CACHE
         return OCR_CACHE.clear()
+
+    @classmethod
+    def _build_raw_extraction(
+        cls,
+        tokens: List[OCRToken],
+        parsed: ExtractedInvoiceData,
+        engine_name: str,
+        engine_version: Optional[str],
+        preprocessing: Dict[str, Any],
+        raw_text: str,
+        page_count: int,
+    ) -> Dict[str, Any]:
+        """Builds a self-contained raw extraction payload for future re-parsing without re-upload."""
+        cell_label_map: Dict[Tuple[str, Tuple[float, ...]], str] = {}
+        for ln in parsed.lines or []:
+            assignments = (ln.extra_fields or {}).get("cell_assignments") or {}
+            for role, cells in assignments.items():
+                for c in cells or []:
+                    bbox = c.get("bbox")
+                    txt = str(c.get("text") or "").strip()
+                    if bbox and len(bbox) == 4 and txt:
+                        key = (txt, tuple(round(float(v), 2) for v in bbox))
+                        cell_label_map[key] = f"cell:{role}"
+
+        blocks: List[Dict[str, Any]] = []
+        for tok in tokens or []:
+            bbox = [float(tok.x_min), float(tok.y_min), float(tok.x_max), float(tok.y_max)]
+            key = (tok.text.strip(), tuple(round(v, 2) for v in bbox))
+            label = cell_label_map.get(key)
+            if label is None:
+                hdr_role = cls._classify_col_header(tok.text)
+                if hdr_role:
+                    label = f"header:{hdr_role}"
+            blocks.append(
+                {
+                    "text": tok.text,
+                    "label": label,
+                    "bbox": bbox,
+                    "page": int(tok.page),
+                    "confidence": float(tok.conf),
+                }
+            )
+        return {
+            "engine_name": engine_name,
+            "engine_version": engine_version,
+            "preprocessing": preprocessing,
+            "page_count": page_count,
+            "raw_text": raw_text,
+            "blocks": blocks,
+        }
 
     @classmethod
     def _attach_engine_metadata(cls, parsed: ExtractedInvoiceData, engine_used: str) -> None:
@@ -1085,8 +1237,12 @@ class OCREngine:
         y0 = max(0, int(matched_tok.y_min - th * 0.5))
         y1 = min(ih, int(matched_tok.y_max + th * 0.5))
         span_w = max(min_span, int(iw * span_ratio))
-        x0 = max(0, int(matched_tok.x_min - span_w))
-        x1 = min(iw, int(matched_tok.x_min + 4))
+        if not re.search(r"[\u0600-\u06FF]", matched_tok.text or ""):
+            x0 = max(0, int(matched_tok.x_max - 4))
+            x1 = min(iw, int(matched_tok.x_max + span_w))
+        else:
+            x0 = max(0, int(matched_tok.x_min - span_w))
+            x1 = min(iw, int(matched_tok.x_min + 4))
         if x1 - x0 < 16 or y1 - y0 < 8:
             return None
         return target_rgb[y0:y1, x0:x1]
@@ -1140,15 +1296,16 @@ class OCREngine:
                     numeric_crops.append(("supplier_code", c))
 
             ord_num = parsed.order_number or parsed.invoice_number
+            ord_digits_len = len(re.sub(r"\D", "", str(ord_num or "")))
             if (
                 not ord_num
-                or len(re.sub(r"\D", "", str(ord_num))) < 3
+                or ord_digits_len < 5
                 or "order_number" in low_crit
                 or "invoice_number" in low_crit
             ):
                 c = cls._find_label_crop(
                     target_rgb, tokens,
-                    ("رقم الفاتوره", "رقم الطلب", "امر التوريد", "invoice no", "order no"),
+                    ("رقم الفاتوره", "رقم الطلب", "امر التوريد", "invoice no", "order no", "po no"),
                 )
                 if c is not None:
                     numeric_crops.append(("order_number", c))
@@ -1206,72 +1363,138 @@ class OCREngine:
             total_hdr = next((t for t in tokens if cls._classify_col_header(t.text) == "total"), None)
             item_hdr = next((t for t in tokens if cls._classify_col_header(t.text) == "item"), None)
 
+            def _crop_cell_generous(
+                cell_assigns: Dict[str, Any],
+                role_key: str,
+                hdr_tok: Optional[OCRToken],
+                row_y_tok: Optional[OCRToken],
+                fallback_tok: Optional[OCRToken] = None,
+                extra_left: float = 0.0,
+                avoid_date_tokens: bool = False,
+            ) -> Optional[np.ndarray]:
+                assigned = cell_assigns.get(role_key) or []
+                col_lb = 0.0
+                col_rb = float(iw)
+                target_items = assigned
+                if avoid_date_tokens and assigned:
+                    non_date = [c for c in assigned if not re.search(r"\d{1,2}[/\-.]\d{1,2}", str(c.get("text") or ""))]
+                    if non_date:
+                        target_items = non_date
+                if target_items:
+                    bi = target_items[0].get("band_interval") or []
+                    if len(bi) == 2:
+                        col_lb = max(0.0, float(bi[0]))
+                        col_rb = min(float(iw), float(bi[1]))
+                if avoid_date_tokens and assigned:
+                    for c in assigned:
+                        txt_c = str(c.get("text") or "")
+                        bb = c.get("bbox")
+                        if bb and re.search(r"\d{1,2}[/\-.]\d{1,2}", txt_c):
+                            # Exclude sibling date token inside batch_expiry column, but allow padding into gap
+                            tx_mid = sum(float(x.get("bbox", [0, 0, 0, 0])[0]) for x in target_items) / max(1, len(target_items))
+                            if float(bb[2]) <= tx_mid:
+                                col_lb = max(0.0, min(col_lb, float(bb[2]) + 2.0), float(bb[2]) + 2.0)
+                            elif float(bb[0]) >= tx_mid:
+                                col_rb = min(float(iw), max(col_rb, float(bb[0]) - 2.0), float(bb[0]) - 2.0)
+                if target_items:
+                    xs0 = [float(c["bbox"][0]) for c in target_items if c.get("bbox")]
+                    ys0 = [float(c["bbox"][1]) for c in target_items if c.get("bbox")]
+                    xs1 = [float(c["bbox"][2]) for c in target_items if c.get("bbox")]
+                    ys1 = [float(c["bbox"][3]) for c in target_items if c.get("bbox")]
+                    if xs0 and xs1 and ys0 and ys1:
+                        x0, y0, x1, y1 = min(xs0), min(ys0), max(xs1), max(ys1)
+                        pad_x = max(28.0, (x1 - x0) * 0.65)
+                        pad_l = max(pad_x, extra_left)
+                        cx0 = max(int(col_lb), int(x0 - pad_l))
+                        cx1 = min(int(col_rb), int(x1 + pad_x))
+                        cy0, cy1 = max(0, int(y0 - 8)), min(ih, int(y1 + 8))
+                        if cx1 - cx0 >= 12 and cy1 - cy0 >= 8:
+                            return target_rgb[cy0:cy1, cx0:cx1]
+                if fallback_tok is not None:
+                    pad_x = max(28.0, (fallback_tok.x_max - fallback_tok.x_min) * 0.65)
+                    pad_l = max(pad_x, extra_left)
+                    cx0 = max(int(col_lb), int(fallback_tok.x_min - pad_l))
+                    cx1 = min(int(col_rb), int(fallback_tok.x_max + pad_x))
+                    cy0 = max(0, int(fallback_tok.y_min - 8))
+                    cy1 = min(ih, int(fallback_tok.y_max + 8))
+                    if cx1 - cx0 >= 12 and cy1 - cy0 >= 8:
+                        return target_rgb[cy0:cy1, cx0:cx1]
+                if hdr_tok is not None and row_y_tok is not None:
+                    cx0 = max(int(col_lb), int(hdr_tok.x_min - 28))
+                    cx1 = min(int(col_rb), int(hdr_tok.x_max + 28))
+                    cy0 = max(0, int(row_y_tok.y_min - 10))
+                    cy1 = min(ih, int(row_y_tok.y_max + 10))
+                    if cx1 - cx0 >= 12 and cy1 - cy0 >= 8:
+                        return target_rgb[cy0:cy1, cx0:cx1]
+                return None
+
+            def _line_arith_ok(q: Optional[Decimal], p: Optional[Decimal], d_pct: Optional[Decimal], d_amt: Optional[Decimal], t: Optional[Decimal]) -> bool:
+                if q is None or p is None or t is None or q <= 0 or p <= 0 or t <= 0:
+                    return False
+                gross = q * p
+                if d_pct is not None and d_pct > 0:
+                    return abs(gross * (Decimal("1") - d_pct / Decimal("100")) - t) <= Decimal("2.0")
+                if d_amt is not None and d_amt > 0:
+                    return abs(gross - d_amt - t) <= Decimal("2.0")
+                return abs(gross - t) <= Decimal("2.0")
+
             for idx, ln in enumerate(parsed.lines):
-                if ln.batch_number and re.fullmatch(r"\d{1,3}", str(ln.batch_number).strip()):
-                    be_tok = next((t for t in tokens if str(ln.batch_number) in (t.text or "")), None)
-                    if be_tok is not None:
-                        bx0 = max(0, int((be_hdr.x_min if be_hdr else be_tok.x_min) - 16))
-                        bx1 = min(iw, int((be_hdr.x_max if be_hdr else be_tok.x_max) + 16))
-                        by0 = max(0, int(be_tok.y_min - 8))
-                        by1 = min(ih, int(be_tok.y_max + 8))
-                        if bx1 - bx0 >= 16 and by1 - by0 >= 8:
-                            numeric_crops.append((f"line_{idx}_batch", target_rgb[by0:by1, bx0:bx1]))
+                ln_ef = getattr(ln, "extra_fields", None) or {}
+                cell_assigns = ln_ef.get("cell_assignments") or {}
+                row_y_tok = None
+                for cand_t in (
+                    next((t for t in tokens if ln.line_total is not None and str(int(ln.line_total)) in (t.text or "")), None),
+                    next((t for t in tokens if ln.quantity is not None and str(int(ln.quantity)) == (t.text or "").strip()), None),
+                ):
+                    if cand_t is not None:
+                        row_y_tok = cand_t
+                        break
+
+                row_bad_arith = not _line_arith_ok(ln.quantity, ln.unit_price, ln.discount_percent, ln.discount, ln.line_total)
+                cell_specs = [
+                    ("batch", "batch_expiry", ln.batch_number, r"^[A-Za-z0-9\-]{4,16}$", be_hdr, "num"),
+                    ("location", "location", ln.location, r"^[A-Z]-\d{1,3}-\d{1,3}$", loc_hdr, "code"),
+                    ("qty", "qty", ln.quantity, r"^[1-9]\d*(?:\.\d+)?$", qty_hdr, "num"),
+                    ("unit_price", "unit_price", ln.unit_price, r"^\d{2,}(?:\.\d+)?$", price_hdr, "num"),
+                    ("line_total", "total", ln.line_total, r"^\d{2,}(?:\.\d+)?$", total_hdr, "num"),
+                ]
+                for c_name, role_key, cur_val, fmt_pat, hdr_t, kind in cell_specs:
+                    val_str = "" if cur_val is None else str(cur_val).strip()
+                    fails_fmt = (not val_str) or (not re.fullmatch(fmt_pat, val_str))
+                    if c_name in ("qty", "unit_price", "line_total") and not row_bad_arith and cur_val is not None and cur_val > 0:
+                        fails_fmt = False
+                    if c_name == "batch" and not val_str:
+                        fails_fmt = False
+                    if c_name == "location" and not val_str and loc_hdr is None:
+                        fails_fmt = False
+                    fb_tok = None
+                    if val_str:
+                        fb_tok = next((t for t in tokens if val_str in (t.text or "")), None)
+                    if not fails_fmt and fb_tok is not None and fb_tok.conf >= 80.0:
+                        continue
+                    if not fails_fmt and not (c_name in ("qty", "unit_price", "line_total") and row_bad_arith):
+                        continue
+                    crop = _crop_cell_generous(
+                        cell_assigns,
+                        role_key,
+                        hdr_t,
+                        row_y_tok,
+                        fallback_tok=fb_tok,
+                        extra_left=48.0 if c_name == "location" else 0.0,
+                        avoid_date_tokens=(c_name == "batch"),
+                    )
+                    if crop is not None:
+                        if kind == "code":
+                            code_crops.append((f"line_{idx}_{c_name}", crop))
+                        else:
+                            numeric_crops.append((f"line_{idx}_{c_name}", crop))
 
                 if (ln.discount is None or ln.discount == Decimal("0.00")) and ln.quantity and ln.unit_price and ln.line_total:
                     gross = (ln.quantity * ln.unit_price).quantize(Decimal("0.01"))
                     if abs(gross - ln.line_total) > Decimal("0.50"):
-                        qty_tok = next((t for t in tokens if str(int(ln.quantity)) == (t.text or "").strip()), None)
-                        if disc_hdr is not None and qty_tok is not None:
-                            dx0 = max(0, int(disc_hdr.x_min - 20))
-                            dx1 = min(iw, int(disc_hdr.x_max + 20))
-                            dy0 = max(0, int(qty_tok.y_min - 8))
-                            dy1 = min(ih, int(qty_tok.y_max + 8))
-                            if dx1 - dx0 >= 12 and dy1 - dy0 >= 8:
-                                numeric_crops.append((f"line_{idx}_discount", target_rgb[dy0:dy1, dx0:dx1]))
-
-                # Phase 2.5: Code cells (location B-12-4 / C-07-1) — Latin-capable allowlist on padded crop
-                if loc_hdr is not None and (
-                    not ln.location
-                    or not re.fullmatch(r"^[A-Z]-\d{1,3}-\d{1,3}$", str(ln.location).strip())
-                ):
-                    row_anchor = None
-                    if ln.location:
-                        row_anchor = next((t for t in tokens if str(ln.location).strip() in (t.text or "")), None)
-                    if row_anchor is None and ln.quantity is not None:
-                        row_anchor = next((t for t in tokens if str(int(ln.quantity)) == (t.text or "").strip()), None)
-                    if row_anchor is not None:
-                        if ln.location:
-                            lx0 = max(0, int(row_anchor.x_min - 4))
-                            lx1 = min(iw, int(row_anchor.x_max + 4))
-                            ly0 = max(0, int(row_anchor.y_min - 2))
-                            ly1 = min(ih, int(row_anchor.y_max + 2))
-                        else:
-                            lx0 = max(0, int(loc_hdr.x_min - 8))
-                            lx1 = min(iw, int(loc_hdr.x_max + 8))
-                            ly0 = max(0, int(row_anchor.y_min - 4))
-                            ly1 = min(ih, int(row_anchor.y_max + 4))
-                        if lx1 - lx0 >= 12 and ly1 - ly0 >= 8:
-                            code_crops.append((f"line_{idx}_location", target_rgb[ly0:ly1, lx0:lx1]))
-
-                # Phase 2.2: Missed-token recovery pass on empty numeric cells
-                row_y_tok = None
-                if ln.line_total is not None:
-                    row_y_tok = next((t for t in tokens if str(int(ln.line_total)) in (t.text or "")), None)
-                if row_y_tok is None and ln.quantity is not None:
-                    row_y_tok = next((t for t in tokens if str(int(ln.quantity)) == (t.text or "").strip()), None)
-                if row_y_tok is not None:
-                    for col_name, hdr_tok, val in (
-                        ("qty", qty_hdr, ln.quantity),
-                        ("unit_price", price_hdr, ln.unit_price),
-                        ("line_total", total_hdr, ln.line_total),
-                    ):
-                        if val is None and hdr_tok is not None:
-                            cx0 = max(0, int(hdr_tok.x_min - 24))
-                            cx1 = min(iw, int(hdr_tok.x_max + 24))
-                            cy0 = max(0, int(row_y_tok.y_min - 10))
-                            cy1 = min(ih, int(row_y_tok.y_max + 10))
-                            if cx1 - cx0 >= 12 and cy1 - cy0 >= 8:
-                                numeric_crops.append((f"line_{idx}_{col_name}", target_rgb[cy0:cy1, cx0:cx1]))
+                        crop = _crop_cell_generous(cell_assigns, "discount", disc_hdr, row_y_tok)
+                        if crop is not None:
+                            numeric_crops.append((f"line_{idx}_discount", crop))
 
                 if ln.description:
                     anchor_toks = [t for t in tokens if any(w in (t.text or "") for w in ln.description.split()[:2])]
@@ -1312,27 +1535,74 @@ class OCREngine:
                     txt_res = batched_recognize_crops(reader, text_crops, cv2, allowlist=None, scale=3)
                 if code_crops:
                     code_res = batched_recognize_crops(
-                        reader, code_crops, cv2, allowlist="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-", scale=3
+                        reader, code_crops, cv2, allowlist="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-", scale=4
                     )
 
             consensus_log: Dict[str, Dict[str, Any]] = dict(ef.get("consensus") or {})
+            money_flags: Dict[str, Dict[str, Any]] = dict(ef.get("money_disagreement_flags") or {})
             agreed_all = True
             disagreed_any = False
             changed = False
 
-            def _record(field: str, primary_val: Any, sec_val: Any, chosen_val: Any, rule: str) -> None:
+            def _to_pct(c: Optional[float]) -> Optional[float]:
+                if c is None:
+                    return None
+                v = float(c)
+                return round(v * 100.0 if 0.0 <= v <= 1.0 else v, 2)
+
+            def _record(
+                field: str,
+                primary_val: Any,
+                sec_val: Any,
+                chosen_val: Any,
+                rule: str,
+                primary_conf: Optional[float] = None,
+                secondary_conf: Optional[float] = None,
+            ) -> None:
                 nonlocal agreed_all, disagreed_any
                 p_s = "" if primary_val is None else str(primary_val).strip()
                 s_s = "" if sec_val is None else str(sec_val).strip()
                 if p_s and s_s and p_s != s_s:
                     agreed_all = False
                     disagreed_any = True
-                consensus_log[field] = {
+                entry: Dict[str, Any] = {
                     "primary": p_s or None,
                     "secondary": s_s or None,
                     "chosen": "" if chosen_val is None else str(chosen_val),
                     "rule": rule,
                 }
+                if primary_conf is not None:
+                    entry["primary_confidence"] = primary_conf
+                if secondary_conf is not None:
+                    entry["secondary_confidence"] = secondary_conf
+                consensus_log[field] = entry
+
+            def _clear_disagreed_money(field: str, prim_val: Any, sec_val: Any, sec_conf_raw: Optional[float]) -> None:
+                nonlocal changed
+                prim_conf = (parsed.field_confidences or {}).get(field)
+                sec_conf = _to_pct(sec_conf_raw)
+                setattr(parsed, field, None)
+                changed = True
+                _record(
+                    field,
+                    prim_val,
+                    sec_val,
+                    None,
+                    "disagree_clear",
+                    primary_conf=prim_conf,
+                    secondary_conf=sec_conf,
+                )
+                money_flags[field] = {
+                    "primary": str(prim_val),
+                    "primary_confidence": prim_conf,
+                    "secondary": str(sec_val),
+                    "secondary_confidence": sec_conf,
+                    "message": (
+                        f"Disagreement on {field}: primary={prim_val} (conf={prim_conf}) "
+                        f"vs secondary={sec_val} (conf={sec_conf}); cleared for reviewer input."
+                    ),
+                }
+                parsed.extra_fields["needs_review"] = True
 
             if "supplier_code" in num_res:
                 sec_txt, _ = num_res["supplier_code"]
@@ -1354,7 +1624,7 @@ class OCREngine:
                 cur_sup = str((parsed.extra_fields or {}).get("supplier_code") or "")
                 if sec_digits == prim_digits and len(sec_digits) >= 3:
                     _record("order_number", ord_num, sec_digits, prim_digits, "agree")
-                elif len(sec_digits) >= 3 and sec_digits != cur_sup and len(prim_digits) < 3:
+                elif len(sec_digits) >= 3 and sec_digits != cur_sup and (len(prim_digits) < 3 or len(sec_digits) > len(prim_digits)):
                     parsed.order_number = sec_digits
                     parsed.invoice_number = sec_digits
                     _record("order_number", ord_num, sec_digits, sec_digits, "format_secondary")
@@ -1363,7 +1633,7 @@ class OCREngine:
                     _record("order_number", ord_num, sec_digits or sec_txt, ord_num, "disagree_keep_primary")
 
             if "total_amount" in num_res:
-                sec_txt, _ = num_res["total_amount"]
+                sec_txt, sec_conf = num_res["total_amount"]
                 sec_val = clean_amount_str(sec_txt)
                 if sec_val is not None and parsed.total_amount is not None and abs(sec_val - parsed.total_amount) <= Decimal("0.05"):
                     _record("total_amount", parsed.total_amount, sec_val, parsed.total_amount, "agree")
@@ -1372,10 +1642,10 @@ class OCREngine:
                     _record("total_amount", None, parsed.total_amount, parsed.total_amount, "missing_primary")
                     changed = True
                 elif sec_val is not None:
-                    _record("total_amount", parsed.total_amount, sec_val, parsed.total_amount, "disagree_keep_primary")
+                    _clear_disagreed_money("total_amount", parsed.total_amount, sec_val.quantize(Decimal("0.01")), sec_conf)
 
             if "tax_amount" in num_res:
-                sec_txt, _ = num_res["tax_amount"]
+                sec_txt, sec_conf = num_res["tax_amount"]
                 m_t = re.search(r"\b(\d+\.\d{2})\b", normalize_text_numerals(sec_txt))
                 sec_val = clean_amount_str(m_t.group(1)) if m_t else clean_amount_str(sec_txt)
                 if sec_val is not None and sec_val < Decimal("1000"):
@@ -1386,10 +1656,10 @@ class OCREngine:
                         parsed.tax_amount = sec_val.quantize(Decimal("0.01"))
                         changed = True
                     else:
-                        _record("tax_amount", parsed.tax_amount, sec_val, parsed.tax_amount, "disagree_keep_primary")
+                        _clear_disagreed_money("tax_amount", parsed.tax_amount, sec_val.quantize(Decimal("0.01")), sec_conf)
 
             if "previous_account_balance" in num_res:
-                sec_txt, _ = num_res["previous_account_balance"]
+                sec_txt, sec_conf = num_res["previous_account_balance"]
                 m_num = re.search(r"[\d٠-٩۰-۹]+(?:[.,،٫][\d٠-٩۰-۹]{1,2})?", sec_txt)
                 sec_val = parse_amount(m_num.group(0)) if m_num else None
                 if sec_val is not None:
@@ -1397,16 +1667,24 @@ class OCREngine:
                     if parsed.previous_account_balance is not None and abs(sec_q - parsed.previous_account_balance) <= Decimal("0.05"):
                         _record("previous_account_balance", parsed.previous_account_balance, sec_q, parsed.previous_account_balance, "agree")
                     else:
-                        bal_ok, _ = check_balances(sec_q, parsed.total_amount, parsed.current_account_balance)
+                        from types import SimpleNamespace
+                        bal_res = check_balances(
+                            SimpleNamespace(
+                                previous_account_balance=sec_q,
+                                total_amount=parsed.total_amount,
+                                current_account_balance=parsed.current_account_balance,
+                            )
+                        )
+                        bal_ok = bal_res.get("ok") is True
                         if bal_ok or parsed.previous_account_balance is None:
                             _record("previous_account_balance", parsed.previous_account_balance, sec_q, sec_q, "balance_secondary")
                             parsed.previous_account_balance = sec_q
                             changed = True
                         else:
-                            _record("previous_account_balance", parsed.previous_account_balance, sec_q, parsed.previous_account_balance, "disagree_keep_primary")
+                            _clear_disagreed_money("previous_account_balance", parsed.previous_account_balance, sec_q, sec_conf)
 
             if "current_account_balance" in num_res:
-                sec_txt, _ = num_res["current_account_balance"]
+                sec_txt, sec_conf = num_res["current_account_balance"]
                 m_num = re.search(r"[\d٠-٩۰-۹]+(?:[.,،٫][\d٠-٩۰-۹]{1,2})?", sec_txt)
                 sec_val = parse_amount(m_num.group(0)) if m_num else None
                 if sec_val is not None:
@@ -1414,13 +1692,21 @@ class OCREngine:
                     if parsed.current_account_balance is not None and abs(sec_q - parsed.current_account_balance) <= Decimal("0.05"):
                         _record("current_account_balance", parsed.current_account_balance, sec_q, parsed.current_account_balance, "agree")
                     else:
-                        bal_ok, _ = check_balances(parsed.previous_account_balance, parsed.total_amount, sec_q)
+                        from types import SimpleNamespace
+                        bal_res = check_balances(
+                            SimpleNamespace(
+                                previous_account_balance=parsed.previous_account_balance,
+                                total_amount=parsed.total_amount,
+                                current_account_balance=sec_q,
+                            )
+                        )
+                        bal_ok = bal_res.get("ok") is True
                         if bal_ok or parsed.current_account_balance is None:
                             _record("current_account_balance", parsed.current_account_balance, sec_q, sec_q, "balance_secondary")
                             parsed.current_account_balance = sec_q
                             changed = True
                         else:
-                            _record("current_account_balance", parsed.current_account_balance, sec_q, parsed.current_account_balance, "disagree_keep_primary")
+                            _clear_disagreed_money("current_account_balance", parsed.current_account_balance, sec_q, sec_conf)
 
             if "print_time" in txt_res:
                 sec_txt, _ = txt_res["print_time"]
@@ -1469,6 +1755,9 @@ class OCREngine:
                 if loc_key in code_res:
                     sec_txt, _ = code_res[loc_key]
                     cand_loc = re.sub(r"\s+", "", (sec_txt or "").strip().upper())
+                    if re.fullmatch(r"^[0-9]-\d{1,3}-\d{1,3}$", cand_loc):
+                        _loc_lead = {"8": "B", "4": "A", "0": "D", "6": "G", "5": "S", "1": "I", "2": "Z"}
+                        cand_loc = _loc_lead.get(cand_loc[0], cand_loc[0]) + cand_loc[1:]
                     if re.fullmatch(r"^[A-Z]-\d{1,3}-\d{1,3}$", cand_loc):
                         _record(loc_key, ln.location, cand_loc, cand_loc, "code_cell_secondary")
                         ln.location = cand_loc
@@ -1476,17 +1765,79 @@ class OCREngine:
                     else:
                         _record(loc_key, ln.location, cand_loc or None, ln.location, "code_cell_keep_raw")
 
+                # Joint row-level arithmetic acceptance across (qty, unit_price, line_total)
+                from app.services.invoice_ocr.table_understanding import parse_compound_quantity
+                rec_map: Dict[str, Optional[Decimal]] = {}
+                rec_bonus_qty: Optional[Decimal] = None
+                rec_raw_qty: Optional[str] = None
                 for col_name, attr in (("qty", "quantity"), ("unit_price", "unit_price"), ("line_total", "line_total")):
                     m_key = f"line_{idx}_{col_name}"
-                    if m_key in num_res and getattr(ln, attr) is None:
+                    if m_key in num_res:
                         sec_txt, _ = num_res[m_key]
-                        recovered = clean_amount_str(sec_txt) if col_name != "qty" else clean_qty_str(sec_txt)
+                        if col_name == "qty":
+                            bq, bon_q = parse_compound_quantity(sec_txt)
+                            if bq is not None and bq > 0:
+                                recovered = bq
+                                rec_bonus_qty = bon_q
+                                rec_raw_qty = sec_txt.strip()
+                            else:
+                                recovered = clean_qty_str(sec_txt)
+                        else:
+                            recovered = clean_amount_str(sec_txt)
                         if recovered is not None and recovered > 0:
-                            setattr(ln, attr, recovered)
-                            _record(m_key, None, recovered, recovered, "missed_token_recovery")
+                            rec_map[attr] = recovered
+
+                if rec_map:
+                    if not _line_arith_ok(ln.quantity, ln.unit_price, ln.discount_percent, ln.discount, ln.line_total):
+                        import itertools
+                        def _cands(attr: str) -> List[Tuple[Optional[Decimal], bool]]:
+                            cur = getattr(ln, attr)
+                            out_c: List[Tuple[Optional[Decimal], bool]] = []
+                            if cur is not None and cur > 0:
+                                out_c.append((cur, False))
+                            if attr in rec_map and rec_map[attr] != cur:
+                                out_c.append((rec_map[attr], True))
+                            if not out_c:
+                                out_c.append((cur, False))
+                            return out_c
+
+                        best_combo = None
+                        best_changes = 99
+                        for (qc, q_chg), (pc, p_chg), (tc, t_chg) in itertools.product(
+                            _cands("quantity"), _cands("unit_price"), _cands("line_total")
+                        ):
+                            n_chg = int(q_chg) + int(p_chg) + int(t_chg)
+                            if n_chg == 0:
+                                continue
+                            if _line_arith_ok(qc, pc, ln.discount_percent, ln.discount, tc):
+                                if n_chg < best_changes:
+                                    best_changes = n_chg
+                                    best_combo = ((qc, q_chg), (pc, p_chg), (tc, t_chg))
+                        if best_combo is not None:
+                            for (attr, col_name), (val_c, is_chg) in zip(
+                                (("quantity", "qty"), ("unit_price", "unit_price"), ("line_total", "line_total")),
+                                best_combo,
+                            ):
+                                if is_chg and val_c is not None:
+                                    old_v = getattr(ln, attr)
+                                    setattr(ln, attr, val_c)
+                                    if attr == "quantity" and rec_bonus_qty is not None:
+                                        ln.extra_fields["paid_quantity"] = str(val_c)
+                                        ln.extra_fields["bonus_quantity"] = str(rec_bonus_qty)
+                                        ln.extra_fields["raw_quantity"] = rec_raw_qty
+                                    _record(f"line_{idx}_{col_name}", old_v, val_c, val_c, "joint_arithmetic_reread")
+                                    changed = True
+                    # Also recover any None or <=0 numeric cell individually
+                    for col_name, attr in (("qty", "quantity"), ("unit_price", "unit_price"), ("line_total", "line_total")):
+                        cur_v = getattr(ln, attr)
+                        if (cur_v is None or cur_v <= 0) and attr in rec_map:
+                            setattr(ln, attr, rec_map[attr])
+                            _record(f"line_{idx}_{col_name}", cur_v, rec_map[attr], rec_map[attr], "cell_reread_recovery")
                             changed = True
 
             parsed.extra_fields["consensus"] = consensus_log
+            if money_flags:
+                parsed.extra_fields["money_disagreement_flags"] = money_flags
             parsed.extra_fields["consensus_agreed"] = agreed_all and bool(consensus_log)
             parsed.extra_fields["consensus_disagreed"] = disagreed_any
             parsed.extra_fields["consensus_ms"] = int((time.perf_counter() - t_cons0) * 1000)
@@ -1497,8 +1848,8 @@ class OCREngine:
                     review_conf_threshold=settings.OCR_REVIEW_CONFIDENCE_THRESHOLD,
                     critical_conf_threshold=settings.OCR_CRITICAL_FIELD_CONF_THRESHOLD,
                 )
-        except Exception:
-            pass
+        except (ImportError, OSError) as exc:
+            logger.warning("Targeted reread skipped due to engine/IO error: %s", exc)
 
     @classmethod
     def _process_pdf(
@@ -1631,7 +1982,7 @@ class OCREngine:
         if settings.OCR_ENGINE in ("paddle", "hybrid"):
             try:
                 from app.services.invoice_ocr.paddle_worker_adapter import PaddleWorkerAdapter
-                if settings.OCR_ENGINE == "hybrid":
+                if settings.OCR_ENGINE in ("paddle", "hybrid"):
                     pre_buf = io.BytesIO()
                     Image.fromarray(rgb_arr).save(pre_buf, format="PNG")
                     paddle_input = pre_buf.getvalue()
@@ -1697,7 +2048,7 @@ class OCREngine:
                             else sorted(band, key=lambda x: x.x_min)
                         )
                         line_strs.append(" ".join(x.text for x in ordered if x.text))
-                    return _ret(("\n".join(line_strs), "paddleocr-2.9.1", p_confs, p_tokens))
+                    return _ret(("\n".join(line_strs), "paddleocr", p_confs, p_tokens))
                 paddle_failure = "paddle returned no tokens"
             except Exception as exc:
                 paddle_failure = f"{type(exc).__name__}: {str(exc)[:160]}"
@@ -1905,8 +2256,8 @@ class OCREngine:
             if results and run_refine:
                 try:
                     results = refine_numeric_results(reader, work_arr, results)
-                except Exception:
-                    pass
+                except (RuntimeError, ValueError, OSError) as exc:
+                    logger.warning("EasyOCR numeric refinement skipped: %s", exc)
         gc.collect()
         if not results:
             return "", "easyocr", [], []
@@ -2032,7 +2383,7 @@ class OCREngine:
             avail = pytesseract.get_languages(config="")
             if "ara" not in avail:
                 langs = "eng"
-        except Exception:
+        except (OSError, RuntimeError):
             langs = "eng"
 
         data = pytesseract.image_to_data(pil_img, lang=langs, output_type=pytesseract.Output.DICT)
@@ -2049,6 +2400,157 @@ class OCREngine:
         return text, "tesseract", confs, []
 
     # ─── Pattern Matching & Bilingual Parser ─────────────────────────────────
+
+    ORDER_NUMBER_MIN_CONF = 75.0
+    ORDER_NUMBER_MIN_DIGITS = 2
+
+    @classmethod
+    def _extract_order_number_from_tokens(
+        cls,
+        tokens: List[OCRToken],
+        supplier_code: Optional[str],
+        date_like_re: re.Pattern,
+        phone_like_re: re.Pattern,
+        time_like_re: re.Pattern,
+    ) -> Tuple[Optional[str], Optional[str], Optional[Dict[str, Any]]]:
+        """Find invoice/order number by matching candidate labels (tolerant of word order and minor OCR typos)
+        and picking the nearest valid numeric/code token on the same horizontal row.
+        Rejects candidates below ORDER_NUMBER_MIN_CONF or with fewer than ORDER_NUMBER_MIN_DIGITS digits,
+        returning rejection metadata for review flagging instead of storing a likely-corrupted number."""
+        po_label_re = re.compile(
+            r"(?:"
+            r"p\.?o\.?\s*(?:no\.?|number|#)?|"
+            r"purchase\s*order|order\s*(?:no\.?|#)|"
+            r"امر\s*(?:التوريد|الشراء)|"
+            r"طلب\s*(?:شراء?|توريد)(?:\s*رقم)?|"
+            r"رقم\s*[:#\-]?\s*الط[لنت]ب|"
+            r"الط[لنت]ب\s*رقم"
+            r")",
+            re.IGNORECASE,
+        )
+        inv_label_re = re.compile(
+            r"(?:"
+            r"invoice\s*(?:no\.?|number|#)|inv\.?\s*#|"
+            r"رقم\s*[:#\-]?\s*(?:الفاتور[هة]|فات[وت]ه(?:\s*المشتريات)?|الايصال)|"
+            r"(?:الفاتور[هة]|فات[وت]ه)\s*(?:ضريبي[هة]\s*)?رقم"
+            r")",
+            re.IGNORECASE,
+        )
+        exclude_label_re = re.compile(
+            r"(?:تاريخ|المورد|supplier|vendor|واتس|هاتف|تليفون|موبايل|س\.?\s*ت|ب\.?\s*ض|رخصه|العميل|الموظف|شركه|اتوريد|التوريد\s*تاريخ)",
+            re.IGNORECASE,
+        )
+        intervening_label_re = re.compile(
+            r"(?:تاريخ|المورد|واتس|هاتف|تليفون|موبايل|شركه|اتوريد|الموظف|العميل|مخزن|الكاتب)",
+            re.IGNORECASE,
+        )
+
+        # Group tokens into horizontal rows per page
+        rows_by_page: Dict[int, List[List[OCRToken]]] = {}
+        for tok in sorted(tokens, key=lambda t: (t.page, t.y_mid, t.x_min)):
+            page_rows = rows_by_page.setdefault(tok.page, [])
+            placed = False
+            for r in page_rows:
+                row_y = sum(t.y_mid for t in r) / len(r)
+                row_h = max(12.0, sum((t.y_max - t.y_min) for t in r) / len(r))
+                if abs(tok.y_mid - row_y) <= max(14.0, row_h * 0.7):
+                    r.append(tok)
+                    placed = True
+                    break
+            if not placed:
+                page_rows.append([tok])
+
+        best_inv: Optional[Tuple[float, str]] = None
+        best_po: Optional[Tuple[float, str]] = None
+        best_rejected: Optional[Tuple[float, Dict[str, Any]]] = None
+
+        for page_rows in rows_by_page.values():
+            for row in page_rows:
+                row_sorted = sorted(row, key=lambda t: t.x_min)
+                n = len(row_sorted)
+                for i in range(n):
+                    for span_len in (3, 2, 1):
+                        if i + span_len > n:
+                            continue
+                        span = row_sorted[i : i + span_len]
+                        ltr_text = _arabic_label_normalize(" ".join(t.text for t in span)).strip(" :-\t.")
+                        rtl_text = _arabic_label_normalize(" ".join(t.text for t in reversed(span))).strip(" :-\t.")
+                        # Clean stray colons inside joined span
+                        ltr_clean = re.sub(r"\s*:\s*", " ", ltr_text).strip()
+                        rtl_clean = re.sub(r"\s*:\s*", " ", rtl_text).strip()
+
+                        if exclude_label_re.search(ltr_clean) or exclude_label_re.search(rtl_clean):
+                            continue
+
+                        is_inv = bool(inv_label_re.search(ltr_clean) or inv_label_re.search(rtl_clean))
+                        is_po = bool(po_label_re.search(ltr_clean) or po_label_re.search(rtl_clean))
+                        if not is_inv and not is_po:
+                            continue
+
+                        lx1 = min(t.x_min for t in span)
+                        lx2 = max(t.x_max for t in span)
+                        span_indices = set(range(i, i + span_len))
+
+                        for j, cand_tok in enumerate(row_sorted):
+                            if j in span_indices:
+                                continue
+                            # Check for intervening unrelated field label between span and cand_tok
+                            lo, hi = (min(j, i), max(j, i + span_len - 1))
+                            blocked = False
+                            for k in range(lo + 1, hi):
+                                if k in span_indices:
+                                    continue
+                                mid_norm = _arabic_label_normalize(row_sorted[k].text)
+                                if intervening_label_re.search(mid_norm):
+                                    blocked = True
+                                    break
+                            if blocked:
+                                continue
+
+                            cand = normalize_text_numerals(cand_tok.text).strip(" :#.\t\r\n-")
+                            if not cand or not re.fullmatch(r"[A-Za-z0-9\-\/]{1,25}", cand):
+                                continue
+                            if not any(ch.isdigit() for ch in cand):
+                                continue
+                            if (
+                                date_like_re.match(cand)
+                                or time_like_re.match(cand)
+                                or phone_like_re.match(cand)
+                                or re.fullmatch(r"1[0125]\d{8}", cand)
+                                or cand == supplier_code
+                            ):
+                                continue
+
+                            gap = max(0.0, max(cand_tok.x_min - lx2, lx1 - cand_tok.x_max))
+                            tok_conf = float(getattr(cand_tok, "conf", 0.0) or 0.0)
+                            digit_count = sum(1 for ch in cand if ch.isdigit())
+                            if tok_conf < cls.ORDER_NUMBER_MIN_CONF or digit_count < cls.ORDER_NUMBER_MIN_DIGITS:
+                                reasons = []
+                                if tok_conf < cls.ORDER_NUMBER_MIN_CONF:
+                                    reasons.append(f"confidence {tok_conf:.2f} < {cls.ORDER_NUMBER_MIN_CONF:.0f}")
+                                if digit_count < cls.ORDER_NUMBER_MIN_DIGITS:
+                                    reasons.append(f"digit_count {digit_count} < {cls.ORDER_NUMBER_MIN_DIGITS}")
+                                rej_info = {
+                                    "rejected_text": cand,
+                                    "confidence": round(tok_conf, 2),
+                                    "digit_count": digit_count,
+                                    "reason": "; ".join(reasons),
+                                    "message": f"Candidate order number '{cand}' rejected ({'; '.join(reasons)})",
+                                }
+                                if best_rejected is None or gap < best_rejected[0]:
+                                    best_rejected = (gap, rej_info)
+                                continue
+
+                            if is_inv and (best_inv is None or gap < best_inv[0]):
+                                best_inv = (gap, cand)
+                            if is_po and (best_po is None or gap < best_po[0]):
+                                best_po = (gap, cand)
+
+        return (
+            best_inv[1] if best_inv else None,
+            best_po[1] if best_po else None,
+            best_rejected[1] if (best_inv is None and best_po is None and best_rejected is not None) else None,
+        )
 
     @classmethod
     def _parse_invoice_text(
@@ -2118,56 +2620,84 @@ class OCREngine:
                 supplier_code = cand_sup
                 doc_extra_fields["supplier_code"] = supplier_code
 
-        # 1. Purchase Order Reference (explicitly separated from Invoice Number)
+        # 1. Purchase Order Reference & Invoice Number
+        # Prefer spatial same-row nearest-token matching when OCR tokens are available,
+        # so reordered or slightly noisy labels like "طلب شراء رقم" / "طلب شاء رقم" / "رقم :الطنب"
+        # still bind to the nearest numeric/code token on the same horizontal row.
         po_ref = None
-        po_match = re.search(
-            r"(?:P\.?O\.?[ \t]*(?:No\.?|Number|#)?|Purchase[ \t]*Order|Order[ \t]*(?:No\.?|#)|امر[ \t]*(?:التوريد|الشراء)|رقم[ \t]*الطلب)[ \t]*[:#\-]?[ \t]*([A-Za-z0-9\-\/]+)",
-            label_norm,
-            re.IGNORECASE,
-        )
-        if not po_match:
+        inv_num = None
+        time_like_re = re.compile(r"^\d{1,2}:\d{2}(?::\d{2})?$")
+
+        tok_rejected: Optional[Dict[str, Any]] = None
+        if tokens:
+            tok_inv, tok_po, tok_rejected = cls._extract_order_number_from_tokens(
+                tokens=tokens,
+                supplier_code=supplier_code,
+                date_like_re=date_like_re,
+                phone_like_re=phone_like_re,
+                time_like_re=time_like_re,
+            )
+            if tok_po:
+                po_ref = tok_po
+                confidences["purchase_order_ref"] = _score(88.0)
+            if tok_inv and tok_inv != po_ref:
+                inv_num = tok_inv
+                confidences["invoice_number"] = _score(92.0)
+            if not tok_po and not tok_inv and tok_rejected is not None:
+                doc_extra_fields["needs_review"] = True
+                doc_extra_fields["order_number_review_flag"] = tok_rejected
+
+        if not po_ref and tok_rejected is None:
             po_match = re.search(
-                r"\b([A-Za-z0-9\-\/]{2,25})[ \t]*[:#.\-]?[ \t]*(?:رقم[ \t]*الطلب|الطلب[ \t]*رقم|طلب[ \t]*شراء)",
+                r"(?:P\.?O\.?[ \t]*(?:No\.?|Number|#)?|Purchase[ \t]*Order|Order[ \t]*(?:No\.?|#)|امر[ \t]*(?:التوريد|الشراء)|طلب[ \t]*شراء?[ \t]*رقم|رقم[ \t]*[:#\-]?[ \t]*الط[لنت]ب)[ \t]*[:#\-]?[ \t]*([A-Za-z0-9\-\/]+)",
                 label_norm,
                 re.IGNORECASE,
             )
-        if po_match:
-            candidate_po = po_match.group(1).strip()
-            if (
-                any(ch.isdigit() for ch in candidate_po)
-                and not date_like_re.match(candidate_po)
-                and not phone_like_re.match(candidate_po)
-                and candidate_po != supplier_code
-            ):
-                po_ref = candidate_po
-                confidences["purchase_order_ref"] = _score(88.0)
+            if not po_match:
+                po_match = re.search(
+                    r"\b([A-Za-z0-9\-\/]{2,25})[ \t]*[:#.\-]?[ \t]*(?:رقم[ \t]*[:#\-]?[ \t]*الط[لنت]ب|الطلب[ \t]*رقم|طلب[ \t]*شراء?)",
+                    label_norm,
+                    re.IGNORECASE,
+                )
+            if po_match:
+                candidate_po = po_match.group(1).strip()
+                if (
+                    any(ch.isdigit() for ch in candidate_po)
+                    and not date_like_re.match(candidate_po)
+                    and not phone_like_re.match(candidate_po)
+                    and not time_like_re.match(candidate_po)
+                    and candidate_po != supplier_code
+                ):
+                    po_ref = candidate_po
+                    confidences["purchase_order_ref"] = _score(88.0)
 
         # 2. Invoice Number -> mapped to canonical order_number (never supplier_code or phone)
-        inv_num = None
-        inv_match = re.search(
-            r"(?:Invoice[ \t]*(?:No\.?|Number|#)|Inv\.?[ \t]*#|رقم[ \t]*الفاتوره|فاتوره[ \t]*(?:ضريبيه[ \t]*)?رقم|رقم[ \t]*الايصال)[ \t]*[:#\-]?[ \t]*([A-Za-z0-9\-\/]+)",
-            label_norm,
-            re.IGNORECASE,
-        )
-        if not inv_match:
+        if not inv_num and tok_rejected is None:
             inv_match = re.search(
-                r"\b([A-Za-z0-9\-\/]{3,25})[ \t]+(?:(?:(?:اسم|كود)[ \t]+)?المورد[ \t]+)?(?:رقم[ \t]*الفاتوره|فاتوره[ \t]*رقم|رقم[ \t]*الايصال)",
+                r"(?:Invoice[ \t]*(?:No\.?|Number|#)|Inv\.?[ \t]*#|رقم[ \t]*[:#\-]?[ \t]*(?:الفاتور[هة]|فات[وت]ه(?:[ \t]*المشتريات)?|الايصال)|فاتور[هة][ \t]*(?:ضريبي[هة][ \t]*)?رقم)[ \t]*[:#\-]?[ \t]*([A-Za-z0-9\-\/]+)",
                 label_norm,
                 re.IGNORECASE,
             )
-        if inv_match:
-            candidate = inv_match.group(1).strip()
-            if (
-                any(ch.isdigit() for ch in candidate)
-                and not date_like_re.match(candidate)
-                and not phone_like_re.match(candidate)
-                and candidate != po_ref
-                and candidate != supplier_code
-            ):
-                inv_num = candidate
-                confidences["invoice_number"] = _score(92.0)
+            if not inv_match:
+                inv_match = re.search(
+                    r"\b([A-Za-z0-9\-\/]{3,25})[ \t]+(?:(?:(?:اسم|كود)[ \t]+)?المورد[ \t]+)?(?:رقم[ \t]*[:#\-]?[ \t]*الفاتوره|فاتوره[ \t]*رقم|رقم[ \t]*الايصال)",
+                    label_norm,
+                    re.IGNORECASE,
+                )
+            if inv_match:
+                candidate = inv_match.group(1).strip()
+                if (
+                    any(ch.isdigit() for ch in candidate)
+                    and not date_like_re.match(candidate)
+                    and not phone_like_re.match(candidate)
+                    and not time_like_re.match(candidate)
+                    and candidate != po_ref
+                    and candidate != supplier_code
+                ):
+                    inv_num = candidate
+                    confidences["invoice_number"] = _score(92.0)
 
-        if not inv_num:
+        if not inv_num and tok_rejected is None:
             fallback_inv = re.search(r"\b((?:INV|FAT|SI)-[A-Za-z0-9\-]+)\b", normalized, re.IGNORECASE)
             if fallback_inv:
                 inv_num = fallback_inv.group(1).strip()
@@ -2191,35 +2721,45 @@ class OCREngine:
             r"\b(\d{4}[-/]\d{1,2}[-/]\d{1,2})\b",
             r"\b(\d{1,2}[-/]\d{1,2}[-/]\d{4})\b",
         ]
-        found_dates: List[date] = []
+        found_dates: List[Tuple[date, bool]] = []
         for pat in date_patterns:
             for m in re.finditer(pat, non_print_norm or normalized):
                 parsed_d = cls._parse_date_safe(m.group(1))
                 if parsed_d:
-                    found_dates.append(parsed_d)
+                    found_dates.append((parsed_d, False))
+        if not found_dates:
+            for m in re.finditer(r"(?<!\d)(\d{1,2}[-/]\d{1,2}(?:[-/]\d{1,3})?)(?!\d)", non_print_norm or normalized):
+                parsed_d, inf_y = cls._complete_partial_date(m.group(1), is_expiry=False)
+                if parsed_d:
+                    found_dates.append((parsed_d, inf_y))
 
         inv_date_match = re.search(
-            r"(?:(?:Invoice\s*Date|Supply\s*Date|Issue\s*Date|Date|تاريخ\s*(?:الفاتوره|التوريد)|التاريخ)\s*[:\-]?\s*)(\d{1,4}[-/]\d{1,2}[-/]\d{1,4})",
+            r"(?:(?:Invoice\s*Date|Supply\s*Date|Issue\s*Date|Date|تاريخ\s*(?:الفاتوره|التوريد)|التاريخ)\s*[:\-]?\s*)(\d{1,4}[-/]\d{1,2}(?:[-/]\d{1,4})?)",
             non_print_norm,
             re.IGNORECASE,
         )
         if not inv_date_match:
             inv_date_match = re.search(
-                r"(\d{1,4}[-/]\d{1,2}[-/]\d{1,4})\s+(?:تاريخ\s*(?:الفاتوره|التوريد)|التاريخ)",
+                r"(\d{1,4}[-/]\d{1,2}(?:[-/]\d{1,4})?)\s+(?:تاريخ\s*(?:الفاتوره|التوريد)|التاريخ)",
                 non_print_norm,
                 re.IGNORECASE,
             )
+        inv_date_inferred = False
         if inv_date_match:
-            parsed_d = cls._parse_date_safe(inv_date_match.group(1))
+            parsed_d, inf_y = cls._complete_partial_date(inv_date_match.group(1), is_expiry=False)
             if parsed_d:
                 inv_date = parsed_d
-                confidences["invoice_date"] = _score(90.0)
-                confidences["supply_date"] = _score(90.0)
+                inv_date_inferred = inf_y
+                confidences["invoice_date"] = _score(78.0 if inf_y else 90.0)
+                confidences["supply_date"] = _score(78.0 if inf_y else 90.0)
 
         if not inv_date and found_dates:
-            inv_date = found_dates[0]
-            confidences["invoice_date"] = _score(70.0)
-            confidences["supply_date"] = _score(70.0)
+            inv_date, inv_date_inferred = found_dates[0]
+            confidences["invoice_date"] = _score(68.0 if inv_date_inferred else 70.0)
+            confidences["supply_date"] = _score(68.0 if inv_date_inferred else 70.0)
+        if inv_date_inferred:
+            doc_extra_fields["invoice_date_year_inferred"] = True
+            doc_extra_fields["supply_date_year_inferred"] = True
 
         due_date_match = re.search(
             r"(?:(?:Due\s*Date|Payment\s*Due|تاريخ\s*الاستحقاق|الاستحقاق)\s*[:\-]?\s*)(\d{1,4}[-/]\d{1,2}[-/]\d{1,4})",
@@ -2327,18 +2867,21 @@ class OCREngine:
 
         whatsapp = None
         wa_match = re.search(
-            r"(?:WhatsApp|واتساب|واتس|انس|رانس)[ \t]*[:\-]?[ \t]*(\+?2?01[0125]\d{8})",
+            r"[:#.\-]?[ \t]*(?:WhatsApp|واتساب|واتس|انس|رانس)[ \t]*[:#.\-]?[ \t]*(\+?2?01[0125]\d{8}|1[0125]\d{8})\b",
             label_norm,
             re.IGNORECASE,
         )
         if not wa_match:
             wa_match = re.search(
-                r"(\+?2?01[0125]\d{8})[ \t]*[:#.\-]?[ \t]*(?:WhatsApp|واتساب|واتس|انس|رانس)",
+                r"\b(\+?2?01[0125]\d{8}|1[0125]\d{8})[ \t]*[:#.\-]?[ \t]*(?:WhatsApp|واتساب|واتس|انس|رانس)",
                 label_norm,
                 re.IGNORECASE,
             )
         if wa_match:
-            whatsapp = wa_match.group(1).strip()[:50]
+            raw_wa = wa_match.group(1).strip()
+            if re.fullmatch(r"1[0125]\d{8}", raw_wa):
+                raw_wa = "0" + raw_wa
+            whatsapp = raw_wa[:50]
             confidences["whatsapp"] = _score(88.0)
 
         # 4. Payment Terms (extracted early so inline parenthetical terms can also populate it)
@@ -2508,6 +3051,17 @@ class OCREngine:
             buyer_tax_id = btax_match.group(1).strip()
             confidences["buyer_tax_id"] = _score(88.0)
 
+        # 6B. Extract Line Items first so candidate invoice totals can be reconciled against sum of line totals
+        extracted_lines: List[ExtractedLineItem] = []
+        table_flags: Dict[str, Any] = {}
+        if tokens:
+            extracted_lines = cls._parse_table_from_tokens(tokens, base_ocr_conf=base_ocr_conf, out_flags=table_flags)
+            if table_flags.get("unfamiliar_layout"):
+                doc_extra_fields["unfamiliar_layout"] = True
+                doc_extra_fields["needs_review"] = True
+        if not extracted_lines and not table_flags.get("unfamiliar_layout"):
+            extracted_lines = cls._parse_table_lines(lines, base_ocr_conf=base_ocr_conf)
+
         # 7. Financial Totals (supports 1-4 decimal places, comma/dot decimal, LTR + RTL, excludes table headers)
         amt_pat = r"([0-9Oo]+(?:[.,][0-9Oo]+)*)"
 
@@ -2573,19 +3127,102 @@ class OCREngine:
             "additional_charges",
             84.0,
         )
-        total_amount = _extract_amt(
-            r"Grand\s*Total|Total\s*Amount\s*Due|Total\s*Amount|Net\s*Total|Net\s*Payable|Invoice\s*Total|المبلغ\s*الاجمالي|المجموع\s*الكلي|الاجمالي\s*النهائي|اجمالي\s*الطلب|اجمالي\s*الفاتور[هة]?|المطلوب\s*سداده",
-            "total_amount",
-            95.0,
+        def _collect_amt_candidates(
+            label_regex: str,
+            rtl_regex: Optional[str] = None,
+            source_text: str = non_table_header_norm,
+        ) -> List[Decimal]:
+            cands: List[Decimal] = []
+            for m in re.finditer(
+                rf"(?:{label_regex})\s*[:\-]?\s*(?:EGP|USD|EUR|SAR|AED|ج[.٠]?\s*م[.٠]?|م\.\.?ج)?\s*{amt_pat}",
+                source_text,
+                re.IGNORECASE,
+            ):
+                v = clean_amount_str(m.group(1))
+                if v is not None:
+                    cands.append(v)
+            if rtl_regex:
+                for m in re.finditer(
+                    rf"{amt_pat}(?:\s+\d)?\s+(?:(?:EGP|USD|EUR|SAR|AED|ج[.٠]?\s*م[.٠]?|م\.\.?ج)\s+)?(?:{rtl_regex})",
+                    source_text,
+                    re.IGNORECASE,
+                ):
+                    v = clean_amount_str(m.group(1))
+                    if v is not None and v >= Decimal("10"):
+                        cands.append(v)
+            return cands
+
+        total_cands_primary = _collect_amt_candidates(
+            r"Grand\s*Total|Total\s*Amount\s*(?:Due|Du|Ue)?|Toal\s*Amount\s*(?:Due|Du|Ue)?|Net\s*Total|Net\s*Payable|Invoice\s*Total|المبلغ\s*الاجمالي|المجموع\s*الكلي|الاجمالي\s*النهائي|اجمالي\s*الطلب|اجمالي\s*الفاتور[هة]?|المطلوب\s*سداده",
             rtl_regex=r"اجمالي\s*الطلب|الطلب\s*اجمالي|اجمالي\s*الفاتور[هة]?|الفاتور[هة]?\s*اجمالي|المبلغ\s*الاجمالي|المجموع\s*الكلي|الاجمالي\s*النهائي",
         )
-        if total_amount is None:
-            total_amount = _extract_amt(
-                r"(?<!Sub)(?<!Sub\s)(?<!Sub\-)\bTotal\b|الاجمالي",
-                "total_amount",
-                90.0,
-                rtl_regex=r"الاجمالي",
-            )
+        total_cands_fallback = _collect_amt_candidates(
+            r"(?<!Sub)(?<!Sub\s)(?<!Sub\-)\bTotal\b|الاجمالي",
+            rtl_regex=r"الاجمالي",
+        )
+        all_total_cands = total_cands_primary + [c for c in total_cands_fallback if c not in total_cands_primary]
+        line_tots = [ln.line_total for ln in extracted_lines if ln.line_total is not None]
+        sum_lines = sum(line_tots, Decimal("0")) if line_tots else Decimal("0")
+
+        total_amount: Optional[Decimal] = None
+        if all_total_cands:
+            if line_tots and sum_lines > 0:
+                tx = tax_amount or Decimal("0")
+                dt_amt = discount_total or Decimal("0")
+                ch = additional_charges or Decimal("0")
+                tol = max(Decimal("1.00"), sum_lines * Decimal("0.01"))
+                sum_gross = sum(
+                    ((ln.quantity * ln.unit_price).quantize(Decimal("0.01")) for ln in extracted_lines if ln.quantity is not None and ln.unit_price is not None),
+                    Decimal("0"),
+                )
+                has_line_disc = extracted_lines and all(ln.quantity is not None and ln.unit_price is not None for ln in extracted_lines) and abs(sum_gross - sum_lines) >= Decimal("0.01")
+                computed_grand = (sum_lines + tx + ch).quantize(Decimal("0.01")) if has_line_disc else (sum_lines + tx - dt_amt + ch).quantize(Decimal("0.01"))
+                lines_self_consistent = (
+                    len(line_tots) == len(extracted_lines)
+                    and all(
+                        ln.quantity is not None and ln.unit_price is not None and ln.line_total is not None
+                        and not (ln.extra_fields or {}).get("arith_error")
+                        for ln in extracted_lines
+                    )
+                )
+                matched_tot = next(
+                    (
+                        c for c in all_total_cands
+                        if abs(c - sum_lines) <= tol
+                        or abs(c - (sum_lines + tx - dt_amt + ch)) <= tol
+                    ),
+                    None,
+                )
+                if matched_tot is not None:
+                    total_amount = matched_tot
+                    confidences["total_amount"] = _score(95.0)
+                else:
+                    cand_tot = all_total_cands[0]
+                    ratio = (
+                        max(cand_tot, computed_grand) / min(cand_tot, computed_grand)
+                        if cand_tot > 0 and computed_grand > 0
+                        else Decimal("999")
+                    )
+                    if lines_self_consistent and computed_grand > 0 and (cand_tot <= 0 or ratio > Decimal("2.0")):
+                        total_amount = computed_grand
+                        confidences["total_amount"] = _score(82.0)
+                        doc_extra_fields["needs_review"] = True
+                        doc_extra_fields["implausible_header_total_flag"] = {
+                            "header_total": str(cand_tot),
+                            "computed_total": str(computed_grand),
+                            "ratio": float(round(ratio, 2)),
+                            "message": (
+                                f"Discarded implausible header total ({cand_tot}) in favor of "
+                                f"self-consistent computed total ({computed_grand}; ratio {float(round(ratio, 2))}x)."
+                            ),
+                        }
+                    else:
+                        total_amount = cand_tot
+                        confidences["total_amount"] = _score(80.0)
+                        doc_extra_fields["total_amount_unverified"] = True
+            else:
+                total_amount = all_total_cands[0]
+                confidences["total_amount"] = _score(95.0 if all_total_cands[0] in total_cands_primary else 90.0)
         if tax_amount is not None and tax_amount >= Decimal("1000") and total_amount is not None and tax_amount == total_amount:
             tax_amount = None
         amount_paid = _extract_amt(
@@ -2642,7 +3279,7 @@ class OCREngine:
                         return val
             return None
 
-        previous_account_balance = _extract_account_bal(
+        direct_previous_balance = _extract_account_bal(
             r"Previous\s*(?:Account\s*)?Balance|الحساب\s*السابق(?:\s*(?:دائن|مدين))?",
             "previous_account_balance",
         )
@@ -2655,6 +3292,30 @@ class OCREngine:
             r"Current\s*(?:Account\s*)?Balance|الحساب\s*الحالي",
             "current_account_balance",
         )
+        prev_side = doc_extra_fields.get("previous_account_balance_side")
+        if (
+            current_account_balance is not None
+            and total_amount is not None
+            and prev_side != "مدين"
+            and current_account_balance >= total_amount
+        ):
+            derived_prev = (current_account_balance - total_amount).quantize(Decimal("0.01"))
+            previous_account_balance = derived_prev
+            doc_extra_fields["previous_account_balance_derived"] = True
+            confidences["previous_account_balance"] = round(
+                min(
+                    confidences.get("current_account_balance", 85.0),
+                    confidences.get("total_amount", 85.0),
+                ),
+                2,
+            )
+            if direct_previous_balance is not None and abs(direct_previous_balance - derived_prev) > Decimal("0.05"):
+                doc_extra_fields["previous_account_balance_direct"] = str(direct_previous_balance)
+                doc_extra_fields["previous_account_balance_discrepancy"] = (
+                    f"derived previous_account_balance ({derived_prev}) disagrees with direct OCR read ({direct_previous_balance})"
+                )
+        else:
+            previous_account_balance = direct_previous_balance
 
         # 8. Currency (never let a stray '$' inside an alphanumeric code like '21-$9-R1' override EGP)
         from app.services.ocr_patches import EGP_EVIDENCE
@@ -2672,12 +3333,7 @@ class OCREngine:
         elif re.search(r"\bGBP\b|£", normalized):
             currency = "GBP"
 
-        # 9. Extract Line Items — prefer coordinate-based table parser when bounding boxes exist
-        extracted_lines: List[ExtractedLineItem] = []
-        if tokens:
-            extracted_lines = cls._parse_table_from_tokens(tokens, base_ocr_conf=base_ocr_conf)
-        if not extracted_lines:
-            extracted_lines = cls._parse_table_lines(lines, base_ocr_conf=base_ocr_conf)
+        # 9. Line Items were extracted in step 6B above
 
         # 10. Invoice-level arithmetic validation & honest weakest-link confidence
         from app.core.config import settings
@@ -2717,10 +3373,19 @@ class OCREngine:
             overall_confidence=Decimal(str(base_ocr_conf)),
             extra_fields=doc_extra_fields,
         )
-        return apply_validation(
+        validated = apply_validation(
             result,
             review_conf_threshold=settings.OCR_REVIEW_CONFIDENCE_THRESHOLD,
         )
+        if doc_extra_fields.get("previous_account_balance_discrepancy"):
+            validated.validation_warnings.append(doc_extra_fields["previous_account_balance_discrepancy"])
+        if doc_extra_fields.get("unfamiliar_layout"):
+            validated.extra_fields["unfamiliar_layout"] = True
+            validated.extra_fields["needs_review"] = True
+            unfam_msg = "unfamiliar layout: header band yielded fewer than three recognised column roles"
+            if unfam_msg not in validated.validation_warnings:
+                validated.validation_warnings.append(unfam_msg)
+        return validated
 
     @staticmethod
     def _slice_line_span(raw_line: str, matched_norm: str) -> str:
@@ -2814,6 +3479,7 @@ class OCREngine:
         cls,
         tokens: List[OCRToken],
         base_ocr_conf: float = 80.0,
+        out_flags: Optional[Dict[str, Any]] = None,
     ) -> List[ExtractedLineItem]:
         """
         Coordinate-aware table parser using actual detected column header X-coordinates.
@@ -2830,6 +3496,11 @@ class OCREngine:
                 parse_compound_quantity,
             )
             tu_res = extract_table_rows(tokens)
+            if tu_res.unfamiliar_layout:
+                if out_flags is not None:
+                    out_flags["unfamiliar_layout"] = True
+                    out_flags["table_warnings"] = list(tu_res.warnings or [])
+                return []
             if tu_res.rows:
                 mapped: List[ExtractedLineItem] = []
                 for r in tu_res.rows:
@@ -2949,6 +3620,7 @@ class OCREngine:
                     loc_str = r.joined_text("location")
                     batch_no: Optional[str] = None
                     expiry_dt: Optional[date] = None
+                    expiry_year_inferred = False
                     raw_expiry_text: Optional[str] = None
                     be_raw = r.joined_text("batch_expiry")
                     if be_raw:
@@ -2958,10 +3630,18 @@ class OCREngine:
                             if dt:
                                 expiry_dt = dt
                             elif date_like_pat.match(part):
-                                # Addendum 1: Never write a truncated/invalid date (e.g. 01/05/202) to batch_number
-                                raw_expiry_text = part
-                                r.cell_warnings["batch_expiry"] = "expiry unreadable"
-                                r.needs_review = True
+                                comp_dt, inf_y = cls._complete_partial_date(part, is_expiry=True)
+                                if comp_dt is not None:
+                                    expiry_dt = comp_dt
+                                    expiry_year_inferred = inf_y
+                                    raw_expiry_text = part
+                                    r.cell_warnings["batch_expiry"] = "expiry year inferred"
+                                    r.needs_review = True
+                                else:
+                                    # Never write a truncated/invalid date to batch_number
+                                    raw_expiry_text = part
+                                    r.cell_warnings["batch_expiry"] = "expiry unreadable"
+                                    r.needs_review = True
                             elif re.match(r"^[A-Za-z0-9\-]{2,30}$", part) and part != loc_str:
                                 batch_no = part[:100]
                         if expiry_dt is None and raw_expiry_text is None and any(
@@ -2990,6 +3670,8 @@ class OCREngine:
                         item_extra["raw_numeric_strings"] = raw_num_strs
                     if raw_expiry_text is not None:
                         item_extra["raw_expiry_text"] = raw_expiry_text
+                    if expiry_year_inferred:
+                        item_extra["expiry_date_year_inferred"] = True
                     if raw_numeric_pieces:
                         item_extra["raw_numeric_pieces"] = raw_numeric_pieces
                     if bonus_q is not None:
@@ -3857,6 +4539,57 @@ class OCREngine:
                         )
 
         return fallback_candidate
+
+    @classmethod
+    def _complete_partial_date(
+        cls,
+        d_str: str,
+        *,
+        is_expiry: bool = False,
+        today: Optional[date] = None,
+    ) -> Tuple[Optional[date], bool]:
+        """
+        Parses a full date or completes a partial dd/mm(/yyy) date with a year.
+        Returns (parsed_date, year_inferred).
+        - Document dates: current year unless >3 days in the future, then previous year.
+        - Expiry dates: nearest future year (> today).
+        - Never infers a year when day or month is invalid/unclear.
+        """
+        full = cls._parse_date_safe(d_str)
+        if full is not None:
+            return full, False
+        s = (d_str or "").strip()
+        m = re.fullmatch(r"(\d{1,2})[/\-.](\d{1,2})(?:[/\-.](\d{1,3}))?", s)
+        if not m:
+            return None, False
+        day = int(m.group(1))
+        month = int(m.group(2))
+        if not (1 <= month <= 12 and 1 <= day <= 31):
+            return None, False
+
+        from datetime import timedelta
+        ref = today or date.today()
+        yr = ref.year
+        if is_expiry:
+            for cand_y in (yr, yr + 1, yr + 2):
+                try:
+                    cand = date(cand_y, month, day)
+                except ValueError:
+                    continue
+                if cand > ref:
+                    return cand, True
+            return None, False
+
+        try:
+            cand = date(yr, month, day)
+        except ValueError:
+            return None, False
+        if cand > ref + timedelta(days=3):
+            try:
+                cand = date(yr - 1, month, day)
+            except ValueError:
+                return None, False
+        return cand, True
 
     @staticmethod
     def _parse_date_safe(d_str: str) -> Optional[date]:

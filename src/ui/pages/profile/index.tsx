@@ -3,6 +3,7 @@ import { Moon, Send, Sun, User } from 'lucide-react'
 import { Avatar } from '@/ui/design-system/components/Avatar'
 import { Button } from '@/ui/design-system/components/Button'
 import { StatusPill } from '@/ui/design-system/components/StatusPill'
+import { TelegramLinkModal } from '@/ui/pages/invoices/components/TelegramLinkModal'
 import { useT } from '@/lib/i18n'
 
 export interface ProfilePageProps {
@@ -21,7 +22,7 @@ export default function ProfilePage({
   onAction,
 }: ProfilePageProps) {
   const { t } = useT()
-  const [telegramLinked, setTelegramLinked] = useState(false)
+  const [telegramModalOpen, setTelegramModalOpen] = useState(false)
 
   const initials = userName
     .split(' ')
@@ -30,15 +31,6 @@ export default function ProfilePage({
     .join('')
     .slice(0, 2)
     .toUpperCase() || 'U'
-
-  const handleLinkTelegram = () => {
-    setTelegramLinked(!telegramLinked)
-    onAction(
-      !telegramLinked
-        ? t('profile.telegramLinkedToast')
-        : t('profile.telegramUnlinkedToast')
-    )
-  }
 
   return (
     <section className="content">
@@ -96,27 +88,23 @@ export default function ProfilePage({
               <p style={{ fontSize: '13px', color: 'var(--muted-text)', margin: '0 0 12px', lineHeight: 1.5 }}>
                 {t('profile.telegramDesc')}
               </p>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <span style={{ fontSize: '12px', color: 'var(--muted-text)' }}>{t('profile.statusLabel')}</span>
-                <StatusPill status={telegramLinked ? 'Healthy' : 'Pending'} />
-                <span style={{ fontSize: '12px', color: 'var(--muted-text)' }}>
-                  {telegramLinked
-                    ? t('profile.telegramHandleLinked', { handle: `${userName.toLowerCase().replace(/\s+/g, '_')}_navigen` })
-                    : t('profile.telegramNotConnected')}
-                </span>
-              </div>
             </div>
           </div>
           <div style={{ marginTop: '20px', display: 'flex', justifyContent: 'flex-end' }}>
             <Button
-              variant={telegramLinked ? 'secondary' : 'primary'}
-              onClick={handleLinkTelegram}
+              variant="primary"
+              onClick={() => setTelegramModalOpen(true)}
             >
               <Send data-icon="inline-start" />
-              {telegramLinked ? t('profile.unlinkTelegram') : t('profile.linkTelegram')}
+              {t('profile.linkTelegram')}
             </Button>
           </div>
         </div>
+
+        <TelegramLinkModal
+          isOpen={telegramModalOpen}
+          onClose={() => setTelegramModalOpen(false)}
+        />
 
         {/* Dark Mode Toggle Card */}
         <div className="panel" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>

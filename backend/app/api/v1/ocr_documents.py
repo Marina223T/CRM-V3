@@ -37,6 +37,8 @@ from app.models.user import User
 from app.schemas.ocr_document import (
     CreateDraftInvoiceRequest,
     InvoiceDocumentDetailResponse,
+    InvoiceDocumentLineResponse,
+    InvoiceDocumentLineUpdate,
     InvoiceDocumentResponse,
     InvoiceDocumentReviewRequest,
     TelegramLinkTokenResponse,
@@ -69,7 +71,7 @@ def _check_document_scoping(document: InvoiceDocument, current_user: User, db: S
             )
         return
 
-    if current_user.role in ["business_unit_manager", "first_line_manager", "bum", "flm"]:
+    if current_user.role in ["business_unit_manager", "first_line_manager"]:
         # Verify submitter is in same business unit
         submitter = db.query(User).filter(User.id == document.submitted_by_id).first()
         if current_user.business_unit and submitter and submitter.business_unit != current_user.business_unit:
@@ -134,7 +136,7 @@ def list_invoice_documents(
     # Scoping
     if current_user.role == "rep":
         q = q.filter(InvoiceDocument.submitted_by_id == current_user.id)
-    elif current_user.role in ["business_unit_manager", "first_line_manager", "bum", "flm"] and current_user.business_unit:
+    elif current_user.role in ["business_unit_manager", "first_line_manager"] and current_user.business_unit:
         # Join User to match business unit
         q = q.join(User, InvoiceDocument.submitted_by_id == User.id).filter(
             User.business_unit == current_user.business_unit
@@ -226,6 +228,28 @@ def review_invoice_document(
         rejection_reason=payload.rejection_reason,
     )
     return updated_doc
+
+
+@router.patch("/documents/{document_id}/lines/{line_id}", response_model=InvoiceDocumentLineResponse)
+def patch_invoice_document_line(
+    document_id: uuid.UUID,
+    line_id: uuid.UUID,
+    payload: InvoiceDocumentLineUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    _check_ocr_access(current_user)
+    doc = db.query(InvoiceDocument).filter(InvoiceDocument.id == document_id).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Invoice document not found.")
+    _check_document_scoping(doc, current_user, db)
+    return DocumentIntakeService.patch_document_line(
+        db=db,
+        document_id=document_id,
+        line_id=line_id,
+        updates=payload.model_dump(exclude_unset=True),
+        reviewer=current_user,
+    )
 
 
 @router.post("/documents/{document_id}/reprocess-hybrid", response_model=InvoiceDocumentDetailResponse)
@@ -429,7 +453,7 @@ def convert_document_to_draft_invoice(
     current_user: User = Depends(get_current_user),
 ):
     _check_ocr_access(current_user)
-    if current_user.role not in ["admin", "business_unit_manager", "first_line_manager", "bum", "flm"]:
+    if current_user.role not in ["admin", "business_unit_manager", "first_line_manager"]:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You do not have permission to create draft invoices.",

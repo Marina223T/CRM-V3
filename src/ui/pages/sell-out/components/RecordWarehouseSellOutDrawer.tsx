@@ -8,7 +8,7 @@ import { getSystemCurrentYearMonth, getRecentMonthOptions } from '@/lib/dateUtil
 import { ALL_MOCK_REPS } from '@/ui/design-system/components/RecordFormDrawer'
 import { sellOutApi, type DistributorWarehouseRecord } from '@/lib/sell-out/sell-out-service'
 import { productService } from '@/lib/products/product-service'
-import type { WarehouseSellOutReport, SellOutReportItem } from '@/data/mock/sell-out'
+import type { WarehouseSellOutReport, SellOutReportItem } from '@/types/domain'
 
 export interface RecordWarehouseSellOutDrawerProps {
   isOpen: boolean

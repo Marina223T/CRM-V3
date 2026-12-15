@@ -80,8 +80,16 @@ def _accessible_rep_ids(db: Session, current_user: User) -> Optional[List[uuid.U
     if current_user.role == "rep":
         return [current_user.id]
 
+    from sqlalchemy import or_
     reps_q = db.query(User.id).filter(User.role == "rep", User.is_active.is_(True))
-    if current_user.region:
+    if current_user.role == "business_unit_manager":
+        if current_user.business_unit:
+            reps_q = reps_q.filter(or_(User.business_unit == current_user.business_unit, User.manager_id == current_user.id))
+        else:
+            reps_q = reps_q.filter(User.manager_id == current_user.id)
+    elif current_user.role == "first_line_manager":
+        reps_q = reps_q.filter(User.manager_id == current_user.id)
+    elif current_user.region:
         reps_q = reps_q.filter(User.region == current_user.region)
 
     rep_ids = [row[0] for row in reps_q.all()]
@@ -153,7 +161,7 @@ class InvoiceService:
             "hco_name": inv.hco.name if inv.hco else None,
             "distributor_warehouse_id": inv.distributor_warehouse_id,
             "warehouse_name": inv.distributor_warehouse.name if inv.distributor_warehouse else None,
-            "customer_name": inv.customer_name or (inv.distributor.name if inv.distributor else None),
+            "customer_name": inv.customer_name or (inv.distributor.name if inv.distributor else (inv.hco.name if inv.hco else None)),
             "previous_account_balance": inv.previous_account_balance,
             "current_account_balance": inv.current_account_balance,
             "source_ocr_document_id": inv.source_ocr_document_id,
@@ -603,8 +611,11 @@ class InvoiceService:
             target_id=str(inv.id),
             new_value={"order_number": inv.order_number, "supply_date": str(inv.supply_date)},
         )
-        db.commit()
-        db.refresh(inv)
+        if commit:
+            db.commit()
+            db.refresh(inv)
+        else:
+            db.flush()
         return InvoiceService._enrich_invoice(inv)
 
     # ── 3. Issue Invoice ──────────────────────────────────────────────────────
@@ -614,6 +625,7 @@ class InvoiceService:
         db: Session,
         invoice_id: uuid.UUID,
         current_user: User,
+        commit: bool = True,
     ) -> Dict[str, Any]:
         """
         Transition invoice from 'draft' to 'issued'.
@@ -647,8 +659,11 @@ class InvoiceService:
             target_id=str(inv.id),
             new_value={"invoice_number": inv.invoice_number, "total_amount": str(inv.total_amount)},
         )
-        db.commit()
-        db.refresh(inv)
+        if commit:
+            db.commit()
+            db.refresh(inv)
+        else:
+            db.flush()
         return InvoiceService._enrich_invoice(inv)
 
     # ── 4B. Safe Draft Invoice Deletion ───────────────────────────────────────
@@ -665,7 +680,7 @@ class InvoiceService:
         Rejects issued, credited, paid, voided, or financially referenced invoices.
         Preserves immutable AuditLog history.
         """
-        if current_user.role not in ("admin", "business_unit_manager", "first_line_manager", "bum", "flm"):
+        if current_user.role not in ("admin", "business_unit_manager", "first_line_manager"):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="You do not have permission to delete commercial invoices.",
@@ -735,7 +750,8 @@ class InvoiceService:
             old_value={
                 "invoice_number": inv_number,
                 "status": inv.status,
-                "distributor_id": str(inv.distributor_id),
+                "distributor_id": str(inv.distributor_id) if inv.distributor_id else None,
+                "hco_id": str(inv.hco_id) if inv.hco_id else None,
                 "total_amount": str(inv.total_amount),
             },
             new_value={"reason": (reason or "").strip() or "Deleted by authorized user"},
@@ -758,6 +774,7 @@ class InvoiceService:
         invoice_id: uuid.UUID,
         payload: InvoiceVoidRequest,
         current_user: User,
+        commit: bool = True,
     ) -> Dict[str, Any]:
         """
         Void an invoice under strict authorization (Admin or authorized manager).
@@ -821,8 +838,11 @@ class InvoiceService:
             target_id=str(inv.id),
             new_value={"invoice_number": inv.invoice_number, "reason": payload.reason},
         )
-        db.commit()
-        db.refresh(inv)
+        if commit:
+            db.commit()
+            db.refresh(inv)
+        else:
+            db.flush()
         return InvoiceService._enrich_invoice(inv)
 
     # ── 5. Create Credit Note ─────────────────────────────────────────────────
@@ -1157,6 +1177,8 @@ class InvoiceService:
                 aging_over_90 += rem
 
             d_id = inv.distributor_id
+            if d_id is None:
+                continue
             if d_id not in dist_map:
                 dist_map[d_id] = {
                     "distributor_id": d_id,

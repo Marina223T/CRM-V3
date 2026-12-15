@@ -24,17 +24,7 @@ import { Drawer } from '@/ui/design-system/components/Drawer'
 import { Button } from '@/ui/design-system/components/Button'
 import { EmptyState } from '@/ui/design-system/components/EmptyState'
 import { useT } from '@/lib/i18n'
-import { useStore } from '@/data/mock/store'
-import {
-  notificationsStore,
-  markNotificationAsRead,
-  toggleNotificationRead,
-  markAllNotificationsAsRead,
-  dismissNotification,
-  clearAllNotifications,
-  type NotificationItem,
-  type NotificationCategory,
-} from '@/data/mock/notifications'
+import type { NotificationItem } from '@/types/domain'
 
 export interface NotificationsDrawerProps {
   isOpen: boolean
@@ -50,7 +40,7 @@ export function NotificationsDrawer({
   onNavigate,
 }: NotificationsDrawerProps) {
   const { t, lang } = useT()
-  const notifications = useStore(notificationsStore)
+  const [notifications, setNotifications] = useState<NotificationItem[]>([])
 
   const [selectedCategory, setSelectedCategory] = useState<string>('all')
   const [unreadOnly, setUnreadOnly] = useState(false)
@@ -81,20 +71,20 @@ export function NotificationsDrawer({
   if (!isOpen) return null
 
   const handleMarkAllRead = () => {
-    markAllNotificationsAsRead()
+    setNotifications((prev) => prev.map((n) => ({ ...n, unread: false })))
     onAction?.(lang === 'ar' ? 'تم تحديد جميع الإشعارات كمقروءة' : 'All notifications marked as read')
   }
 
   const handleClearAll = () => {
     if (window.confirm(lang === 'ar' ? 'هل أنت متأكد من مسح جميع الإشعارات؟' : 'Are you sure you want to dismiss all notifications?')) {
-      clearAllNotifications()
+      setNotifications([])
       onAction?.(lang === 'ar' ? 'تم مسح الإشعارات' : 'All notifications cleared')
     }
   }
 
   const handleItemClick = (item: NotificationItem) => {
     if (item.unread) {
-      markNotificationAsRead(item.id)
+      setNotifications((prev) => prev.map((n) => (n.id === item.id ? { ...n, unread: false } : n)))
     }
     if (item.targetPage && onNavigate) {
       onNavigate(item.targetPage, { filter: item.targetFilter })
@@ -367,7 +357,7 @@ export function NotificationsDrawer({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation()
-                          dismissNotification(item.id)
+                          setNotifications((prev) => prev.filter((n) => n.id !== item.id))
                         }}
                         title={lang === 'ar' ? 'حذف الإشعار' : 'Dismiss'}
                         style={{
@@ -434,7 +424,7 @@ export function NotificationsDrawer({
 
                     <button
                       type="button"
-                      onClick={() => toggleNotificationRead(item.id)}
+                      onClick={() => setNotifications((prev) => prev.map((n) => (n.id === item.id ? { ...n, unread: !n.unread } : n)))}
                       style={{
                         display: 'inline-flex',
                         alignItems: 'center',

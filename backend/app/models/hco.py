@@ -7,6 +7,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Numeric,
     Text,
 )
 from sqlalchemy.dialects.postgresql import UUID
@@ -33,6 +34,8 @@ class HCO(Base):
     city = Column(Text, nullable=True)
     governorate = Column(Text, nullable=True)
     address = Column(Text, nullable=True)
+    latitude = Column(Numeric(10, 7), nullable=True)
+    longitude = Column(Numeric(10, 7), nullable=True)
     phone = Column(Text, nullable=True)
     email = Column(Text, nullable=True)
 

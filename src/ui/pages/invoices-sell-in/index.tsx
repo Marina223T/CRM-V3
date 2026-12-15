@@ -6,15 +6,10 @@ import { EmptyState } from '@/ui/design-system/components/EmptyState'
 import { Toast } from '@/ui/design-system/components/Toast'
 import { InvoiceToolbar, type InvoiceFiltersState, STATUS_KEYS, DATE_KEYS, SOURCE_KEYS } from '@/ui/pages/invoices/components/InvoiceToolbar'
 import { InvoiceListItem } from '@/ui/pages/invoices/components/InvoiceListItem'
-import { invoicesStore, type StoredInvoice } from '@/data/mock/invoices'
+import type { StoredInvoice, InvoiceCalculatedSummary, CollectionInvoice, InvoicePaymentStatus } from '@/types/domain'
+import { useLiveResource } from '@/lib/hooks/use-live-resource'
+import { invoiceApi, type InvoiceRecord as ApiInvoiceRecord } from '@/lib/invoices/invoice-service'
 import { exportAllConfirmedInvoicesToExcel } from '@/lib/export/excelInvoiceExport'
-import {
-  collectionsStore,
-  getInvoicePaymentSummary,
-  toCollectionInvoice,
-  type InvoiceCalculatedSummary,
-} from '@/data/mock/cash-in'
-import { useStore } from '@/data/mock/store'
 import { useT } from '@/lib/i18n'
 
 import { PaidInvoicesView, type PaidInvoiceRecord } from './components/PaidInvoicesView'
@@ -27,6 +22,8 @@ import { OcrUploadModal } from '@/ui/pages/invoices/components/OcrUploadModal'
 
 export interface InvoicesSellInPageProps {
   initialTab?: 'invoices' | 'paid' | 'sell-in' | 'ocr'
+  initialOcrDocId?: string | null
+  onClearInitialOcrDocId?: () => void
   onAddInvoice?: () => void
   onItemInvoice?: (invoice: StoredInvoice) => void
   invoiceFilter?: string | null
@@ -38,12 +35,13 @@ export interface InvoicesSellInPageProps {
 
 export default function InvoicesSellInPage({
   initialTab = 'invoices',
+  initialOcrDocId = null,
+  onClearInitialOcrDocId,
   onAddInvoice,
   onItemInvoice,
   invoiceFilter,
   onClearInvoiceFilter,
   role = 'admin',
-  currentUserName = 'Alex Morgan',
   onAction,
 }: InvoicesSellInPageProps) {
   const { t, lang } = useT()
@@ -55,9 +53,10 @@ export default function InvoicesSellInPage({
     }
   }, [initialTab])
 
-  // --- Invoices & Payments Reactive Stores ---
-  const invoicesMockData = useStore(invoicesStore)
-  const payments = useStore(collectionsStore)
+  const { data: liveInvoicesRes } = useLiveResource(
+    () => invoiceApi.getInvoices({ page_size: 100 }),
+    ['invoices', 'cash-in', 'sell-in'],
+  )
 
   const [searchQuery, setSearchQuery] = useState('')
   const [viewMode, setViewMode] = useState<'list' | 'cards'>('list')
@@ -67,19 +66,86 @@ export default function InvoicesSellInPage({
     source: 'All sources',
   })
 
-  // Role scoping: Reps only see their assigned invoices
-  const roleScopedInvoices = role === 'rep'
-    ? invoicesMockData.filter((inv) => inv.repName.toLowerCase() === currentUserName.toLowerCase())
-    : invoicesMockData
+  const roleScopedInvoices: StoredInvoice[] = useMemo(() => {
+    const items: ApiInvoiceRecord[] = liveInvoicesRes?.items || []
+    return items.map((inv) => {
+      const total = Number(inv.total_amount || 0)
+      const remaining = Number(inv.remaining_receivable ?? total)
+      const credited = Number(inv.credited_amount || 0)
+      const paid = Math.max(0, total - credited - remaining)
+      const customerName = inv.customer_name || inv.distributor_name || inv.hco_name || 'Customer'
+      const statusLabel =
+        inv.status === 'fully_paid'
+          ? 'Approved'
+          : inv.status === 'voided'
+          ? 'Rejected'
+          : inv.status === 'draft'
+          ? 'Draft'
+          : 'Approved'
+      return {
+        id: inv.id,
+        name: `${inv.invoice_number} · ${customerName}`,
+        meta: `${inv.issue_date || ''} · ${inv.currency || 'EGP'} ${total.toLocaleString()}`,
+        status: statusLabel,
+        amount: `${inv.currency || 'EGP'} ${total.toLocaleString()}`,
+        repName: inv.created_by_name || '',
+        dateRange: 'This month',
+        source: inv.source_ocr_document_id ? 'Web upload' : 'Sales order',
+        invoiceNumber: inv.invoice_number,
+        customerId: inv.distributor_id || inv.hco_id || '',
+        customerName,
+        originalAmount: total,
+        currency: inv.currency || 'EGP',
+        issueDate: inv.issue_date || '',
+        dueDate: inv.due_date || '',
+        paidAmount: paid,
+        remainingBalance: remaining,
+        paymentStatus: inv.status,
+        subtotal: Number(inv.subtotal || 0),
+        totalDiscount: Number(inv.discount_amount || 0),
+        totalTax: Number(inv.tax_amount || 0),
+      }
+    })
+  }, [liveInvoicesRes])
 
-  // Real-time calculation of payment summaries for each invoice from collectionsStore
   const invoiceSummaries = useMemo<PaidInvoiceRecord[]>(() => {
+    const today = new Date().toISOString().slice(0, 10)
     return roleScopedInvoices.map((inv) => {
-      const colInv = toCollectionInvoice(inv)
-      const summary = getInvoicePaymentSummary(colInv, payments)
+      const colInv: CollectionInvoice = {
+        id: inv.id,
+        invoiceNumber: inv.invoiceNumber,
+        customerId: inv.customerId,
+        customerName: inv.customerName,
+        issueDate: inv.issueDate,
+        dueDate: inv.dueDate,
+        originalAmount: inv.originalAmount,
+        currency: inv.currency,
+        repName: inv.repName,
+        status: inv.status,
+      }
+      const paidAmount = inv.paidAmount || 0
+      const remainingBalance = inv.remainingBalance ?? Math.max(0, inv.originalAmount - paidAmount)
+      const isOverdue = Boolean(inv.dueDate && inv.dueDate < today && remainingBalance > 0)
+      let paymentStatus: InvoicePaymentStatus = 'Unpaid'
+      if (remainingBalance <= 0 && inv.originalAmount > 0) paymentStatus = 'Paid'
+      else if (isOverdue) paymentStatus = 'Overdue'
+      else if (paidAmount > 0) paymentStatus = 'Partially Paid'
+
+      const summary: InvoiceCalculatedSummary = {
+        invoice: colInv,
+        paidAmount,
+        remainingBalance,
+        effectiveBalance: remainingBalance,
+        isOverpaid: false,
+        overpaidAmount: 0,
+        paymentStatus,
+        isOverdue,
+        daysOverdue: 0,
+        allocationsCount: paidAmount > 0 ? 1 : 0,
+      }
       return { invoice: inv, summary }
     })
-  }, [roleScopedInvoices, payments])
+  }, [roleScopedInvoices])
 
   // Fast lookup map by invoice name
   const invoicePaymentMap = useMemo(() => {
@@ -363,8 +429,8 @@ export default function InvoicesSellInPage({
           <span>{t('invoicesSellIn.tabSellIn')}</span>
         </button>
 
-        {/* OCR Intake tab — available to admin/bum/flm */}
-        {(role === 'admin' || role === 'bum' || role === 'flm') && (
+        {/* OCR Intake tab — available to admin/business_unit_manager/first_line_manager */}
+        {(role === 'admin' || role === 'business_unit_manager' || role === 'first_line_manager') && (
           <button
             type="button"
             role="tab"
@@ -523,8 +589,11 @@ export default function InvoicesSellInPage({
           <OcrDocumentInbox
             onOpenUpload={() => setOcrUploadOpen(true)}
             role={role}
-            focusDocumentId={ocrFocusDocId}
-            onFocusHandled={() => setOcrFocusDocId(null)}
+            focusDocumentId={ocrFocusDocId || initialOcrDocId}
+            onFocusHandled={() => {
+              setOcrFocusDocId(null)
+              onClearInitialOcrDocId?.()
+            }}
           />
         </div>
       )}

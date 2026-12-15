@@ -11,13 +11,14 @@ Design rules:
 from __future__ import annotations
 
 import logging
+import math
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, status
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.models.audit_log import AuditLog
@@ -87,6 +88,17 @@ def _accessible_rep_ids(db: Session, current_user: User) -> Optional[List[uuid.U
     return ids
 
 
+def _haversine_meters(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Great-circle distance between two WGS84 points in meters."""
+    r = 6371000.0
+    phi1 = math.radians(lat1)
+    phi2 = math.radians(lat2)
+    dphi = math.radians(lat2 - lat1)
+    dlam = math.radians(lon2 - lon1)
+    a = math.sin(dphi / 2.0) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(dlam / 2.0) ** 2
+    return 2.0 * r * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
+
+
 # ─── Visit Service ────────────────────────────────────────────────────────────
 
 class VisitService:
@@ -114,6 +126,8 @@ class VisitService:
             "rep_id": str(visit.rep_id),
             "rep_name": visit.rep.full_name if visit.rep else None,
             "planned_date": visit.planned_date,
+            "plan_item_id": str(visit.plan_item_id) if getattr(visit, "plan_item_id", None) else None,
+            "is_unplanned": bool(getattr(visit, "is_unplanned", True)),
             "actual_date": visit.actual_date,
             "next_visit_date": visit.next_visit_date,
             "status": visit.status,
@@ -125,6 +139,13 @@ class VisitService:
             "gps_verified": visit.gps_verified,
             "captured_latitude": visit.captured_latitude,
             "captured_longitude": visit.captured_longitude,
+            "captured_accuracy": visit.captured_accuracy,
+            "gps_captured_at": visit.gps_captured_at,
+            "server_received_at": visit.server_received_at,
+            "gps_is_mock": visit.gps_is_mock,
+            "gps_distance_m": visit.gps_distance_m,
+            "gps_verdict": visit.gps_verdict or "unverifiable",
+            "gps_flags": list(visit.gps_flags or []),
             "location_status": visit.location_status,
             "is_double_visit": visit.is_double_visit,
             "joint_rep_id": str(visit.joint_rep_id) if visit.joint_rep_id else None,
@@ -138,6 +159,266 @@ class VisitService:
             "updated_at": visit.updated_at,
             "products": products,
         }
+
+    @staticmethod
+    def get_visit_stats(db: Session, current_user: User) -> Dict[str, int]:
+        """Compute Visit KPI counts directly in SQL over the user's scoped visits."""
+        accessible = _accessible_rep_ids(db, current_user)
+        now = datetime.now(timezone.utc)
+        month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        if month_start.month == 12:
+            next_month_start = month_start.replace(year=month_start.year + 1, month=1)
+        else:
+            next_month_start = month_start.replace(month=month_start.month + 1)
+        today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+
+        effective_dt = func.coalesce(Visit.actual_date, Visit.planned_date)
+
+        q = db.query(
+            func.count(Visit.id).label("total_visits"),
+            func.coalesce(func.sum(case((Visit.status == "completed", 1), else_=0)), 0).label("completed_count"),
+            func.coalesce(func.sum(case((Visit.status == "scheduled", 1), else_=0)), 0).label("scheduled_count"),
+            func.coalesce(func.sum(case((Visit.status == "cancelled", 1), else_=0)), 0).label("cancelled_count"),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (
+                            (Visit.status == "completed")
+                            & (effective_dt >= month_start)
+                            & (effective_dt < next_month_start),
+                            1,
+                        ),
+                        else_=0,
+                    )
+                ),
+                0,
+            ).label("completed_this_month"),
+            func.coalesce(
+                func.sum(
+                    case(
+                        ((Visit.status == "scheduled") & (Visit.planned_date >= today_start), 1),
+                        else_=0,
+                    )
+                ),
+                0,
+            ).label("scheduled_ahead"),
+            func.coalesce(
+                func.sum(
+                    case(
+                        ((Visit.gps_verified.is_(False)) | (Visit.actual_date.is_(None)), 1),
+                        else_=0,
+                    )
+                ),
+                0,
+            ).label("missing_gps_or_checkin"),
+            func.coalesce(func.sum(case((Visit.gps_verified.is_(True), 1), else_=0)), 0).label("gps_verified_count"),
+        )
+        if accessible is not None:
+            q = q.filter(Visit.rep_id.in_(accessible))
+
+        row = q.one()
+        return {
+            "total_visits": int(row.total_visits or 0),
+            "completed_count": int(row.completed_count or 0),
+            "scheduled_count": int(row.scheduled_count or 0),
+            "cancelled_count": int(row.cancelled_count or 0),
+            "completed_this_month": int(row.completed_this_month or 0),
+            "scheduled_ahead": int(row.scheduled_ahead or 0),
+            "missing_gps_or_checkin": int(row.missing_gps_or_checkin or 0),
+            "gps_verified_count": int(row.gps_verified_count or 0),
+        }
+
+    @staticmethod
+    def _evaluate_gps_integrity(
+        db: Session,
+        visit: Visit,
+        captured_latitude: Optional[Decimal],
+        captured_longitude: Optional[Decimal],
+        captured_accuracy: Optional[Decimal],
+        gps_captured_at: Optional[datetime],
+        is_mock: Optional[bool],
+        actual_date: Optional[datetime],
+    ) -> None:
+        """
+        Server-side GPS integrity evaluation. Never trusts client gps_verified.
+        Stores server_received_at, gps_distance_m, gps_flags, gps_verdict, and gps_verified.
+        """
+        server_now = datetime.now(timezone.utc)
+        visit.server_received_at = server_now
+        visit.gps_is_mock = is_mock
+
+        if captured_latitude is None or captured_longitude is None:
+            visit.gps_distance_m = None
+            visit.gps_flags = [
+                {"code": "missing_coordinates", "reason": "No GPS coordinates captured"}
+            ]
+            visit.gps_verdict = "unverifiable"
+            visit.gps_verified = False
+            visit.location_status = "Unverifiable (no coordinates)"
+            return
+
+        lat = float(captured_latitude)
+        lon = float(captured_longitude)
+        flags: List[Dict[str, str]] = []
+        hard_flagged = False
+        low_confidence = False
+
+        # 1. Accuracy check (> 100m or missing)
+        # Threshold: 100m (half the 200m visit radius; anything worse cannot reliably judge 200m proximity)
+        if captured_accuracy is None:
+            flags.append({"code": "low_confidence", "reason": "GPS accuracy (m) missing"})
+            low_confidence = True
+        elif float(captured_accuracy) > 100.0:
+            flags.append({
+                "code": "low_confidence",
+                "reason": f"Low-confidence GPS fix (±{float(captured_accuracy):.0f}m accuracy exceeds 100m)",
+            })
+            low_confidence = True
+
+        # 2. Timestamp check (future > 60s, or > 10 minutes off server clock)
+        if gps_captured_at is not None:
+            client_ts = (
+                gps_captured_at.replace(tzinfo=timezone.utc)
+                if gps_captured_at.tzinfo is None
+                else gps_captured_at.astimezone(timezone.utc)
+            )
+            delta_sec = (server_now - client_ts).total_seconds()
+            if delta_sec < -60:
+                flags.append({
+                    "code": "future_timestamp",
+                    "reason": f"Client GPS timestamp is {int(abs(delta_sec))}s in the future",
+                })
+                hard_flagged = True
+            elif abs(delta_sec) > 600:
+                flags.append({
+                    "code": "stale_timestamp",
+                    "reason": f"Client GPS timestamp differs from server clock by {int(abs(delta_sec) // 60)}m (> 10m)",
+                })
+                hard_flagged = True
+
+        # 3. Distance check (Haversine vs HCO/pharmacy coordinates, or HCP coordinates; 200m radius)
+        # Only assert out_of_radius and expose distance when accuracy is good enough (<= 100m and <= distance).
+        hco = db.query(HCO).filter(HCO.id == visit.hco_id).first() if visit.hco_id else None
+        hcp = db.query(HCP).filter(HCP.id == visit.hcp_id).first() if visit.hcp_id else None
+        target_lat = None
+        target_lon = None
+        if hco is not None and hco.latitude is not None and hco.longitude is not None:
+            target_lat = float(hco.latitude)
+            target_lon = float(hco.longitude)
+        elif hcp is not None and hcp.latitude is not None and hcp.longitude is not None:
+            target_lat = float(hcp.latitude)
+            target_lon = float(hcp.longitude)
+
+        if target_lat is None or target_lon is None:
+            visit.gps_distance_m = None
+            flags.append({
+                "code": "target_coords_missing",
+                "reason": "Target HCP/pharmacy coordinates not stored; distance unverifiable",
+            })
+        else:
+            dist_m = _haversine_meters(lat, lon, target_lat, target_lon)
+            if low_confidence or (captured_accuracy is not None and float(captured_accuracy) > dist_m and dist_m > 200.0):
+                # Do not present computed distance as meaningful when accuracy is worse than 100m or worse than the distance
+                visit.gps_distance_m = None
+                if not low_confidence:
+                    flags.append({
+                        "code": "low_confidence",
+                        "reason": f"Low-confidence GPS fix (±{float(captured_accuracy):.0f}m accuracy)",
+                    })
+                    low_confidence = True
+            else:
+                visit.gps_distance_m = Decimal(str(round(dist_m, 2)))
+                if dist_m > 200.0:
+                    flags.append({
+                        "code": "out_of_radius",
+                        "reason": f"{dist_m:.0f}m from target (> 200m)",
+                    })
+                    hard_flagged = True
+
+        # 4. Advisory mock flag + server-side impossible travel & coordinate reuse checks
+        if is_mock is True:
+            flags.append({
+                "code": "mock_location_reported",
+                "reason": "Client reported mock location (advisory)",
+            })
+            hard_flagged = True
+
+        current_ts = gps_captured_at or actual_date or server_now
+        if current_ts.tzinfo is None:
+            current_ts = current_ts.replace(tzinfo=timezone.utc)
+
+        rep_other_visits = (
+            db.query(Visit)
+            .filter(
+                Visit.id != visit.id,
+                Visit.rep_id == visit.rep_id,
+                Visit.captured_latitude.isnot(None),
+                Visit.captured_longitude.isnot(None),
+            )
+            .all()
+        )
+        for other in rep_other_visits:
+            o_lat = float(other.captured_latitude)
+            o_lon = float(other.captured_longitude)
+            if other.captured_latitude == captured_latitude and other.captured_longitude == captured_longitude:
+                flags.append({
+                    "code": "repeated_identical_coords",
+                    "reason": "Identical coordinates repeated from another visit",
+                })
+                hard_flagged = True
+                break
+
+            o_ts = other.gps_captured_at or other.actual_date or other.server_received_at
+            if o_ts is not None:
+                if o_ts.tzinfo is None:
+                    o_ts = o_ts.replace(tzinfo=timezone.utc)
+                dt_hours = abs((current_ts - o_ts).total_seconds()) / 3600.0
+                dist_km = _haversine_meters(lat, lon, o_lat, o_lon) / 1000.0
+                if dist_km > 1.0 and (dt_hours == 0 or (dist_km / dt_hours) > 150.0):
+                    speed = dist_km / dt_hours if dt_hours > 0 else float("inf")
+                    flags.append({
+                        "code": "impossible_travel_speed",
+                        "reason": f"Impossible travel speed ({dist_km:.1f}km in {dt_hours * 60:.1f}m, {speed:.0f}km/h)",
+                    })
+                    hard_flagged = True
+                    break
+
+        if visit.hco_id is not None:
+            cross_pharmacy = (
+                db.query(Visit.id)
+                .filter(
+                    Visit.id != visit.id,
+                    Visit.hco_id.isnot(None),
+                    Visit.hco_id != visit.hco_id,
+                    Visit.captured_latitude == captured_latitude,
+                    Visit.captured_longitude == captured_longitude,
+                )
+                .first()
+            )
+            if cross_pharmacy is not None:
+                flags.append({
+                    "code": "coords_reused_across_pharmacies",
+                    "reason": "Same coordinates reused at a different pharmacy",
+                })
+                hard_flagged = True
+
+        visit.gps_flags = flags
+        if hard_flagged:
+            visit.gps_verdict = "flagged"
+            visit.gps_verified = False
+            visit.location_status = f"Flagged: {flags[0]['reason']}"[:100]
+        elif low_confidence:
+            visit.gps_verdict = "low_confidence"
+            visit.gps_verified = False
+            visit.location_status = f"Low confidence: {flags[0]['reason']}"[:100]
+        elif any(f["code"] in ("target_coords_missing", "pharmacy_coords_missing") for f in flags):
+            visit.gps_verdict = "unverifiable"
+            visit.gps_verified = False
+            visit.location_status = "Unverifiable (target coords missing)"
+        else:
+            visit.gps_verdict = "verified"
+            visit.gps_verified = True
+            visit.location_status = "Verified"
 
     @staticmethod
     def list_visits(
@@ -229,12 +510,34 @@ class VisitService:
         if not rep:
             raise HTTPException(status_code=404, detail="Rep not found or inactive")
 
+        is_unplanned = True
+        if getattr(payload, "plan_item_id", None):
+            from app.models.visit_plan import VisitPlan, VisitPlanItem
+            p_item = (
+                db.query(VisitPlanItem)
+                .join(VisitPlan, VisitPlan.id == VisitPlanItem.plan_id)
+                .filter(VisitPlanItem.id == payload.plan_item_id)
+                .first()
+            )
+            if not p_item:
+                raise HTTPException(status_code=404, detail="Visit plan item not found")
+            if p_item.plan.status != "approved":
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Cannot log planned visit: visit plan status is '{p_item.plan.status}' (must be 'approved').",
+                )
+            if p_item.plan.rep_id != payload.rep_id:
+                raise HTTPException(status_code=403, detail="Visit plan item belongs to a different representative.")
+            is_unplanned = False
+
         visit = Visit(
             visit_code=_next_visit_code(db),
             hcp_id=payload.hcp_id,
             hco_id=payload.hco_id,
             rep_id=payload.rep_id,
             planned_date=payload.planned_date,
+            plan_item_id=getattr(payload, "plan_item_id", None),
+            is_unplanned=is_unplanned,
             purpose=payload.purpose,
             notes=payload.notes,
             status="scheduled",
@@ -335,15 +638,29 @@ class VisitService:
         visit.notes = payload.notes or visit.notes
         visit.outcome = payload.outcome
         visit.next_visit_date = payload.next_visit_date or visit.next_visit_date
-        visit.gps_verified = payload.gps_verified
         visit.captured_latitude = payload.captured_latitude
         visit.captured_longitude = payload.captured_longitude
         visit.captured_accuracy = payload.captured_accuracy
         visit.gps_captured_at = payload.gps_captured_at
-        visit.location_status = payload.location_status
         visit.presentation_image_key = payload.presentation_image_key
+        VisitService._evaluate_gps_integrity(
+            db=db,
+            visit=visit,
+            captured_latitude=payload.captured_latitude,
+            captured_longitude=payload.captured_longitude,
+            captured_accuracy=payload.captured_accuracy,
+            gps_captured_at=payload.gps_captured_at,
+            is_mock=payload.is_mock,
+            actual_date=payload.actual_date,
+        )
         if payload.joint_visit_status:
             visit.joint_visit_status = payload.joint_visit_status
+        if getattr(visit, "plan_item_id", None):
+            from app.models.visit_plan import VisitPlanItem
+            p_item = db.query(VisitPlanItem).filter(VisitPlanItem.id == visit.plan_item_id).first()
+            if p_item:
+                p_item.status = "completed"
+                p_item.visit_id = visit.id
         visit.updated_at = datetime.now(timezone.utc)
 
         log_action(

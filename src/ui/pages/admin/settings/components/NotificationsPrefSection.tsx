@@ -2,8 +2,7 @@
 
 import { Bell, FileText, BadgeDollarSign, Warehouse as WarehouseIcon, Activity, ShieldAlert, Volume2 } from 'lucide-react'
 import { useT } from '@/lib/i18n'
-import { useStore } from '@/data/mock/store'
-import { settingsStore, updatePreferences } from '@/data/mock/settings'
+import { useUserPreferences, updatePreferences } from '@/lib/preferences/userPreferences'
 
 export interface NotificationsPrefSectionProps {
   onAction?: (msg: string) => void
@@ -11,7 +10,7 @@ export interface NotificationsPrefSectionProps {
 
 export function NotificationsPrefSection({ onAction }: NotificationsPrefSectionProps) {
   const { t, lang } = useT()
-  const prefs = useStore(settingsStore)
+  const prefs = useUserPreferences()
 
   const handleToggle = (key: keyof typeof prefs, val: boolean, label: string) => {
     updatePreferences({ [key]: val })

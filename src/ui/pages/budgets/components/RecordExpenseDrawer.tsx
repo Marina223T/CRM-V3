@@ -3,19 +3,18 @@ import { StandardModal } from '@/ui/design-system/components/Modal'
 import { Button } from '@/ui/design-system/components/Button'
 import { FieldError } from '@/ui/design-system/components/FieldError'
 import { useT } from '@/lib/i18n'
-import { useStore } from '@/data/mock/store'
-import { visitsStore } from '@/data/mock/visits'
-import { ALL_MOCK_REPS } from '@/ui/design-system/components/RecordFormDrawer'
 import {
-  addExpenseRecord,
-  type ExpenseCategory,
-  type ExpenseRecord,
-} from '@/data/mock/budgets'
+  apiCreateBudgetExpense,
+  type ApiBudget,
+  type ApiBudgetExpense,
+} from '@/lib/budgets/budgets-service'
+import { emitDataChanged, showErrorToast, showSuccessToast } from '@/lib/feedback/mutation-feedback'
 
 export interface RecordExpenseDrawerProps {
   isOpen: boolean
   onClose: () => void
-  onSaved: (expense: ExpenseRecord) => void
+  onSaved: (expense: ApiBudgetExpense) => void
+  budgets?: ApiBudget[]
   currentUserName?: string
 }
 
@@ -23,28 +22,32 @@ export function RecordExpenseDrawer({
   isOpen,
   onClose,
   onSaved,
-  currentUserName = 'Alex Morgan',
+  budgets = [],
 }: RecordExpenseDrawerProps) {
   const { lang } = useT()
-  const visits = useStore(visitsStore)
+  const activeBudgets = budgets.filter((b) => b.status === 'active')
 
-  const [employeeName, setEmployeeName] = useState(currentUserName)
-  const [category, setCategory] = useState<ExpenseCategory>('Transportation')
+  const [budgetId, setBudgetId] = useState('')
+  const selectedBudgetId = budgetId || activeBudgets[0]?.id || ''
+  const [category, setCategory] = useState('Transportation')
   const [amount, setAmount] = useState('')
-  const [date, setDate] = useState(new Date().toISOString().slice(0, 10))
-  const [territory, setTerritory] = useState('North region')
+  const [expenseDate, setExpenseDate] = useState(() => new Date().toISOString().slice(0, 10))
   const [description, setDescription] = useState('')
-  const [relatedVisitId, setRelatedVisitId] = useState('')
-  const [attachmentName, setAttachmentName] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
 
   if (!isOpen) return null
 
-  const handleSave = () => {
+  const isDirty = Boolean(amount || description.trim())
+
+  const handleSave = async () => {
     setError(null)
     const amountNum = parseFloat(amount)
 
+    if (!selectedBudgetId) {
+      setError(lang === 'ar' ? 'يرجى اختيار الميزانية' : 'Please select an active budget')
+      return
+    }
     if (isNaN(amountNum) || amountNum <= 0) {
       setError(lang === 'ar' ? 'المبلغ يجب أن يكون أكبر من صفر' : 'Amount must be greater than zero')
       return
@@ -56,26 +59,25 @@ export function RecordExpenseDrawer({
 
     setSaving(true)
     try {
-      const repObj = ALL_MOCK_REPS.find((r) => r.name === employeeName)
-      const selectedVisit = visits.find((v) => v.id === relatedVisitId)
-
-      const expense = addExpenseRecord({
-        employeeName,
-        employeeId: repObj?.id || 'rep-custom',
-        territory: repObj?.region || territory,
-        category,
+      const created = await apiCreateBudgetExpense(selectedBudgetId, {
         amount: amountNum,
-        date,
+        expense_date: expenseDate,
+        category,
         description: description.trim(),
-        relatedVisitId: relatedVisitId || undefined,
-        relatedVisitClient: selectedVisit?.clientName || undefined,
-        attachmentName: attachmentName.trim() || undefined,
       })
-
-      onSaved(expense)
+      showSuccessToast(
+        lang === 'ar'
+          ? `تم تسجيل النفقة (${created.amount} ج.م - ${created.status})`
+          : `Expense recorded (${created.amount} EGP - ${created.status})`,
+      )
+      emitDataChanged('budgets', 'dashboard')
+      onSaved(created)
+      setAmount('')
+      setDescription('')
       onClose()
     } catch (err) {
-      setError((err as Error).message)
+      const msg = showErrorToast(err, lang === 'ar' ? 'فشل تسجيل النفقة' : 'Failed to record expense')
+      setError(msg)
     } finally {
       setSaving(false)
     }
@@ -104,6 +106,7 @@ export function RecordExpenseDrawer({
   return (
     <StandardModal
       isOpen={isOpen}
+      isDirty={isDirty}
       title={lang === 'ar' ? 'تسجيل مطالبة نفقة جديدة' : 'Record Business Expense'}
       kicker="EXPENSE REIMBURSEMENT"
       onClose={onClose}
@@ -114,7 +117,7 @@ export function RecordExpenseDrawer({
           <Button variant="secondary" type="button" onClick={onClose} disabled={saving}>
             {lang === 'ar' ? 'إلغاء' : 'Cancel'}
           </Button>
-          <Button variant="primary" type="button" onClick={handleSave} loading={saving}>
+          <Button variant="primary" type="button" onClick={handleSave} loading={saving} data-testid="submit-expense-btn">
             {lang === 'ar' ? 'تقديم المطالبة' : 'Submit Expense'}
           </Button>
         </>
@@ -123,36 +126,30 @@ export function RecordExpenseDrawer({
       <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
         {error && <FieldError message={error} />}
 
-        {/* Employee */}
         <label style={labelStyle}>
-          {lang === 'ar' ? 'الموظف / المندوب' : 'Employee / Representative'}
+          {lang === 'ar' ? 'الميزانية' : 'Budget'} *
           <select
             style={inputStyle}
-            value={employeeName}
-            onChange={(e) => {
-              setEmployeeName(e.target.value)
-              const rep = ALL_MOCK_REPS.find((r) => r.name === e.target.value)
-              if (rep?.region) setTerritory(rep.region)
-            }}
+            value={selectedBudgetId}
+            onChange={(e) => setBudgetId(e.target.value)}
+            data-testid="expense-budget-select"
           >
-            {ALL_MOCK_REPS.map((r) => (
-              <option key={r.id} value={r.name}>{r.name} ({r.region})</option>
+            <option value="">{lang === 'ar' ? 'اختر ميزانية نشطة...' : 'Select active budget...'}</option>
+            {activeBudgets.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.name} (Remaining: {b.remaining_amount} {b.currency})
+              </option>
             ))}
           </select>
         </label>
 
-        {/* Category & Amount */}
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
           <label style={labelStyle}>
             {lang === 'ar' ? 'بند النفقة' : 'Expense Category'} *
-            <select
-              style={inputStyle}
-              value={category}
-              onChange={(e) => setCategory(e.target.value as ExpenseCategory)}
-            >
+            <select style={inputStyle} value={category} onChange={(e) => setCategory(e.target.value)}>
               <option value="Transportation">{lang === 'ar' ? 'انتقالات وسفر' : 'Transportation'}</option>
               <option value="Business visits">{lang === 'ar' ? 'زيارات عمل وضيافة' : 'Business visits'}</option>
-              <option value="Approved promotional activities">{lang === 'ar' ? 'أنشطة ترويجية معتمدة' : 'Promotional activities'}</option>
+              <option value="Promotional activities">{lang === 'ar' ? 'أنشطة ترويجية' : 'Promotional activities'}</option>
               <option value="Operational expenses">{lang === 'ar' ? 'نفقات تشغيلية أخرى' : 'Operational expenses'}</option>
             </select>
           </label>
@@ -163,6 +160,7 @@ export function RecordExpenseDrawer({
               type="number"
               min="1"
               style={inputStyle}
+              data-testid="expense-amount-input"
               placeholder="1500"
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
@@ -170,70 +168,19 @@ export function RecordExpenseDrawer({
           </label>
         </div>
 
-        {/* Date & Territory */}
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-          <label style={labelStyle}>
-            {lang === 'ar' ? 'تاريخ النفقة' : 'Expense Date'} *
-            <input
-              type="date"
-              style={inputStyle}
-              value={date}
-              onChange={(e) => setDate(e.target.value)}
-            />
-          </label>
+        <label style={labelStyle}>
+          {lang === 'ar' ? 'تاريخ النفقة' : 'Expense Date'} *
+          <input type="date" style={inputStyle} value={expenseDate} onChange={(e) => setExpenseDate(e.target.value)} />
+        </label>
 
-          <label style={labelStyle}>
-            {lang === 'ar' ? 'المنطقة' : 'Territory'}
-            <select
-              style={inputStyle}
-              value={territory}
-              onChange={(e) => setTerritory(e.target.value)}
-            >
-              <option value="North region">North region</option>
-              <option value="West region">West region</option>
-              <option value="Central region">Central region</option>
-              <option value="East region">East region</option>
-              <option value="South region">South region</option>
-            </select>
-          </label>
-        </div>
-
-        {/* Description */}
         <label style={labelStyle}>
           {lang === 'ar' ? 'الوصف وتفاصيل النشاط' : 'Description & Activity Purpose'} *
           <textarea
             style={{ ...inputStyle, minHeight: '60px', resize: 'vertical' }}
+            data-testid="expense-desc-input"
             placeholder={lang === 'ar' ? 'أدخل الغرض وتفاصيل الفاتورة أو الانتقال...' : 'Provide travel purpose, attendees, or clinic meeting details...'}
             value={description}
             onChange={(e) => setDescription(e.target.value)}
-          />
-        </label>
-
-        {/* Related Visit or Activity */}
-        <label style={labelStyle}>
-          {lang === 'ar' ? 'ربط بزيارة ميدانية (اختياري)' : 'Link to Scheduled Visit (Optional)'}
-          <select
-            style={inputStyle}
-            value={relatedVisitId}
-            onChange={(e) => setRelatedVisitId(e.target.value)}
-          >
-            <option value="">{lang === 'ar' ? '-- بدون ربط --' : '-- No linked visit --'}</option>
-            {visits.map((v) => (
-              <option key={v.id} value={v.id}>
-                {v.id} · {v.clientName} ({v.date})
-              </option>
-            ))}
-          </select>
-        </label>
-
-        {/* Supporting Attachment */}
-        <label style={labelStyle}>
-          {lang === 'ar' ? 'المستند الداعم أو الإيصال المرفق' : 'Supporting Attachment / Receipt'}
-          <input
-            style={inputStyle}
-            placeholder={lang === 'ar' ? 'مثال: invoice_1044.pdf أو إيصال وقود' : 'e.g. travel_receipt_oct26.pdf'}
-            value={attachmentName}
-            onChange={(e) => setAttachmentName(e.target.value)}
           />
         </label>
       </div>

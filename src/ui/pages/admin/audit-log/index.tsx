@@ -10,24 +10,77 @@ import {
   Layers,
   ArrowRight,
   Filter,
+  Download,
 } from 'lucide-react'
 import { EmptyState } from '@/ui/design-system/components/EmptyState'
 import { Button } from '@/ui/design-system/components/Button'
 import { StatusPill } from '@/ui/design-system/components/StatusPill'
 import { useT } from '@/lib/i18n'
 import { formatDate } from '@/lib/format'
-import { useStore } from '@/data/mock/store'
-import { auditStore } from '@/data/mock/audit'
-import type { AuditRecord } from './mock-data'
+import { fetchAuditLogs, getAuditLogsExportUrl, type BackendAuditLogItem } from '@/lib/admin/admin-service'
+import type { AuditRecord, AuditModule, AuditActionType } from './mock-data'
 import { AuditSummaryCards } from './components/AuditSummaryCards'
 import { AuditToolbar, type AuditFiltersState } from './components/AuditToolbar'
 import { AuditDetailDrawer } from './components/AuditDetailDrawer'
 
-const ITEMS_PER_PAGE = 8
+const ITEMS_PER_PAGE = 50
+
+function mapEntityToModule(entityType: string | null): AuditModule {
+  const e = (entityType || '').toLowerCase()
+  if (e.includes('invoice') || e.includes('credit')) return 'Invoices'
+  if (e.includes('cash') || e.includes('receipt')) return 'Collections'
+  if (e.includes('warehouse') || e.includes('stock') || e.includes('inventory')) return 'Warehouses'
+  if (e.includes('sell_out')) return 'Sell-out'
+  if (e.includes('visit')) return 'Visits'
+  if (e.includes('user') || e.includes('invitation')) return 'Users'
+  return 'System'
+}
+
+function mapActionToType(action: string): AuditActionType {
+  const a = action.toLowerCase()
+  if (a.includes('login') || a.includes('logout') || a.includes('password')) return 'auth'
+  if (a.includes('permission') || a.includes('role') || a.includes('approve') || a.includes('reject')) return 'permission'
+  if (a.includes('delete') || a.includes('void') || a.includes('cancel') || a.includes('deactivat')) return 'delete_void'
+  if (a.includes('create') || a.includes('register') || a.includes('issue') || a.includes('receipt')) return 'create'
+  return 'update'
+}
+
+function toFlatMap(obj: Record<string, unknown> | null): Record<string, string | number> | undefined {
+  if (!obj) return undefined
+  const out: Record<string, string | number> = {}
+  for (const [k, v] of Object.entries(obj)) {
+    out[k] = typeof v === 'number' || typeof v === 'string' ? v : JSON.stringify(v)
+  }
+  return out
+}
+
+function mapBackendAuditRecord(item: BackendAuditLogItem): AuditRecord {
+  const ts = item.created_at || new Date().toISOString()
+  return {
+    id: String(item.id),
+    action: item.action,
+    actor: item.actor_name || 'System',
+    actorRole: item.actor_role || undefined,
+    time: ts.replace('T', ' ').slice(0, 19),
+    timestamp: ts,
+    module: mapEntityToModule(item.entity_type),
+    actionType: mapActionToType(item.action),
+    affectedRecord: item.entity_id ? `${item.entity_type || 'record'}:${item.entity_id}` : item.entity_type || '—',
+    status: item.action.toLowerCase().includes('fail') ? 'Failed' : 'Success',
+    details: `${item.action} on ${item.entity_type || 'system'}${item.entity_id ? ` (${item.entity_id})` : ''}`,
+    ipAddress: item.ip_address || undefined,
+    beforeAfter:
+      item.before || item.after
+        ? { before: toFlatMap(item.before), after: toFlatMap(item.after) }
+        : undefined,
+  }
+}
 
 export default function AdminAuditLogPage() {
   const { t, lang } = useT()
-  const logs = useStore(auditStore)
+  const [logs, setLogs] = useState<AuditRecord[]>([])
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [loading, setLoading] = useState(true)
 
   // Filters & Search
   const [searchQuery, setSearchQuery] = useState('')
@@ -42,6 +95,26 @@ export default function AdminAuditLogPage() {
   // Pagination & Selected Record
   const [currentPage, setCurrentPage] = useState(1)
   const [selectedLogId, setSelectedLogId] = useState<string | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    fetchAuditLogs({ page: 1, page_size: 200, search: searchQuery.trim() || undefined })
+      .then((res) => {
+        if (!cancelled) {
+          setLogs(res.items.map(mapBackendAuditRecord))
+          setLoadError(null)
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) setLoadError(err instanceof Error ? err.message : 'Failed to load audit logs')
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [searchQuery])
 
   // Available unique actors
   const availableActors = useMemo(() => {
@@ -148,7 +221,30 @@ export default function AdminAuditLogPage() {
             {t('admin.audit.story')}
           </p>
         </div>
+        <div className="page-actions">
+          <Button
+            variant="secondary"
+            onClick={() => {
+              const url = getAuditLogsExportUrl({ search: searchQuery.trim() || undefined })
+              window.open(url, '_blank', 'noopener')
+            }}
+          >
+            <Download style={{ width: '15px', height: '15px' }} />
+            {lang === 'ar' ? 'تصدير CSV' : 'Export CSV'}
+          </Button>
+        </div>
       </div>
+
+      {loadError && (
+        <div style={{ marginBottom: '16px', padding: '12px 16px', borderRadius: '10px', background: 'rgba(220,38,38,0.08)', color: '#dc2626', fontSize: '13px', fontWeight: 600 }}>
+          {loadError}
+        </div>
+      )}
+      {loading && logs.length === 0 && (
+        <div style={{ marginBottom: '16px', padding: '12px 16px', fontSize: '13px', color: 'var(--muted-text)' }}>
+          {lang === 'ar' ? 'جارٍ تحميل سجل التدقيق...' : 'Loading audit logs...'}
+        </div>
+      )}
 
       {/* Summary Cards */}
       <AuditSummaryCards logs={logs} />

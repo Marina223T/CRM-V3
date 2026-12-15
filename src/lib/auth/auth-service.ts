@@ -270,6 +270,26 @@ export async function signOut(): Promise<void> {
   }
 }
 
+export async function changePassword(currentPassword: string, newPassword: string): Promise<string> {
+  const res = await fetch(`${API_BASE}/auth/change-password`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...csrfHeaders(),
+    },
+    credentials: 'include',
+    body: JSON.stringify({
+      current_password: currentPassword,
+      new_password: newPassword,
+    }),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw new Error(typeof data?.detail === 'string' ? data.detail : `Request failed (${res.status})`)
+  }
+  return data?.message || 'Password changed successfully.'
+}
+
 // ─── Local User Profile Cache (non-sensitive, no tokens) ─────────────────
 /**
  * Stores only the user profile object for fast UI hydration.

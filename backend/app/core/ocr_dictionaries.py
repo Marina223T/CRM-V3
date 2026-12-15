@@ -161,11 +161,17 @@ TOTALS_STOP_KEYWORDS: Tuple[str, ...] = (
     "اجمالي الفتوره",
     "اجمالي الفاتور",
     "اجمالي اصناف",
+    "اجمالي الاصناف",
+    "جميي الاصناف",
+    "اجمالي الخصم",
+    "لجمايي خصم",
     "اجمالي اصنان",
     "عدد الاصناف",
     "الاجمالي",
     "الصافي",
     "ضريبه",
+    "الضريبه",
+    "الضريية",
     "ض مبيعات",
     "ض مببعات",
     "الحساب السابق",
@@ -199,6 +205,8 @@ GLOBAL_STOP_KEYWORDS: Tuple[str, ...] = (
     "روائح كريهه",       # Delivery checklist
     "لا يعتد",           # Stamp/legal disclaimer
     "بختم الشركه",       # Company stamp disclaimer
+    "شكرا لاختياركم",    # Thank you footer
+    "شكرأ ألاختياركم",   # Thank you footer OCR variant
 )
 
 # Per-document-type checklist phrases (only active when doc_type matches)

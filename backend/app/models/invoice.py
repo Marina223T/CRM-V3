@@ -37,7 +37,7 @@ class Invoice(Base):
     distributor_id = Column(
         UUID(as_uuid=True),
         ForeignKey("distributors.id", ondelete="RESTRICT"),
-        nullable=False,
+        nullable=True,
         index=True,
     )
     order_id = Column(
@@ -159,6 +159,10 @@ class Invoice(Base):
         CheckConstraint("credited_amount >= 0", name="chk_invoice_credited_nonneg"),
         CheckConstraint("credited_amount <= total_amount", name="chk_invoice_credited_lte_total"),
         CheckConstraint("remaining_receivable >= 0", name="chk_invoice_receivable_nonneg"),
+        CheckConstraint(
+            "(distributor_id IS NOT NULL AND hco_id IS NULL) OR (distributor_id IS NULL AND hco_id IS NOT NULL)",
+            name="chk_invoices_exactly_one_counterparty",
+        ),
         Index("ix_invoices_dist_status", "distributor_id", "status"),
         Index("ix_invoices_issue_date", "issue_date"),
         Index("ix_invoices_due_date", "due_date"),
@@ -315,7 +319,7 @@ class CreditNote(Base):
     distributor_id = Column(
         UUID(as_uuid=True),
         ForeignKey("distributors.id", ondelete="RESTRICT"),
-        nullable=False,
+        nullable=True,
         index=True,
     )
 

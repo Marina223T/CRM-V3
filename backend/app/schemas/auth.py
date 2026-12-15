@@ -25,6 +25,7 @@ class UserResponse(BaseModel):
     business_unit: str | None = None
     manager_id: str | None = None
     created_at: datetime
+    updated_by_id: str | None = None
     permissions: UserPermissionsSchema | None = None
 
 
@@ -66,6 +67,11 @@ class ForgotPasswordRequest(BaseModel):
 class ResetPasswordRequest(BaseModel):
     token: str = Field(min_length=16)
     new_password: str = Field(min_length=8)
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str
+    new_password: str
 
 
 class AcceptInvitationRequest(BaseModel):

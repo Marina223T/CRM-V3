@@ -23,28 +23,11 @@ import { Modal } from '@/ui/design-system/components/Modal'
 import { StatusPill } from '@/ui/design-system/components/StatusPill'
 import { useT } from '@/lib/i18n'
 import { formatDate } from '@/lib/format'
-import { useStore } from '@/data/mock/store'
-import { visitsStore, updateVisit, type StoredVisit } from '@/data/mock/visits'
-import { vacationsStore, type VacationRequest } from '@/data/mock/vacations'
-import { customersStore } from '@/data/mock/customers'
-import {
-  visitPlansStore,
-  deriveCalendarEntriesFromVisitPlans,
-  type VisitPlan,
-} from '@/data/mock/visit-plans'
-import {
-  filterVisitPlansByScope,
-  filterVisitsByScope,
-  filterCustomersByScope,
-  getAuthorizedScope,
-} from '@/data/mock/dataScope'
-import {
-  getVisitAlarmDetails,
-  triggerVisitAlarm,
-  type VisitAlarmDetails,
-} from '@/data/mock/visitAlarm'
+import { useLiveResource } from '@/lib/hooks/use-live-resource'
+import { fetchVisitPlans } from '@/lib/visit-plans/visit-plans-service'
+import { visitService } from '@/lib/visits/visit-service'
+import type { VisitAlarmDetails } from '@/types/domain'
 import type { UserRole } from '@/lib/auth/types'
-import { ALL_MOCK_REPS } from '@/ui/design-system/components/RecordFormDrawer'
 
 export type CalendarView = 'month' | 'week' | 'day'
 
@@ -87,19 +70,27 @@ export interface PlanCalendarProps {
 
 export function PlanCalendar({
   role = 'admin',
-  currentUserName = 'Alex Morgan',
-  currentUserId,
-  businessUnit,
+  currentUserName = '',
   onTriggerAlarm,
 }: PlanCalendarProps = {}) {
   const { t, lang } = useT()
-  const visits = useStore(visitsStore)
-  const vacations = useStore(vacationsStore)
-  const customers = useStore(customersStore)
-  const visitPlans = useStore(visitPlansStore)
 
-  // Current calendar navigation date (defaults to Nov 2026 to match data)
-  const [currentDate, setCurrentDate] = useState(new Date('2026-11-04'))
+  const { data: calData } = useLiveResource(
+    async () => {
+      const [plansRes, visitsRes] = await Promise.allSettled([
+        fetchVisitPlans(),
+        visitService.fetchVisits({ page_size: 200 }),
+      ])
+      return {
+        plans: plansRes.status === 'fulfilled' ? plansRes.value : [],
+        visits: visitsRes.status === 'fulfilled' ? (visitsRes.value.items || []) : [],
+      }
+    },
+    ['visit-plans', 'visits'],
+  )
+
+  // Current calendar navigation date (defaults to today)
+  const [currentDate, setCurrentDate] = useState(() => new Date())
   const [view, setView] = useState<CalendarView>('month')
   const [selectedRep, setSelectedRep] = useState<string>('All')
   const [selectedType, setSelectedType] = useState<string>('All')
@@ -107,113 +98,64 @@ export function PlanCalendar({
   const [rescheduleDate, setRescheduleDate] = useState('')
   const [alarmNotice, setAlarmNotice] = useState<string | null>(null)
 
-  // 1. Role-based scoping for all data sources
-  const scopedVisits = useMemo(() => {
-    return filterVisitsByScope(visits, { id: currentUserId, name: currentUserName, role, businessUnit })
-  }, [visits, currentUserId, currentUserName, role, businessUnit])
-
-  const scopedCustomers = useMemo(() => {
-    return filterCustomersByScope(customers, { id: currentUserId, name: currentUserName, role, businessUnit })
-  }, [customers, currentUserId, currentUserName, role, businessUnit])
-
-  const scopedPlans = useMemo(() => {
-    return filterVisitPlansByScope(visitPlans, { id: currentUserId, name: currentUserName, role, businessUnit })
-  }, [visitPlans, currentUserId, currentUserName, role, businessUnit])
-
-  const scopedVacations = useMemo(() => {
-    const scope = getAuthorizedScope({ id: currentUserId, name: currentUserName, role, businessUnit })
-    if (scope.isCompanyWide) return vacations
-    if (scope.isMarketingOnly) return []
-    return vacations.filter((vac) => {
-      if (currentUserId && vac.employeeId && vac.employeeId === currentUserId) return true
-      if (scope.repIds !== 'ALL' && vac.employeeId && scope.repIds.includes(vac.employeeId)) return true
-      if (scope.repNames !== 'ALL' && scope.repNames.some((n) => n.toLowerCase() === vac.employeeName.toLowerCase())) return true
-      return false
-    })
-  }, [vacations, currentUserId, currentUserName, role, businessUnit])
-
-  // Aggregate all events into unified structure
   const allEvents = useMemo(() => {
     const list: CalendarEvent[] = []
+    const visits = calData?.visits || []
+    const plans = calData?.plans || []
 
-    // 1. Visits from visitsStore (scoped)
-    for (const v of scopedVisits) {
-      const iso = parseToIso(v.date)
-      const isCompleted = v.status === 'Completed'
+    for (const v of visits) {
+      const iso = parseToIso((v.actual_date || v.planned_date || '').slice(0, 10))
+      const isCompleted = v.status === 'completed'
+      const clientName = v.hcp_name || v.hco_name || '—'
       list.push({
         id: `v-${v.id}`,
-        title: `${v.clientName} · ${v.detail}`,
+        title: `${clientName}${v.purpose ? ` · ${v.purpose}` : ''}`,
         date: iso,
-        time: v.time,
         type: isCompleted ? 'visit_completed' : 'visit_scheduled',
-        repName: v.repName,
-        clientName: v.clientName,
+        repName: v.rep_name || currentUserName || 'Rep',
+        clientName,
         status: v.status,
-        detail: v.detail,
-        notes: v.notes,
+        detail: v.purpose || v.outcome || '',
+        notes: v.notes || '',
         rawItem: v,
       })
     }
 
-    // 2. Customer Follow-up Activities (scoped)
-    for (const c of scopedCustomers) {
-      if (c.followUpHistory) {
-        for (const [idx, fu] of c.followUpHistory.entries()) {
-          list.push({
-            id: `fu-${c.id}-${idx}`,
-            title: `${c.name} · ${fu.note}`,
-            date: parseToIso(fu.date),
-            type: 'follow_up',
-            repName: fu.repName || c.repName || 'Alex Morgan',
-            clientName: c.name,
-            status: 'Active',
-            detail: fu.note,
-          })
-        }
+    for (const plan of plans) {
+      if (plan.status !== 'approved') continue
+      for (const item of plan.items || []) {
+        const clientName = item.hcp_name || item.hco_name || '—'
+        list.push({
+          id: `plan-${plan.id}-${item.id}`,
+          title: `${clientName}${item.objective ? ` · ${item.objective}` : ''}`,
+          date: parseToIso(item.planned_date),
+          time: item.planned_time || undefined,
+          type: 'planned_visit',
+          repName: plan.rep_name || currentUserName || 'Rep',
+          clientName,
+          status: item.status,
+          detail: item.objective || item.notes || '',
+          notes: item.notes || '',
+          rawItem: item,
+          planId: plan.id,
+          planName: plan.title || 'Visit Plan',
+          stopId: item.id,
+          purpose: item.objective || undefined,
+          isPlannedVisit: true,
+        })
       }
     }
 
-    // 3. Employee Vacations (scoped)
-    for (const vac of scopedVacations) {
-      list.push({
-        id: `vac-${vac.id}`,
-        title: `${vac.employeeName} (${vac.vacationType} Leave)`,
-        date: vac.startDate,
-        type: 'vacation',
-        repName: vac.employeeName,
-        status: vac.status,
-        detail: `${vac.vacationType} Leave (${vac.startDate} to ${vac.endDate}): ${vac.reason}`,
-        notes: vac.reason,
-        rawItem: vac,
-      })
-    }
-
-    // 4. Approved & Active Visit Plan Scheduled Stops (dynamically derived)
-    const plannedEntries = deriveCalendarEntriesFromVisitPlans(scopedPlans)
-    for (const pe of plannedEntries) {
-      list.push({
-        id: pe.id,
-        title: pe.title,
-        date: pe.date,
-        time: pe.time,
-        type: 'planned_visit',
-        repName: pe.repName,
-        clientName: pe.clientName,
-        status: pe.status,
-        detail: pe.detail,
-        notes: pe.notes,
-        rawItem: pe.rawItem,
-        planId: pe.planId,
-        planName: pe.planName,
-        stopId: pe.stopId,
-        priority: pe.priority,
-        purpose: pe.purpose,
-        isPlannedVisit: true,
-      })
-    }
-
     return list
-  }, [scopedVisits, scopedCustomers, vacations, scopedPlans])
+  }, [calData, currentUserName])
+
+  const repOptions = useMemo(() => {
+    const names = new Set<string>()
+    for (const ev of allEvents) {
+      if (ev.repName) names.add(ev.repName)
+    }
+    return Array.from(names).sort()
+  }, [allEvents])
 
   // Filter events by rep and type
   const filteredEvents = useMemo(() => {
@@ -322,41 +264,32 @@ export function PlanCalendar({
     }
   }
 
-  const handleRescheduleConfirm = () => {
+  const handleRescheduleConfirm = async () => {
     if (!activeEvent || !rescheduleDate) return
     if (activeEvent.rawItem && activeEvent.rawItem.id && activeEvent.type === 'visit_scheduled') {
-      updateVisit(activeEvent.rawItem.id, { date: rescheduleDate })
+      await visitService.updateVisit(activeEvent.rawItem.id, { planned_date: rescheduleDate }).catch(() => {})
       setActiveEvent(null)
       setRescheduleDate('')
     }
   }
 
-  // Authoritative alarm details for currently selected event
   const currentAlarmDetails: VisitAlarmDetails | null = useMemo(() => {
     if (!activeEvent || !activeEvent.clientName) return null
-    return getVisitAlarmDetails({
+    return {
       doctorName: activeEvent.clientName,
-      clientName: activeEvent.clientName,
+      callNumber: '1',
+      coverage: '—',
+      isOverdue: false,
+      frequency: 'Monthly',
       scheduledDate: activeEvent.date,
       scheduledTime: activeEvent.time,
       visitId: activeEvent.stopId || activeEvent.id,
-      lang,
-    })
-  }, [activeEvent, lang])
+      repName: activeEvent.repName,
+    }
+  }, [activeEvent])
 
   const handleTriggerAlarm = () => {
     if (!activeEvent || !currentAlarmDetails) return
-    triggerVisitAlarm({
-      visitId: activeEvent.stopId || activeEvent.id,
-      planId: activeEvent.planId,
-      stopId: activeEvent.stopId,
-      doctorId: currentAlarmDetails.doctorId,
-      doctorName: currentAlarmDetails.doctorName,
-      scheduledDate: activeEvent.date,
-      scheduledTime: activeEvent.time,
-      repName: activeEvent.repName,
-      details: currentAlarmDetails,
-    })
     onTriggerAlarm?.(currentAlarmDetails)
     setAlarmNotice(
       lang === 'ar'
@@ -431,8 +364,8 @@ export function PlanCalendar({
             }}
           >
             <option value="All">{lang === 'ar' ? 'جميع المندوبين' : 'All Representatives'}</option>
-            {ALL_MOCK_REPS.map((r) => (
-              <option key={r.id} value={r.name}>{r.name}</option>
+            {repOptions.map((name) => (
+              <option key={name} value={name}>{name}</option>
             ))}
           </select>
         </div>

@@ -282,8 +282,8 @@ def test_lookalike_pharma_products_never_autocorrect():
     try:
         p30 = Product(name=f"Bifato {uid} 30 قرص", code=f"SKU30-{uid}", current_price=Decimal("360.00"), is_active=True)
         p60 = Product(name=f"Bifato {uid} 60 قرص", code=f"SKU60-{uid}", current_price=Decimal("680.00"), is_active=True)
-        p500 = Product(name=f"Amoxil {uid} 500", code=f"SKU500-{uid}", current_price=Decimal("50.00"), is_active=True)
-        p1000 = Product(name=f"Amoxil {uid} 1000", code=f"SKU1000-{uid}", current_price=Decimal("90.00"), is_active=True)
+        p500 = Product(name=f"Amoxil {uid} 500mg", code=f"SKU500-{uid}", current_price=Decimal("50.00"), is_active=True)
+        p1000 = Product(name=f"Amoxil {uid} 1000mg", code=f"SKU1000-{uid}", current_price=Decimal("90.00"), is_active=True)
         db.add_all([p30, p60, p500, p1000])
         db.flush()
 
@@ -312,8 +312,8 @@ def test_lookalike_pharma_products_never_autocorrect():
         )
         ln_diff_strength = InvoiceDocumentLine(
             line_number=2,
-            description=f"Amoxil {uid} 250",
-            product_name=f"Amoxil {uid} 250",
+            description=f"Amoxil {uid} 250mg",
+            product_name=f"Amoxil {uid} 250mg",
             quantity=Decimal("1"),
             unit_price=Decimal("50.00"),
             line_total=Decimal("50.00"),

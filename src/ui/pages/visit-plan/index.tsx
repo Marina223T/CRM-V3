@@ -20,20 +20,21 @@ import { Toast } from '@/ui/design-system/components/Toast'
 import { Modal } from '@/ui/design-system/components/Modal'
 import { useT } from '@/lib/i18n'
 import { formatDate } from '@/lib/format'
-import { useStore } from '@/data/mock/store'
 import {
-  visitPlansStore,
-  approveVisitPlan,
-  rejectVisitPlan,
-  submitVisitPlanForApproval,
-  type VisitPlan,
-} from '@/data/mock/visit-plans'
-import { filterVisitPlansByScope } from '@/data/mock/dataScope'
+  fetchVisitPlans,
+  fetchApprovalQueue,
+  apiApproveVisitPlan,
+  apiRejectVisitPlan,
+  apiSubmitVisitPlan,
+  type ApiVisitPlan,
+} from '@/lib/visit-plans/visit-plans-service'
+import { useLiveRefresh } from '@/lib/hooks/use-live-resource'
+import { showErrorToast } from '@/lib/feedback/mutation-feedback'
+import type { VisitPlan } from '@/types/domain'
 import type { UserRole } from '@/lib/auth/types'
 import { PlanCalendar } from './components/PlanCalendar'
 import { RouteStops } from './components/RouteStops'
 import { EditVisitPlanDrawer } from './components/EditVisitPlanDrawer'
-import { VacationManagement } from './components/VacationManagement'
 
 export interface VisitPlanPageProps {
   role?: UserRole | string
@@ -42,6 +43,48 @@ export interface VisitPlanPageProps {
   businessUnit?: string
   filter?: string | null
   initialTab?: 'plans' | 'calendar' | 'vacations' | 'approvals'
+}
+
+function mapApiPlanToUi(p: ApiVisitPlan): VisitPlan {
+  const statusMap: Record<ApiVisitPlan['status'], VisitPlan['status']> = {
+    draft: 'Draft',
+    pending: 'Pending Approval',
+    approved: 'Approved',
+    rejected: 'Rejected',
+    cancelled: 'Rejected',
+  }
+  return {
+    id: p.id,
+    name: p.title || `${p.period_start} — ${p.period_end}`,
+    repId: p.rep_id,
+    repName: p.rep_name || 'Rep',
+    startDate: p.period_start,
+    endDate: p.period_end,
+    frequency: 'weekly',
+    period: `${p.period_start} to ${p.period_end}`,
+    territory: '',
+    status: statusMap[p.status] || 'Draft',
+    targetClients: p.items.map((it) => it.hcp_name || it.hcp_id),
+    plannedProducts: [],
+    adherenceScore:
+      p.items.length > 0
+        ? Math.round((p.items.filter((i) => i.status === 'completed').length / p.items.length) * 100)
+        : 0,
+    rejectionReason: p.rejection_reason || undefined,
+    reviewedBy: p.reviewed_by_name || undefined,
+    reviewedAt: p.reviewed_at || undefined,
+    submittedAt: p.submitted_at || undefined,
+    stops: p.items.map((it, idx) => ({
+      id: it.id,
+      order: idx + 1,
+      hcpName: it.hcp_name || it.hcp_id,
+      hcoName: it.hco_name || '',
+      plannedDate: it.planned_date,
+      plannedTime: it.planned_time || '',
+      objective: it.objective || '',
+      status: it.status === 'completed' ? 'Completed' : 'Planned',
+    })),
+  } as unknown as VisitPlan
 }
 
 export default function VisitPlanPage({
@@ -53,12 +96,42 @@ export default function VisitPlanPage({
   initialTab,
 }: VisitPlanPageProps) {
   const { t, lang } = useT()
-  const visitPlans = useStore(visitPlansStore)
+  const [scopedPlans, setScopedPlans] = useState<VisitPlan[]>([])
+  const [queuePlans, setQueuePlans] = useState<VisitPlan[]>([])
 
-  const scopedPlans = useMemo(
-    () => filterVisitPlansByScope(visitPlans, { id: currentUserId, name: currentUserName, role, businessUnit }),
-    [visitPlans, currentUserId, currentUserName, role, businessUnit]
-  )
+  const reloadPlans = async () => {
+    try {
+      const [all, q] = await Promise.all([
+        fetchVisitPlans(),
+        role === 'rep' ? Promise.resolve([]) : fetchApprovalQueue(),
+      ])
+      setScopedPlans(all.map(mapApiPlanToUi))
+      setQueuePlans(q.map(mapApiPlanToUi))
+    } catch (err) {
+      showErrorToast(err, lang === 'ar' ? 'تعذر تحميل خطط الزيارات' : 'Failed to load visit plans')
+    }
+  }
+
+  useEffect(() => {
+    let active = true
+    Promise.all([
+      fetchVisitPlans(),
+      role === 'rep' ? Promise.resolve([]) : fetchApprovalQueue(),
+    ])
+      .then(([all, q]) => {
+        if (!active) return
+        setScopedPlans(all.map(mapApiPlanToUi))
+        setQueuePlans(q.map(mapApiPlanToUi))
+      })
+      .catch((err) => {
+        if (active) showErrorToast(err, lang === 'ar' ? 'تعذر تحميل خطط الزيارات' : 'Failed to load visit plans')
+      })
+    return () => {
+      active = false
+    }
+  }, [role, currentUserId, lang])
+
+  useLiveRefresh(['visit-plans', 'visits'], reloadPlans)
 
   const defaultTab = initialTab || (filter === 'approvals' || filter === 'pending' ? 'approvals' : 'plans')
   const [activeTab, setActiveTab] = useState<'plans' | 'calendar' | 'vacations' | 'approvals'>(defaultTab)
@@ -99,27 +172,16 @@ export default function VisitPlanPage({
     return plan.repName.toLowerCase() === currentUserName.toLowerCase()
   }
 
-  // Pending approval plans targeted to this manager or company-wide admin
-  const pendingApprovalPlans = useMemo(() => {
-    return scopedPlans.filter((p) => {
-      if (p.status !== 'Pending Approval') return false
-      if (isOwnPlan(p)) return false // cannot approve own plan
-      if (role === 'admin') return true
-      if (currentUserId && p.assignedApproverId) {
-        return p.assignedApproverId === currentUserId
-      }
-      return true
-    })
-  }, [scopedPlans, role, currentUserId, currentUserName])
+  const pendingApprovalPlans = queuePlans
 
-  const handleApprove = (plan: VisitPlan) => {
+  const handleApprove = async (plan: VisitPlan) => {
     if (isOwnPlan(plan)) {
       notify(lang === 'ar' ? 'لا يمكن للمندوب اعتماد خطته الخاصة' : 'A representative cannot approve their own plan')
       return
     }
-
     try {
-      approveVisitPlan(plan.id, { id: currentUserId, name: currentUserName, role })
+      await apiApproveVisitPlan(plan.id)
+      await reloadPlans()
       notify(lang === 'ar' ? `تم اعتماد الخطة ${plan.name} بنجاح` : `Plan ${plan.name} approved successfully`)
     } catch (err) {
       notify((err as Error).message)
@@ -136,7 +198,7 @@ export default function VisitPlanPage({
     setRejectionError('')
   }
 
-  const handleConfirmReject = () => {
+  const handleConfirmReject = async () => {
     if (!rejectingPlan) return
     const cleanReason = rejectionReason.trim()
     if (!cleanReason) {
@@ -149,7 +211,8 @@ export default function VisitPlanPage({
     }
 
     try {
-      rejectVisitPlan(rejectingPlan.id, cleanReason, { id: currentUserId, name: currentUserName, role })
+      await apiRejectVisitPlan(rejectingPlan.id, cleanReason)
+      await reloadPlans()
       notify(lang === 'ar' ? `تم رفض الخطة ${rejectingPlan.name}` : `Plan ${rejectingPlan.name} rejected`)
       setRejectingPlan(null)
       setRejectionReason('')
@@ -159,9 +222,10 @@ export default function VisitPlanPage({
     }
   }
 
-  const handleSubmit = (plan: VisitPlan) => {
+  const handleSubmit = async (plan: VisitPlan) => {
     try {
-      submitVisitPlanForApproval(plan.id, { id: currentUserId, name: currentUserName, role })
+      await apiSubmitVisitPlan(plan.id)
+      await reloadPlans()
       notify(lang === 'ar' ? `تم إرسال الخطة ${plan.name} للاعتماد` : `Plan ${plan.name} submitted for manager approval`)
     } catch (err) {
       notify((err as Error).message)
@@ -245,27 +309,6 @@ export default function VisitPlanPage({
         >
           <CalendarDays size={15} />
           {lang === 'ar' ? 'التقويم التفاعلي الموحد' : 'Unified Calendar'}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('vacations')}
-          style={{
-            padding: '8px 16px',
-            borderRadius: '20px',
-            border: activeTab === 'vacations' ? '1px solid #d97706' : '1px solid var(--border-soft)',
-            background: activeTab === 'vacations' ? 'rgba(245, 158, 11, 0.1)' : 'var(--surface)',
-            color: activeTab === 'vacations' ? '#d97706' : 'var(--muted-text)',
-            fontWeight: 600,
-            fontSize: '13px',
-            cursor: 'pointer',
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '6px',
-          }}
-        >
-          <Briefcase size={15} />
-          {lang === 'ar' ? 'إجازات الموظفين' : 'Employee Vacations'}
         </button>
       </div>
 
@@ -570,18 +613,6 @@ export default function VisitPlanPage({
         </div>
       )}
 
-      {/* TAB 3: EMPLOYEE VACATIONS */}
-      {activeTab === 'vacations' && (
-        <div>
-          <VacationManagement
-            role={role}
-            currentUserName={currentUserName}
-            currentUserId={currentUserId}
-            onAction={notify}
-          />
-        </div>
-      )}
-
       {/* Rejection Modal (Mandatory explanation) */}
       {rejectingPlan && (
         <Modal
@@ -665,12 +696,8 @@ export default function VisitPlanPage({
           setEditingPlan(null)
           setIsCreateOpen(false)
         }}
-        onSaved={(plan) => {
-          notify(
-            isCreateOpen
-              ? (lang === 'ar' ? `تم إنشاء خطة ${plan.name} بنجاح` : `Plan ${plan.name} created successfully`)
-              : (lang === 'ar' ? `تم تحديث خطة ${plan.name}` : `Plan ${plan.name} updated successfully`)
-          )
+        onSaved={() => {
+          void reloadPlans()
         }}
         currentUserName={currentUserName}
         currentUserId={currentUserId}

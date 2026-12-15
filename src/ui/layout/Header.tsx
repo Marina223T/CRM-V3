@@ -4,8 +4,6 @@ import { ArrowLeft, Bell, Menu, Moon, Search, Sun } from 'lucide-react'
 import { useGreeting } from '@/lib/useGreeting'
 import { useT } from '@/lib/i18n'
 import { LanguageSwitch } from '@/ui/design-system/components/LanguageSwitch'
-import { notificationsStore } from '@/data/mock/notifications'
-import { useStore } from '@/data/mock/store'
 
 export interface HeaderProps {
   onOpenSearch: () => void
@@ -40,7 +38,7 @@ export function Header({
   onOpenMenu,
 }: HeaderProps) {
   const { t, lang } = useT()
-  const unreadCount = useStore(notificationsStore).filter((n) => n.unread).length
+  const unreadCount = 0
   const displayInitials = userInitials || (greetingName ? greetingName.slice(0, 2).toUpperCase() : 'U')
   const { greeting, dateLabel } = useGreeting(lang)
 

@@ -4,6 +4,8 @@ import { Button } from '@/ui/design-system/components/Button'
 import { Toast } from '@/ui/design-system/components/Toast'
 import { useT } from '@/lib/i18n'
 import { sellInApi, type SellInOrder, type SellInSummaryKPIs } from '@/lib/sell-in/sell-in-service'
+import { useLiveResource } from '@/lib/hooks/use-live-resource'
+import { showSuccessToast } from '@/lib/feedback/mutation-feedback'
 import { SellInMetrics } from './components/SellInMetrics'
 import { SellInTable } from './components/SellInTable'
 import { CreateSalesOrderDrawer } from './components/CreateSalesOrderDrawer'
@@ -19,38 +21,31 @@ export default function SellInPage({
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null)
   const [notice, setNotice] = useState('')
 
-  const [orders, setOrders] = useState<SellInOrder[]>([])
-  const [kpis, setKpis] = useState<SellInSummaryKPIs | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-
-  const notify = (message: string) => {
-    onAction?.(message)
-    setNotice(message)
-    window.setTimeout(() => setNotice(''), 2600)
+  const notify = (msg: string) => {
+    showSuccessToast(msg)
+    if (onAction) onAction(msg)
   }
 
-  const loadData = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
+  const {
+    data: sellInBundle,
+    loading,
+    error,
+    reload: loadData,
+  } = useLiveResource(
+    async () => {
       const [ordersRes, kpisRes] = await Promise.all([
         sellInApi.getOrders({ page_size: 100 }),
         sellInApi.getSummaryKPIs(),
       ])
-      setOrders(ordersRes.items || [])
-      setKpis(kpisRes)
-    } catch (err: any) {
-      console.error('Failed to load Sell-In data:', err)
-      setError(err.message || 'Failed to connect to primary sales server.')
-    } finally {
-      setLoading(false)
-    }
-  }, [])
+      return { orders: ordersRes.items || [], kpis: kpisRes }
+    },
+    ['sell-in', 'invoices', 'stock'],
+    [],
+    { errorFallback: 'Failed to connect to primary sales server.' },
+  )
 
-  useEffect(() => {
-    loadData()
-  }, [loadData])
+  const orders = sellInBundle?.orders || []
+  const kpis = sellInBundle?.kpis || null
 
   return (
     <section className="content">

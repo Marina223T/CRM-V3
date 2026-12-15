@@ -3,7 +3,7 @@ import { StandardModal } from '@/ui/design-system/components/Modal'
 import { Button } from '@/ui/design-system/components/Button'
 import { useT } from '@/lib/i18n'
 import { formatDate } from '@/lib/format'
-import type { WarehouseSellOutReport } from '@/data/mock/sell-out'
+import type { WarehouseSellOutReport } from '@/types/domain'
 
 export interface WarehouseSellOutDetailDrawerProps {
   report: WarehouseSellOutReport | null

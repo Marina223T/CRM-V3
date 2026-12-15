@@ -1,0 +1,197 @@
+{
+  "totalErrors": 84,
+  "counts": {
+    "src/lib/auth/AuthProvider.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/lib/i18n/index.tsx": {
+      "react-hooks/immutability": 4,
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/lib/useBackHandler.ts": {
+      "react-hooks/refs": 1
+    },
+    "src/ui/App.tsx": {
+      "react-hooks/immutability": 1,
+      "react-hooks/preserve-manual-memoization": 1,
+      "react-hooks/purity": 1,
+      "react-hooks/refs": 1,
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/design-system/components/DropdownPortal.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/design-system/components/FilterDropdown.tsx": {
+      "react-hooks/refs": 1
+    },
+    "src/ui/design-system/components/RecordFormDrawer.tsx": {
+      "react-hooks/set-state-in-effect": 3
+    },
+    "src/ui/pages/admin/audit-log/components/AuditToolbar.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/admin/audit-log/index.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/admin/index.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/admin/products/components/CatalogTable.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/admin/settings/components/SampleQuotaSection.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/admin/territories/components/TerritoryFormDrawer.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/admin/territories/index.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/admin/users/components/UserListTable.tsx": {
+      "react-hooks/set-state-in-effect": 2
+    },
+    "src/ui/pages/cash-in/components/CashInToolbar.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/cash-in/components/RecordCollectionDrawer.tsx": {
+      "react-hooks/set-state-in-effect": 3
+    },
+    "src/ui/pages/cash-in/index.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/clients/components/ClientToolbar.tsx": {
+      "react-hooks/refs": 1,
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/clients/index.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/home/components/AdminDashboard.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/home/components/BUMDashboard.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/home/components/FLMDashboard.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/home/components/MarketingDashboard.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/home/components/RepDashboard.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/invoices-sell-in/index.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/invoices/components/CreateManualInvoiceModal.tsx": {
+      "react-hooks/set-state-in-effect": 2
+    },
+    "src/ui/pages/invoices/components/InvoiceToolbar.tsx": {
+      "react-hooks/refs": 1,
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/invoices/components/OcrDocumentInbox.tsx": {
+      "react-hooks/set-state-in-effect": 3
+    },
+    "src/ui/pages/invoices/components/TelegramLinkModal.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/invoices/index.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/login/components/LoginForm.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/login/index.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/performance-analytics/index.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/reports/components/InvoicesApprovalsReport.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/reports/components/RepScorecardReport.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/reports/components/ReportFilters.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/reports/components/SalesPerformanceReport.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/reports/components/SellInVsSellOutReport.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/reports/components/StockExpiryReport.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/reports/components/VisitCoverageReport.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/reports/index.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/sell-in/components/CreateSalesOrderDrawer.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/sell-in/components/SalesOrderDetailDrawer.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/sell-in/index.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/sell-out/components/RecordWarehouseSellOutDrawer.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/sell-out/components/SellOutMetrics.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/sell-out/components/SellOutToolbar.tsx": {
+      "react-hooks/refs": 1,
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/sell-out/index.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/stock/components/StockToolbar.tsx": {
+      "react-hooks/refs": 1,
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/stock/index.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/targets/components/QuotaBreakdown.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/targets/components/TargetDetailModal.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/targets/components/TargetFormModal.tsx": {
+      "react-hooks/set-state-in-effect": 2
+    },
+    "src/ui/pages/targets/components/TargetProgressCard.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/targets/index.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/visit-plan/index.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/visits/components/NewVisitWizard.tsx": {
+      "react-hooks/set-state-in-effect": 3
+    },
+    "src/ui/pages/visits/components/VisitDetailDrawer.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/visits/index.tsx": {
+      "react-hooks/set-state-in-effect": 1
+    },
+    "src/ui/pages/warehouses/components/WarehouseToolbar.tsx": {
+      "react-hooks/refs": 1
+    }
+  }
+}

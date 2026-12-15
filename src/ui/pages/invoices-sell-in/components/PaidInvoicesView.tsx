@@ -18,8 +18,7 @@ import { StatusPill } from '@/ui/design-system/components/StatusPill'
 import { EmptyState } from '@/ui/design-system/components/EmptyState'
 import { useT } from '@/lib/i18n'
 import { formatCurrency, formatDate } from '@/lib/format'
-import type { StoredInvoice } from '@/data/mock/invoices'
-import type { InvoiceCalculatedSummary } from '@/data/mock/cash-in'
+import type { StoredInvoice, InvoiceCalculatedSummary } from '@/types/domain'
 
 export interface PaidInvoiceRecord {
   invoice: StoredInvoice

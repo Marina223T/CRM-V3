@@ -324,6 +324,12 @@ class ProductService:
 
         clean_code = data.code.strip().upper()
         clean_name = data.name.strip()
+        clean_name_ar = data.name_ar.strip() if data.name_ar else ""
+        if not clean_name_ar:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Product Arabic name (name_ar) is required.",
+            )
 
         # SKU uniqueness (case-insensitive)
         if (
@@ -377,6 +383,7 @@ class ProductService:
             currency=data.currency or "EGP",
             standard_pack=data.standard_pack.strip() if data.standard_pack else None,
             is_active=True,
+            updated_by_id=actor.id,
         )
         db.add(product)
         db.flush()
@@ -480,9 +487,21 @@ class ProductService:
                 changes["name"] = {"from": product.name, "to": clean_name}
                 product.name = clean_name
 
-        if data.name_ar is not None and data.name_ar != product.name_ar:
-            changes["name_ar"] = {"from": product.name_ar, "to": data.name_ar}
-            product.name_ar = data.name_ar
+        if data.name_ar is not None:
+            clean_name_ar = data.name_ar.strip()
+            if not clean_name_ar:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Product Arabic name (name_ar) cannot be empty.",
+                )
+            if clean_name_ar != product.name_ar:
+                changes["name_ar"] = {"from": product.name_ar, "to": clean_name_ar}
+                product.name_ar = clean_name_ar
+        elif not (product.name_ar and product.name_ar.strip()):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Product Arabic name (name_ar) is required when updating a product.",
+            )
 
         if data.category_id is not None:
             if data.category_id != product.category_id:
@@ -527,6 +546,7 @@ class ProductService:
             product.is_active = data.is_active
 
         if changes:
+            product.updated_by_id = actor.id
             ProductService._audit(
                 db=db,
                 actor=actor,
@@ -557,6 +577,7 @@ class ProductService:
 
         product = ProductService.get_product(db, product_id)
         product.is_active = False
+        product.updated_by_id = actor.id
 
         ProductService._audit(
             db=db,
@@ -629,6 +650,7 @@ class ProductService:
         # Update denormalized current_price on product
         product.current_price = data.price
         product.currency = new_price_entry.currency
+        product.updated_by_id = actor.id
 
         ProductService._audit(
             db=db,

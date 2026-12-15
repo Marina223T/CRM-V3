@@ -11,15 +11,17 @@ export function getCurrentLang(): 'en' | 'ar' {
   return 'en'
 }
 
-export function formatCurrency(amount?: number | null, currency = 'EGP', lang?: 'en' | 'ar'): string {
+export function formatCurrency(amount?: number | string | null, currency = 'EGP', lang?: 'en' | 'ar'): string {
   const currentLang = lang || getCurrentLang()
-  if (amount === undefined || amount === null || (typeof amount === 'number' && isNaN(amount))) {
+  const num = typeof amount === 'string' ? Number(amount) : amount
+  if (num === undefined || num === null || typeof num !== 'number' || !Number.isFinite(num)) {
     return currentLang === 'ar' ? 'السعر غير محدد' : 'Price not set'
   }
-  const hasDecimals = typeof amount === 'number' && amount % 1 !== 0
+  const hasDecimals = num % 1 !== 0
   const formatted = new Intl.NumberFormat(currentLang === 'ar' ? 'ar-EG-u-nu-latn' : 'en-US', {
+    minimumFractionDigits: hasDecimals ? 2 : 0,
     maximumFractionDigits: hasDecimals ? 2 : 0,
-  }).format(amount)
+  }).format(num)
 
   if (currentLang === 'ar') {
     return `${formatted} ج.م`
@@ -50,7 +52,8 @@ export function formatCurrencyCompact(amount?: number | null, currency = 'EGP', 
   return `${currency} ${formatted}`
 }
 
-export function formatDate(date: string | Date, lang?: 'en' | 'ar'): string {
+export function formatDate(date: string | Date | null | undefined, lang?: 'en' | 'ar'): string {
+  if (!date) return ''
   const d = typeof date === 'string' ? new Date(date) : date
   if (isNaN(d.getTime())) return String(date)
   const currentLang = lang || getCurrentLang()

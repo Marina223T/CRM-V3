@@ -31,6 +31,7 @@ import {
   ROLE_ALLOWED_PAGES,
 } from '@/lib/auth/permissions'
 import * as adminService from '@/lib/admin/admin-service'
+import { useLiveRefresh } from '@/lib/hooks/use-live-resource'
 import { useT } from '@/lib/i18n'
 
 export interface UserListTableProps {
@@ -190,6 +191,12 @@ export function UserListTable({ initialTab = 'all' }: UserListTableProps) {
     loadPending()
     loadPermissionDefs()
   }, [loadPending, loadPermissionDefs])
+
+  useLiveRefresh(['users'], () => {
+    void loadUsers()
+    void loadPending()
+    void loadHierarchy()
+  })
 
   // ─── Edit Employee Handlers ─────────────────────────────────
   const handleOpenEdit = (u: User) => {

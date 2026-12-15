@@ -8,7 +8,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import List, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 # ─── Allocation Line (input) ──────────────────────────────────────────────────
@@ -21,12 +21,19 @@ class AllocationLineCreate(BaseModel):
 # ─── Cash Receipt Create (input) ──────────────────────────────────────────────
 
 class CashReceiptCreate(BaseModel):
-    distributor_id: uuid.UUID
+    distributor_id: Optional[uuid.UUID] = None
+    hco_id: Optional[uuid.UUID] = None
     receipt_date: date
     amount: Decimal = Field(..., gt=Decimal("0"), description="Total cash amount collected")
     allocations: List[AllocationLineCreate] = Field(..., min_length=1, description="Must allocate to at least one invoice")
     notes: Optional[str] = None
     idempotency_key: Optional[str] = None
+
+    @model_validator(mode="after")
+    def validate_counterparty(self):
+        if bool(self.distributor_id) == bool(self.hco_id):
+            raise ValueError("Exactly one of distributor_id or hco_id must be provided.")
+        return self
 
     @field_validator("amount")
     @classmethod
@@ -62,8 +69,10 @@ class AllocationLineResponse(BaseModel):
 class CashReceiptResponse(BaseModel):
     id: uuid.UUID
     receipt_number: str
-    distributor_id: uuid.UUID
+    distributor_id: Optional[uuid.UUID] = None
     distributor_name: Optional[str] = None
+    hco_id: Optional[uuid.UUID] = None
+    hco_name: Optional[str] = None
     receipt_date: date
     currency: str
     amount: Decimal

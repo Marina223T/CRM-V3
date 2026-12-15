@@ -259,8 +259,14 @@ def create_employee_invitation(
             raw_token=raw_token,
             role_display=role,
         )
-    except EmailDeliveryError:
-        pass
+    except EmailDeliveryError as exc:
+        if settings.APP_ENV == "test" and not settings.EMAIL_REQUIRED and not settings.SMTP_HOST:
+            pass
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Unable to send employee invitation email. Please check email configuration.",
+            ) from exc
 
     return invitation, raw_token
 
@@ -337,8 +343,14 @@ def resend_employee_invitation(
             raw_token=raw_token,
             role_display=new_inv.role,
         )
-    except EmailDeliveryError:
-        pass
+    except EmailDeliveryError as exc:
+        if settings.APP_ENV == "test" and not settings.EMAIL_REQUIRED and not settings.SMTP_HOST:
+            pass
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Unable to resend employee invitation email. Please check email configuration.",
+            ) from exc
 
     return new_inv, raw_token
 
@@ -458,6 +470,7 @@ def approve_user_registration(
     user.approval_status = "approved"
     user.is_active = True
     user.approved_by_id = admin_user.id
+    user.updated_by_id = admin_user.id
     db.flush()
 
     log_action(
@@ -513,6 +526,7 @@ def reject_user_registration(
     user.approval_status = "rejected"
     user.is_active = False
     user.rejected_by_id = admin_user.id
+    user.updated_by_id = admin_user.id
     user.rejection_reason = reason.strip()
     db.flush()
 
@@ -690,6 +704,7 @@ def update_employee(
     if business_unit is not None:
         user.business_unit = business_unit.strip() if business_unit else None
 
+    user.updated_by_id = admin_user.id
     db.flush()
 
     new_values = {
@@ -755,6 +770,7 @@ def activate_employee(
     user.is_active = True
     user.deactivated_at = None
     user.deactivated_by_id = None
+    user.updated_by_id = admin_user.id
     db.flush()
 
     log_action(
@@ -828,6 +844,7 @@ def deactivate_employee(
     user.is_active = False
     user.deactivated_at = _get_utc_now()
     user.deactivated_by_id = admin_user.id
+    user.updated_by_id = admin_user.id
 
     # 4. Revoke all active sessions for this user
     db.execute(
@@ -882,6 +899,7 @@ def reassign_manager(
 
     old_mgr = str(user.manager_id) if user.manager_id else None
     user.manager_id = mgr_uuid
+    user.updated_by_id = admin_user.id
     db.flush()
 
     log_action(

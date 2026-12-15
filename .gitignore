@@ -49,3 +49,11 @@ ocr-lab/**/*.log
 .env
 .env.*
 !.env.example
+
+# Local PostgreSQL backups (contain PII)
+backend/backups/
+*.dump
+
+# Test artifacts
+test-results/
+playwright-report/

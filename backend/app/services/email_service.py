@@ -1,7 +1,10 @@
 import logging
 import smtplib
+import time
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+from email.utils import make_msgid
+from typing import Dict
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
@@ -14,6 +17,10 @@ class EmailDeliveryError(Exception):
 
 class EmailService:
     @staticmethod
+    def is_configured() -> bool:
+        return bool(settings.SMTP_HOST and settings.SMTP_USER and settings.SMTP_PASSWORD)
+
+    @staticmethod
     def _mask_email(email: str) -> str:
         if "@" not in email:
             return "***"
@@ -22,44 +29,85 @@ class EmailService:
         return f"{masked_user}@{domain}"
 
     @classmethod
-    def _send_smtp(cls, to_email: str, subject: str, text_body: str, html_body: str) -> None:
+    def _send_smtp(cls, to_email: str, subject: str, text_body: str, html_body: str) -> Dict[str, str]:
         if not settings.SMTP_HOST:
             masked = cls._mask_email(to_email)
             err_msg = (
                 f"SMTP_HOST is not configured in environment. "
-                f"Cannot deliver email to {masked}. "
-                f"Please configure SMTP_HOST, SMTP_PORT, SMTP_USER, and SMTP_PASSWORD in .env."
+                f"Cannot deliver email to {masked}."
             )
             logger.warning(err_msg)
             raise EmailDeliveryError(err_msg)
 
+        msg_id = make_msgid(domain=settings.EMAIL_FROM.split("@")[-1] if "@" in settings.EMAIL_FROM else "navigenpharma.net")
         msg = MIMEMultipart("alternative")
         msg["Subject"] = subject
         msg["From"] = settings.EMAIL_FROM
         msg["To"] = to_email
+        msg["Message-ID"] = msg_id
 
         msg.attach(MIMEText(text_body, "plain", "utf-8"))
         msg.attach(MIMEText(html_body, "html", "utf-8"))
 
-        try:
-            if settings.SMTP_PORT == 465:
-                with smtplib.SMTP_SSL(settings.SMTP_HOST, settings.SMTP_PORT, timeout=15) as server:
-                    if settings.SMTP_USER and settings.SMTP_PASSWORD:
-                        server.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
-                    server.send_message(msg)
-            else:
-                with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=15) as server:
-                    if settings.SMTP_TLS:
-                        server.starttls()
-                    if settings.SMTP_USER and settings.SMTP_PASSWORD:
-                        server.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
-                    server.send_message(msg)
+        masked = cls._mask_email(to_email)
+        backoffs = (0.5, 1.5)
+        last_exc: Exception | None = None
 
-            logger.info("Email delivered successfully to %s", cls._mask_email(to_email))
-        except Exception as exc:
-            masked = cls._mask_email(to_email)
-            logger.error("SMTP delivery failed for %s: %s", masked, type(exc).__name__)
-            raise EmailDeliveryError(f"SMTP delivery failed to {masked}: {str(exc)}") from exc
+        for attempt in range(len(backoffs) + 1):
+            try:
+                if settings.SMTP_PORT == 465:
+                    with smtplib.SMTP_SSL(settings.SMTP_HOST, settings.SMTP_PORT, timeout=15) as server:
+                        server.ehlo()
+                        if settings.SMTP_USER and settings.SMTP_PASSWORD:
+                            server.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
+                        elif settings.SMTP_PASSWORD and not settings.SMTP_USER:
+                            raise EmailDeliveryError("SMTP_PASSWORD is set but SMTP_USER is empty.")
+                        server.send_message(msg)
+                else:
+                    with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=15) as server:
+                        server.ehlo()
+                        if settings.SMTP_TLS:
+                            server.starttls()
+                            server.ehlo()
+                        if settings.SMTP_USER and settings.SMTP_PASSWORD:
+                            server.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
+                        elif settings.SMTP_PASSWORD and not settings.SMTP_USER:
+                            raise EmailDeliveryError("SMTP_PASSWORD is set but SMTP_USER is empty.")
+                        server.send_message(msg)
+
+                logger.info("Email delivered successfully to %s (message_id=%s)", masked, msg_id)
+                return {
+                    "status": "sent",
+                    "provider": settings.EMAIL_PROVIDER,
+                    "message_id": msg_id,
+                    "recipient": masked,
+                }
+            except EmailDeliveryError:
+                raise
+            except smtplib.SMTPAuthenticationError as exc:
+                raw_err = exc.smtp_error.decode("utf-8", errors="replace") if isinstance(exc.smtp_error, bytes) else str(exc.smtp_error or "")
+                safe_err = raw_err.replace(settings.SMTP_PASSWORD, "***") if settings.SMTP_PASSWORD else raw_err
+                logger.error("SMTP authentication failed (%s) for %s: %s", exc.smtp_code, masked, safe_err)
+                raise EmailDeliveryError(
+                    f"SMTP authentication failed ({exc.smtp_code}) for {masked}: {safe_err.strip()}"
+                ) from exc
+            except smtplib.SMTPResponseException as exc:
+                raw_err = exc.smtp_error.decode("utf-8", errors="replace") if isinstance(exc.smtp_error, bytes) else str(exc.smtp_error or "")
+                safe_err = raw_err.replace(settings.SMTP_PASSWORD, "***") if settings.SMTP_PASSWORD else raw_err
+                if 500 <= exc.smtp_code < 600:
+                    logger.error("Permanent SMTP error (%s) for %s: %s", exc.smtp_code, masked, safe_err)
+                    raise EmailDeliveryError(
+                        f"Permanent SMTP error ({exc.smtp_code}) for {masked}: {safe_err.strip()}"
+                    ) from exc
+                last_exc = exc
+            except (smtplib.SMTPException, TimeoutError, OSError) as exc:
+                last_exc = exc
+
+            if attempt < len(backoffs):
+                time.sleep(backoffs[attempt])
+
+        logger.error("SMTP delivery failed after retries for %s: %s", masked, type(last_exc).__name__)
+        raise EmailDeliveryError(f"SMTP delivery failed to {masked}: {last_exc}") from last_exc
 
     @classmethod
     def send_verification_otp(cls, to_email: str, full_name: str, otp_code: str) -> None:
@@ -167,6 +215,73 @@ class EmailService:
             <p style="color: #64748b; font-size: 12px; text-align: center;">
                 This link expires in {settings.PASSWORD_RESET_EXPIRY_HOURS} hour.<br />
                 If you did not request this, please disregard this email.
+            </p>
+        </div>
+        """
+        return cls._send_smtp(to_email, subject, text_body, html_body)
+
+    @classmethod
+    def send_test_email(cls, to_email: str) -> Dict[str, str]:
+        subject = "Navigen — SMTP Test Email"
+        text_body = (
+            "This is a test email from Navigen Distribution Suite.\n"
+            f"Frontend URL: {settings.FRONTEND_URL}\n"
+        )
+        html_body = (
+            "<p>This is a test email from <strong>Navigen Distribution Suite</strong>.</p>"
+            f"<p>Frontend URL: {settings.FRONTEND_URL}</p>"
+        )
+        return cls._send_smtp(to_email, subject, text_body, html_body)
+
+    @classmethod
+    def send_invoice_review_notification(
+        cls,
+        to_email: str,
+        manager_name: str,
+        rep_name: str,
+        document_ref: str,
+        document_id: str,
+        amount_display: str,
+        review_url: str,
+    ) -> None:
+        subject = f"Navigen — Invoice Pending Review ({document_ref}) / فاتورة بانتظار المراجعة"
+        text_body = (
+            f"Hello {manager_name},\n\n"
+            f"A sales/purchase invoice submitted by {rep_name} requires your review.\n"
+            f"• Order / Document: {document_ref} (ID: {document_id})\n"
+            f"• Representative: {rep_name}\n"
+            f"• Amount: {amount_display}\n"
+            f"• Review here: {review_url}\n\n"
+            f"مرحباً {manager_name}،\n"
+            f"قام المندوب {rep_name} برفع فاتورة بانتظار المراجعة والاعتماد:\n"
+            f"• رقم الطلب / المستند: {document_ref}\n"
+            f"• المبلغ: {amount_display}\n"
+            f"• رابط المراجعة: {review_url}\n\n"
+            f"— Navigen Distribution Suite"
+        )
+        html_body = f"""
+        <div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; background: #ffffff;">
+            <div style="text-align: center; margin-bottom: 20px;">
+                <h2 style="color: #1e293b; margin: 0;">Navigen Distribution Suite</h2>
+                <p style="color: #64748b; font-size: 14px; margin: 4px 0 0;">Invoice Pending Manager Review / فاتورة بانتظار المراجعة</p>
+            </div>
+            <p style="color: #334155; font-size: 15px;">Hello <strong>{manager_name}</strong>,</p>
+            <p style="color: #475569; font-size: 14px;">
+                An invoice submitted by <strong>{rep_name}</strong> has entered <code>needs_review</code> and requires your approval.
+            </p>
+            <table style="width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14px;">
+                <tr><td style="padding: 6px 0; color: #64748b;">Order / Document:</td><td style="padding: 6px 0; font-weight: bold; color: #0f172a;">{document_ref}</td></tr>
+                <tr><td style="padding: 6px 0; color: #64748b;">Document ID:</td><td style="padding: 6px 0; color: #334155;">{document_id}</td></tr>
+                <tr><td style="padding: 6px 0; color: #64748b;">Representative:</td><td style="padding: 6px 0; color: #0f172a;">{rep_name}</td></tr>
+                <tr><td style="padding: 6px 0; color: #64748b;">Amount:</td><td style="padding: 6px 0; font-weight: bold; color: #0f172a;">{amount_display}</td></tr>
+            </table>
+            <div style="text-align: center; margin: 24px 0;">
+                <a href="{review_url}" style="display: inline-block; font-size: 15px; font-weight: bold; text-decoration: none; padding: 12px 28px; background: #2563eb; color: #ffffff; border-radius: 8px;">
+                    Review &amp; Approve Invoice
+                </a>
+            </div>
+            <p style="color: #64748b; font-size: 12px; text-align: center;">
+                Direct link: <a href="{review_url}" style="color: #2563eb; word-break: break-all;">{review_url}</a>
             </p>
         </div>
         """

@@ -8,12 +8,12 @@ import { StatusPill } from '@/ui/design-system/components/StatusPill'
 import { ClientToolbar, type ClientFiltersState, ENTITY_TYPE_AR, STATUS_AR } from './components/ClientToolbar'
 import { ClientListItem } from './components/ClientListItem'
 import { EditCustomerDrawer } from './components/EditCustomerDrawer'
-import { customersStore, updateCustomer, type Customer } from '@/data/mock/customers'
-import { filterCustomersByScope } from '@/data/mock/dataScope'
+import type { Customer } from '@/types/domain'
 import type { UserRole } from '@/lib/auth/types'
 import { useT } from '@/lib/i18n'
 import { SPECIALTY_AR, CLASSIFICATION_AR, CLIENT_REGION_AR } from './mock-data'
 import { crmService, type ClientUnifiedItem } from '@/lib/crm/crm-service'
+import { useLiveRefresh } from '@/lib/hooks/use-live-resource'
 
 export interface ClientsPageProps {
   onAdd: () => void
@@ -86,6 +86,8 @@ export default function ClientsPage({
     loadClients()
   }, [loadClients])
 
+  useLiveRefresh(['clients', 'regions', 'territories'], loadClients)
+
   const customers = dbClients
   const [searchQuery, setSearchQuery] = useState('')
   const [viewMode, setViewMode] = useState<'list' | 'cards'>('list')
@@ -128,9 +130,7 @@ export default function ClientsPage({
   }, [customers])
 
   // Role scoping: Reps see own clients; Managers see team/BU clients; Admin sees all
-  const roleScopedClients = useMemo(() => {
-    return filterCustomersByScope(customers, { id: currentUserId, name: currentUserName, role, businessUnit })
-  }, [customers, currentUserId, currentUserName, role, businessUnit])
+  const roleScopedClients = customers
 
   // Helper to distinguish HCO (Organizations/Pharmacies) from HCP (Professionals/Doctors)
   const isHcoClient = (client: Customer): boolean =>
@@ -755,23 +755,11 @@ export default function ClientsPage({
         onClose={() => setEditingCustomer(null)}
         role={role === 'rep' ? 'rep' : 'admin'}
         currentUserName={currentUserName}
-        onSave={(updated, previous) => {
+        onSave={() => {
           loadClients()
-          showUndoToast(t('clients.savedChanges', { name: updated.name }), () => {
-            if (previous.id) {
-              updateCustomer(previous.id, previous)
-              loadClients()
-            }
-          })
         }}
-        onDelete={(deleted) => {
+        onDelete={() => {
           loadClients()
-          showUndoToast(t('clients.deleted', { name: deleted.name }), () => {
-            if (deleted.id) {
-              updateCustomer(deleted.id, { deleted_at: null })
-              loadClients()
-            }
-          })
         }}
       />
 

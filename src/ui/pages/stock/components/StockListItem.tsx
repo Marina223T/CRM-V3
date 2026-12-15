@@ -3,7 +3,7 @@ import { StatusPill } from '@/ui/design-system/components/StatusPill'
 import { formatCurrency } from '@/lib/format'
 import { useT } from '@/lib/i18n'
 import type { StockProductRecord } from '../mock-data'
-import type { DerivedProductStock } from '@/data/mock/stockDerived'
+import type { DerivedProductStock } from '@/types/domain'
 
 export interface StockListItemProps {
   item: StockProductRecord

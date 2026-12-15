@@ -27,9 +27,43 @@ from app.models.user import User
 from app.services.ocr_engine import _arabic_label_normalize, normalize_text_numerals
 
 
-def _extract_numeric_tokens(text: str) -> List[str]:
+_UNIT_NORM = {
+    "mg": "mg",
+    "مجم": "mg",
+    "ml": "ml",
+    "مل": "ml",
+    "mcg": "mcg",
+    "مكجم": "mcg",
+    "g": "g",
+    "جم": "g",
+    "iu": "iu",
+    "وحدة": "iu",
+    "%": "%",
+}
+_STRENGTH_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*(mg|ml|mcg|g|iu|%|مجم|مل|مكجم|جم|وحدة)(?!\w)",
+    re.IGNORECASE,
+)
+
+
+def _extract_strength_tokens(text: str) -> List[str]:
     norm = normalize_text_numerals(text or "")
-    return re.findall(r"\d+(?:\.\d+)?", norm)
+    out: List[str] = []
+    for num, unit in _STRENGTH_RE.findall(norm):
+        u = _UNIT_NORM.get(unit.lower(), unit.lower())
+        n = num.rstrip("0").rstrip(".") if "." in num else num
+        out.append(f"{n}{u}")
+    return sorted(set(out))
+
+
+def _strip_bare_integers(text: str) -> str:
+    norm = normalize_text_numerals(text or "")
+    # Separate digits glued to Arabic letters (e.g. 'قرص30' -> 'قرص 30') before stripping bare integers
+    norm = re.sub(r"([\u0600-\u06FF])(\d)", r"\1 \2", norm)
+    norm = re.sub(r"(\d)([\u0600-\u06FF])", r"\1 \2", norm)
+    # Remove standalone bare integers (pack counts, OCR row numbers) without touching unit-attached strengths
+    cleaned = re.sub(r"(?<![A-Za-z0-9.\u0600-\u06FF])\d+(?![A-Za-z0-9.\u0600-\u06FF%])", " ", norm)
+    return re.sub(r"\s+", " ", cleaned).strip()
 
 
 class DocumentValidationService:
@@ -67,8 +101,9 @@ class DocumentValidationService:
         if document.total_amount is None:
             errors.append("Grand total amount is missing.")
 
-        # 2. Match customer/account (Distributor / Warehouse / HCO) and Employee BEFORE required check
+        # 2. Match customer/account (Distributor / Warehouse / HCO), Supplier, and Employee BEFORE required check
         cls._match_customer_account(db, document)
+        cls._match_supplier_account(db, document)
         cls._match_employee(db, document)
         cls._match_products(db, lines, document=document)
 
@@ -137,11 +172,13 @@ class DocumentValidationService:
 
         # 5. Line Items Calculations & Total Reconciliation
         sum_lines = Decimal("0.00")
+        sum_gross = Decimal("0.00")
         incomplete_count = 0
         for idx, line in enumerate(lines, start=1):
             line_label = line.product_name or line.description or "Item"
             if line.quantity is not None and line.unit_price is not None:
                 expected_sub = (line.quantity * line.unit_price).quantize(Decimal("0.01"))
+                sum_gross += expected_sub
                 disc_val = line.discount_value if line.discount_value is not None else line.discount
                 disc_type = line.discount_type
                 if disc_type == "percentage" and disc_val is not None:
@@ -189,11 +226,20 @@ class DocumentValidationService:
                     sum_lines += line.line_total
 
         if lines and document.subtotal is not None:
-            sub_diff = abs(sum_lines - document.subtotal)
-            if sub_diff > Decimal("0.10"):
+            discount_amt = document.discount_total or Decimal("0.00")
+            gross_diff = abs(sum_gross - document.subtotal)
+            if gross_diff > Decimal("0.10"):
                 warnings.append(
-                    f"Subtotal discrepancy: Sum of lines ({sum_lines} {document.currency}) does not match extracted subtotal ({document.subtotal} {document.currency}). Difference: {sub_diff} {document.currency}."
+                    f"Subtotal discrepancy: Sum of (qty x unit_price) ({sum_gross} {document.currency}) does not match extracted subtotal ({document.subtotal} {document.currency}). Difference: {gross_diff} {document.currency}."
                 )
+            has_line_discounts = abs(sum_gross - sum_lines) >= Decimal("0.01")
+            if has_line_discounts:
+                expected_net_lines = document.subtotal - discount_amt
+                net_diff = abs(sum_lines - expected_net_lines)
+                if net_diff > Decimal("0.10"):
+                    warnings.append(
+                        f"Net lines discrepancy: Sum of line totals ({sum_lines} {document.currency}) does not match subtotal minus discount ({expected_net_lines} {document.currency}). Difference: {net_diff} {document.currency}."
+                    )
 
         if document.total_amount is not None:
             if document.subtotal is not None:
@@ -277,6 +323,14 @@ class DocumentValidationService:
         best_hco: Optional[HCO] = None
         best_score = 0.0
 
+        def _party_score(a: str, b: str) -> float:
+            s_sort = fuzz.token_sort_ratio(a, b) / 100.0
+            s_set = fuzz.token_set_ratio(a, b) / 100.0
+            score = 0.6 * s_sort + 0.4 * s_set
+            if len(b) >= 5 and (b in a or a in b):
+                score = max(score, 0.90)
+            return score
+
         for raw_party in candidates:
             p_norm = _arabic_label_normalize(raw_party).lower().strip()
             for dist in active_dists:
@@ -284,9 +338,7 @@ class DocumentValidationService:
                     d_norm = _arabic_label_normalize(d_name).lower().strip()
                     if not d_norm:
                         continue
-                    score = fuzz.token_sort_ratio(p_norm, d_norm) / 100.0
-                    if len(d_norm) >= 5 and (d_norm in p_norm or p_norm in d_norm):
-                        score = max(score, 0.90)
+                    score = _party_score(p_norm, d_norm)
                     if score > best_score:
                         best_score = score
                         best_dist = dist
@@ -298,9 +350,7 @@ class DocumentValidationService:
                     w_norm = _arabic_label_normalize(w_label).lower().strip()
                     if not w_norm:
                         continue
-                    score = fuzz.token_sort_ratio(p_norm, w_norm) / 100.0
-                    if len(w_norm) >= 5 and (w_norm in p_norm or p_norm in w_norm):
-                        score = max(score, 0.90)
+                    score = _party_score(p_norm, w_norm)
                     if score > best_score:
                         best_score = score
                         best_wh = wh
@@ -312,9 +362,7 @@ class DocumentValidationService:
                     h_norm = _arabic_label_normalize(h_name).lower().strip()
                     if not h_norm:
                         continue
-                    score = fuzz.token_sort_ratio(p_norm, h_norm) / 100.0
-                    if len(h_norm) >= 5 and (h_norm in p_norm or p_norm in h_norm):
-                        score = max(score, 0.90)
+                    score = _party_score(p_norm, h_norm)
                     if score > best_score:
                         best_score = score
                         best_hco = hco
@@ -350,6 +398,53 @@ class DocumentValidationService:
             }
             extra["needs_review"] = True
         document.extra_fields = extra
+
+    @classmethod
+    def _match_supplier_account(cls, db: Session, document: InvoiceDocument) -> None:
+        """
+        Fuzzy-matches detected_seller_name / seller_name against known CRM supplier records
+        and proposes a correction in extra_fields['suggested_seller_match'] without overwriting.
+        """
+        extra = dict(document.extra_fields or {})
+        raw_seller = (extra.get("detected_seller_name") or document.seller_name or "").strip()
+        if len(raw_seller) < 3:
+            return
+
+        # Known CRM supplier records (organization supplier + active distributors)
+        known_suppliers: List[Tuple[str, str]] = [
+            ("Navigen Pharm", "شركة نافيجين"),
+        ]
+        for dist in db.query(Distributor).filter(Distributor.is_active.is_(True)).all():
+            if dist.name or dist.name_ar:
+                known_suppliers.append((dist.name or dist.name_ar or "", dist.name_ar or dist.name or ""))
+
+        s_norm = _arabic_label_normalize(raw_seller).lower().strip()
+        best_label: Optional[str] = None
+        best_score = 0.0
+        for en_name, ar_name in known_suppliers:
+            for cand in filter(None, [ar_name, en_name]):
+                c_norm = _arabic_label_normalize(cand).lower().strip()
+                if not c_norm:
+                    continue
+                s_sort = fuzz.token_sort_ratio(s_norm, c_norm) / 100.0
+                s_set = fuzz.token_set_ratio(s_norm, c_norm) / 100.0
+                s_part = (fuzz.partial_ratio(c_norm, s_norm) / 100.0) * 0.92
+                score = max(0.6 * s_sort + 0.4 * s_set, s_part)
+                if len(c_norm) >= 5 and (c_norm in s_norm or s_norm in c_norm):
+                    score = max(score, 0.90)
+                if score > best_score:
+                    best_score = score
+                    best_label = ar_name or en_name
+
+        from app.core.config import settings
+        sugg_th = settings.OCR_MATCH_SUGGEST_THRESHOLD / 100.0
+        if best_score >= sugg_th and best_label:
+            extra["suggested_seller_match"] = {
+                "raw_ocr_value": raw_seller,
+                "suggested_value": best_label,
+                "score": round(best_score * 100.0, 2),
+            }
+            document.extra_fields = extra
 
     @classmethod
     def _match_employee(cls, db: Session, document: InvoiceDocument) -> None:
@@ -407,6 +502,9 @@ class DocumentValidationService:
         prod_by_code = {p.code.lower(): p for p in active_products if p.code}
 
         for line in lines:
+            ln_ex = dict(line.extra_fields or {})
+            if line.matched_product_id and (line.is_manually_corrected or ln_ex.get("manually_matched")):
+                continue
             if line.matched_product_id:
                 continue
 
@@ -416,70 +514,80 @@ class DocumentValidationService:
                 line.match_confidence = Decimal("99.00")
                 continue
 
-            # 2. Match description similarity (Arabic/English normalized)
+            # 2. Match description similarity (Arabic/English normalized, ignoring bare integers)
             desc_raw = line.product_name or line.description or ""
-            desc = _arabic_label_normalize(normalize_text_numerals(desc_raw)).lower().strip()
+            desc = _arabic_label_normalize(_strip_bare_integers(desc_raw)).lower().strip()
             if not desc:
                 continue
 
-            best_match: Optional[Product] = None
-            best_score = 0.0
-            second_valid_score = 0.0
-            best_nums_equal = False
-            desc_nums = _extract_numeric_tokens(desc_raw)
+            line_strengths = _extract_strength_tokens(desc_raw)
+            scored_candidates: List[Tuple[Product, float, bool]] = []
 
             for p in active_products:
                 names = [p.name]
                 if p.name_ar:
                     names.append(p.name_ar)
+                prod_strengths = _extract_strength_tokens(
+                    " ".join(filter(None, [p.name, p.name_ar, p.strength]))
+                )
+                # Product with no strength must not require one from the line
+                strength_conflict = bool(line_strengths and prod_strengths and line_strengths != prod_strengths)
 
                 prod_best = 0.0
-                prod_nums_eq = False
                 for raw_name in names:
-                    name = _arabic_label_normalize(normalize_text_numerals(raw_name)).lower().strip()
+                    name = _arabic_label_normalize(_strip_bare_integers(raw_name)).lower().strip()
                     if not name:
                         continue
                     score = (
                         0.6 * fuzz.token_sort_ratio(desc, name)
                         + 0.4 * fuzz.token_set_ratio(desc, name)
                     )
-                    nums_eq = desc_nums == _extract_numeric_tokens(raw_name)
                     if score > prod_best:
                         prod_best = score
-                        prod_nums_eq = nums_eq
+                if prod_best > 0.0:
+                    scored_candidates.append((p, prod_best, strength_conflict))
 
-                if prod_best > best_score:
-                    if best_nums_equal:
-                        second_valid_score = best_score
-                    best_score = prod_best
-                    best_match = p
-                    best_nums_equal = prod_nums_eq
-                elif prod_nums_eq and prod_best > second_valid_score:
-                    second_valid_score = prod_best
+            scored_candidates.sort(key=lambda item: item[1], reverse=True)
+            best_match, best_score, best_conflict = scored_candidates[0] if scored_candidates else (None, 0.0, False)
 
-            from app.core.config import settings
-            auto_th = settings.OCR_MATCH_AUTO_THRESHOLD
-            sugg_th = settings.OCR_MATCH_SUGGEST_THRESHOLD
-            margin_ok = (second_valid_score == 0.0) or ((best_score - second_valid_score) >= settings.OCR_MATCH_MARGIN)
-            ln_ex = dict(line.extra_fields or {})
-
-            if best_match and best_score >= auto_th and best_nums_equal and margin_ok:
+            if best_match and best_score >= 85.0 and not best_conflict:
                 line.matched_product_id = best_match.id
                 line.match_confidence = Decimal(str(round(best_score, 2)))
+                ln_ex.pop("suggested_product_match", None)
+                ln_ex.pop("suggested_product_matches", None)
                 ln_ex["product_match"] = {
                     "raw_ocr_value": desc_raw,
                     "corrected_value": best_match.name_ar or best_match.name,
                     "score": round(best_score, 2),
                 }
-            elif best_match and best_score >= sugg_th:
-                reason = (
-                    "numeric_token_mismatch"
-                    if not best_nums_equal
-                    else ("ambiguous_margin" if not margin_ok else "below_auto_threshold")
-                )
+            elif best_match and best_score >= 55.0:
+                top_3 = [
+                    {
+                        "product_id": str(p.id),
+                        "name": p.name,
+                        "name_ar": p.name_ar,
+                        "score": round(s, 2),
+                        "strength_conflict": conflict,
+                    }
+                    for p, s, conflict in scored_candidates[:3]
+                    if s >= 55.0 or conflict
+                ]
+                if not top_3:
+                    top_3 = [
+                        {
+                            "product_id": str(best_match.id),
+                            "name": best_match.name,
+                            "name_ar": best_match.name_ar,
+                            "score": round(best_score, 2),
+                            "strength_conflict": best_conflict,
+                        }
+                    ]
+                reason = "strength_conflict" if best_conflict else "suggestion_band"
+                sug_name = best_match.name_ar or best_match.name
+                ln_ex["suggested_product_matches"] = top_3
                 ln_ex["suggested_product_match"] = {
                     "raw_ocr_value": desc_raw,
-                    "suggested_value": best_match.name_ar or best_match.name,
+                    "suggested_value": sug_name,
                     "matched_product_id": str(best_match.id),
                     "score": round(best_score, 2),
                     "reason": reason,
@@ -489,6 +597,10 @@ class DocumentValidationService:
                     doc_ex["suggested_product_match"] = True
                     doc_ex["needs_review"] = True
                     document.extra_fields = doc_ex
+            else:
+                ln_ex.pop("suggested_product_match", None)
+                ln_ex.pop("suggested_product_matches", None)
+
             if line.matched_product_id is None:
                 ln_ex.setdefault("cell_warnings", {})["product_name"] = "Product name not confidently matched to catalog"
                 ln_ex["needs_review"] = True

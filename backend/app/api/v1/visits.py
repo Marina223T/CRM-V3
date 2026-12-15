@@ -17,6 +17,7 @@ from app.schemas.visit import (
     VisitCreate,
     VisitListResponse,
     VisitResponse,
+    VisitStatsResponse,
     VisitUpdate,
 )
 from app.services.visit_service import VisitService
@@ -44,6 +45,14 @@ def list_visits(
         page=page, page_size=page_size,
     )
     return {"items": items, "total": total, "page": page, "page_size": page_size}
+
+
+@router.get("/stats", response_model=VisitStatsResponse)
+def get_visit_stats(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return VisitService.get_visit_stats(db, current_user)
 
 
 @router.post("", response_model=VisitResponse, status_code=status.HTTP_201_CREATED)

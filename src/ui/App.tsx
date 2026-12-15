@@ -42,23 +42,28 @@ import ReportsPage from '@/ui/pages/reports'
 import ProfilePage from '@/ui/pages/profile'
 import { AuthProvider, useAuth, canAccessPage } from '@/lib/auth'
 import { LanguageProvider, useT } from '@/lib/i18n'
-import { VisitAlarmModal } from '@/ui/design-system/components/VisitAlarmModal'
-import {
-  visitAlarmsStore,
-  dismissVisitAlarm,
-  snoozeVisitAlarm,
-  checkAndTriggerImportantVisitAlarms,
-} from '@/data/mock/visitAlarm'
-import { useStore } from '@/data/mock/store'
+import { GlobalToastHost } from './design-system/components/GlobalToastHost'
+import { installGlobalFetchMutationNotifier } from '@/lib/api/live-client'
+
+installGlobalFetchMutationNotifier()
 
 function AppContent() {
   const { user, role, signOut, isLoading } = useAuth()
   const { t } = useT()
-  const [active, setActive] = useState('Home')
+  const [pendingOcrDocId, setPendingOcrDocId] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null
+    return new URLSearchParams(window.location.search).get('ocrDocId')
+  })
+  const [active, setActive] = useState(() => {
+    if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('ocrDocId')) {
+      return 'Invoices & Sell-in'
+    }
+    return 'Home'
+  })
   const [range, setRange] = useState('Month')
   const [overlay, setOverlay] = useState<string | null>(null)
-  const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>('c-1')
-  const [selectedStockProduct, setSelectedStockProduct] = useState<string>('Bevato')
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null)
+  const [selectedStockProduct, setSelectedStockProduct] = useState<string>('')
   const [selectedInvoiceName, setSelectedInvoiceName] = useState<string | null>(null)
   const [notice, setNotice] = useState('')
   const [dark, setDark] = useState(false)
@@ -90,49 +95,24 @@ function AppContent() {
     }
   }, [dark])
 
-  // Visit Alarm state
-  // alarmDismissedIds tracks locally-dismissed alarms (hides modal even before store update propagates)
-  const visitAlarms = useStore(visitAlarmsStore)
-  const [alarmDismissedIds, setAlarmDismissedIds] = useState<Set<string>>(new Set())
-  const [snoozedUntilMap, setSnoozedUntilMap] = useState<Record<string, number>>({})
-
-  const activeAlarm = useMemo(() => {
-    const now = Date.now()
-    return (
-      visitAlarms.find(
-        (a) =>
-          !a.dismissed &&
-          !alarmDismissedIds.has(a.id) &&
-          (!snoozedUntilMap[a.id] || snoozedUntilMap[a.id] <= now),
-      ) || null
-    )
-  }, [visitAlarms, alarmDismissedIds, snoozedUntilMap])
-
-  // Re-check snoozed alarms periodically so they resurface after snooze expires
+  // Purge any leftover demo/mock storage keys on boot
   useEffect(() => {
-    if (Object.keys(snoozedUntilMap).length === 0) return
-    const timer = window.setInterval(() => {
-      setSnoozedUntilMap((prev) => {
-        const now = Date.now()
-        const updated = { ...prev }
-        let changed = false
-        for (const id of Object.keys(updated)) {
-          if (updated[id] <= now) {
-            delete updated[id]
-            changed = true
+    if (typeof window === 'undefined') return
+    try {
+      for (const storage of [window.localStorage, window.sessionStorage]) {
+        const toRemove: string[] = []
+        for (let i = 0; i < storage.length; i++) {
+          const key = storage.key(i)
+          if (key && (key.startsWith('navigen_mock_') || key.startsWith('mock_'))) {
+            toRemove.push(key)
           }
         }
-        return changed ? updated : prev
-      })
-    }, 15000)
-    return () => window.clearInterval(timer)
-  }, [snoozedUntilMap])
-
-  // Check and trigger important alarms on system open / user login
-  useEffect(() => {
-    if (!user) return
-    checkAndTriggerImportantVisitAlarms(user)
-  }, [user])
+        toRemove.forEach((k) => storage.removeItem(k))
+      }
+    } catch {
+      // storage unavailable
+    }
+  }, [])
 
   // Navigation history stack
   type NavEntry = { page: string; filter: string | null; overlay: string | null }
@@ -353,7 +333,9 @@ function AppContent() {
           {(active === 'Invoices & Sell-in' || active === 'Invoices' || active === 'Sell-in') &&
             canAccessPage(active, role, user) && (
               <InvoicesSellInPage
-                initialTab={active === 'Sell-in' ? 'sell-in' : 'invoices'}
+                initialTab={pendingOcrDocId ? 'ocr' : (active === 'Sell-in' ? 'sell-in' : 'invoices')}
+                initialOcrDocId={pendingOcrDocId}
+                onClearInitialOcrDocId={() => setPendingOcrDocId(null)}
                 onAddInvoice={() => open('upload invoice')}
                 onItemInvoice={(invoice) => openInvoiceDetail(invoice.name)}
                 invoiceFilter={pageFilter['Invoices']}
@@ -635,43 +617,6 @@ function AppContent() {
           navigateTo('Visits')
         }}
       />
-
-      {/* Visit Alarm Modal */}
-      <VisitAlarmModal
-        alarm={activeAlarm}
-        isOpen={Boolean(activeAlarm)}
-        onClose={() => {
-          // X button / backdrop: locally dismiss so modal doesn't immediately reopen
-          if (activeAlarm) {
-            dismissVisitAlarm(activeAlarm.id)
-            setAlarmDismissedIds((prev) => new Set([...prev, activeAlarm.id]))
-          }
-        }}
-        onDismiss={(alarmId) => {
-          dismissVisitAlarm(alarmId)
-          setAlarmDismissedIds((prev) => new Set([...prev, alarmId]))
-        }}
-        onSnooze={(alarmId, minutes = 15) => {
-          snoozeVisitAlarm(alarmId, minutes)
-          setSnoozedUntilMap((prev) => ({
-            ...prev,
-            [alarmId]: Date.now() + minutes * 60 * 1000,
-          }))
-        }}
-        onNavigateToCalendar={() => {
-          setActive('Visit plan')
-          if (activeAlarm) {
-            setAlarmDismissedIds((prev) => new Set([...prev, activeAlarm.id]))
-          }
-        }}
-        onNavigateToCustomer={(customerId) => {
-          setSelectedCustomerId(customerId)
-          open('doctor profile')
-          if (activeAlarm) {
-            setAlarmDismissedIds((prev) => new Set([...prev, activeAlarm.id]))
-          }
-        }}
-      />
     </div>
   )
 }
@@ -681,6 +626,7 @@ export default function App() {
     <LanguageProvider>
       <AuthProvider>
         <AppContent />
+        <GlobalToastHost />
       </AuthProvider>
     </LanguageProvider>
   )
