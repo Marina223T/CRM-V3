@@ -53,6 +53,7 @@ ocr-lab/**/*.log
 # Local PostgreSQL backups (contain PII)
 backend/backups/
 *.dump
+*.sql
 
 # Test artifacts
 test-results/

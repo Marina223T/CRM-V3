@@ -7,6 +7,7 @@ import { useAuth } from '@/lib/auth'
 import { useT } from '@/lib/i18n'
 import { formatCurrency } from '@/lib/format'
 import { sellOutApi, type DistributorRecord, type DistributorWarehouseRecord } from '@/lib/sell-out/sell-out-service'
+import { API_BASE } from '@/lib/api/base-url'
 import { sellInApi } from '@/lib/sell-in/sell-in-service'
 
 interface ProductItem {
@@ -71,7 +72,7 @@ export function CreateSalesOrderDrawer({
       try {
         const [distRes, prodRes] = await Promise.all([
           sellOutApi.listDistributors({ is_active: true, page_size: 100 }),
-          fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api/v1'}/products?page_size=100`, { credentials: 'include' }).then((r) => r.json()),
+          fetch(`${API_BASE}/products?page_size=100`, { credentials: 'include' }).then((r) => r.json()),
         ])
         if (!mounted) return
         setDistributors(Array.isArray(distRes) ? distRes : (distRes as any)?.items || [])

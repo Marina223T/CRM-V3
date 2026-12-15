@@ -26,8 +26,17 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List, Optional, Tuple
 
-import numpy as np
-from PIL import Image, ImageEnhance, ImageOps
+try:
+    import numpy as np
+except ImportError:
+    np = None  # type: ignore[assignment]
+
+try:
+    from PIL import Image, ImageEnhance, ImageOps
+except ImportError:
+    Image = None  # type: ignore[assignment]
+    ImageEnhance = None  # type: ignore[assignment]
+    ImageOps = None  # type: ignore[assignment]
 
 logger = logging.getLogger("navigen.ocr_engine")
 

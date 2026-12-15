@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+﻿import { useEffect, useState } from 'react'
 import { Plus, Trash2 } from 'lucide-react'
 import { Button } from '@/ui/design-system/components/Button'
 import { StandardModal } from '@/ui/design-system/components/Modal'
@@ -14,7 +14,7 @@ import {
 } from '@/lib/visit-plans/visit-plans-service'
 import { emitDataChanged, showErrorToast, showSuccessToast } from '@/lib/feedback/mutation-feedback'
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api/v1'
+import { API_BASE } from '@/lib/api/base-url'
 
 interface ApiHcpOption {
   id: string

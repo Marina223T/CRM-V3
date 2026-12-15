@@ -7,6 +7,7 @@ import { StatusPill } from '@/ui/design-system/components/StatusPill'
 import { useAuth } from '@/lib/auth'
 import { useT } from '@/lib/i18n'
 import { formatCurrency, formatDate } from '@/lib/format'
+import { API_BASE } from '@/lib/api/base-url'
 import { sellInApi, type SellInOrder } from '@/lib/sell-in/sell-in-service'
 
 const rowStyle: CSSProperties = {
@@ -88,7 +89,7 @@ export function SalesOrderDetailDrawer({
   // Load company warehouses when dispatching
   useEffect(() => {
     if (dispatchOpen) {
-      fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api/v1'}/warehouses?page_size=100`, { credentials: 'include' })
+      fetch(`${API_BASE}/warehouses?page_size=100`, { credentials: 'include' })
         .then((r) => r.json())
         .then((res) => {
           const whs = res.items || []

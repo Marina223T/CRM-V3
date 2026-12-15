@@ -26,11 +26,15 @@ def health_check(db: Session = Depends(get_db)):
         logger.error("Health check: database connectivity failure: %s", exc)
 
     from app.services.email_service import EmailService
-    from app.services.ocr_engine import OCREngine
 
     email_up = EmailService.is_configured()
-    ocr_st = OCREngine.get_selftest_status()
-    ocr_ok = bool(ocr_st.get("ok", True))
+    if settings.OCR_ENABLED:
+        from app.services.ocr_engine import OCREngine
+        ocr_st = OCREngine.get_selftest_status()
+        ocr_ok = bool(ocr_st.get("ok", True))
+    else:
+        ocr_st = {"ok": True, "status": "disabled"}
+        ocr_ok = True
 
     if not db_ok or (settings.EMAIL_REQUIRED and not email_up):
         overall = "degraded"
@@ -67,6 +71,9 @@ def email_health_check():
 @router.get("/health/worker")
 def worker_health_check():
     """Independent health check for the OCR worker subprocess."""
+    if not settings.OCR_ENABLED:
+        return {"status": "disabled", "engine": settings.OCR_ENGINE, "worker_count": 0}
+
     from app.services.invoice_ocr import paddle_worker_adapter
 
     paddle_enabled = settings.PADDLE_TEST_ENABLED or settings.OCR_ENGINE == "paddle"

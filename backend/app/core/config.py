@@ -75,7 +75,11 @@ class Settings(BaseSettings):
     SESSION_IDLE_TIMEOUT_SECONDS: int = 86400  # 24 hours
     SESSION_ABSOLUTE_TIMEOUT_SECONDS: int = 604800  # 7 days
 
+    # Admin Bootstrap (optional first-admin creation on empty DB)
+    ADMIN_BOOTSTRAP_PASSWORD: str = ""
+
     # OCR Pipeline
+    OCR_ENABLED: bool = True
     OCR_ENGINE: Literal["local", "easyocr", "tesseract", "invoice_ocr", "hybrid", "paddle"] = "local"
     OCR_TABLE_PARSER: Literal["legacy", "new"] = "new"
     OCR_REREAD_FLAGGED: bool = True
@@ -112,6 +116,19 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
     )
+
+    @field_validator("DATABASE_URL", mode="before")
+    @classmethod
+    def normalize_database_url(cls, value: str) -> str:
+        """Convert Render-style postgres:// or postgresql:// URLs to SQLAlchemy's psycopg v3 driver."""
+        if not isinstance(value, str):
+            return value
+        url = value.strip()
+        if url.startswith("postgres://"):
+            return "postgresql+psycopg://" + url[len("postgres://"):]
+        if url.startswith("postgresql://"):
+            return "postgresql+psycopg://" + url[len("postgresql://"):]
+        return url
 
     @model_validator(mode="after")
     def validate_ocr_configuration(self) -> "Settings":

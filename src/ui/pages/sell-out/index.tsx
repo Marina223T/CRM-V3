@@ -17,6 +17,7 @@ import {
   AlertCircle,
 } from 'lucide-react'
 import { Button } from '@/ui/design-system/components/Button'
+import { API_BASE } from '@/lib/api/base-url'
 import { EmptyState } from '@/ui/design-system/components/EmptyState'
 import { Toast } from '@/ui/design-system/components/Toast'
 import { SellOutToolbar, type SellOutFiltersState } from './components/SellOutToolbar'
@@ -99,7 +100,7 @@ export default function SellOutPage({
           reporting_month: monthFilter,
         }),
         sellOutApi.listDistributorWarehouses(),
-        fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api/v1'}/products?page_size=100`, {
+        fetch(`${API_BASE}/products?page_size=100`, {
           credentials: 'include',
         })
           .then((r) => (r.ok ? r.json() : { items: [] }))

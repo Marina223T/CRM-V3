@@ -81,9 +81,19 @@ def _check_document_scoping(document: InvoiceDocument, current_user: User, db: S
             )
 
 
+def _ensure_ocr_enabled() -> None:
+    from app.core.config import settings
+    if not settings.OCR_ENABLED:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="OCR is disabled in this environment",
+        )
+
+
 @router.post("/cache/clear")
 def clear_ocr_cache(current_user: User = Depends(get_current_user)):
     """Clears the in-memory OCR result cache (admin only)."""
+    _ensure_ocr_enabled()
     if current_user.role != "admin":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin role required.")
     from app.services.ocr_engine import OCREngine
@@ -101,6 +111,7 @@ async def upload_invoice_document(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    _ensure_ocr_enabled()
     _check_ocr_access(current_user)
 
     file_bytes = await file.read()
@@ -264,6 +275,7 @@ def reprocess_hybrid_ocr(
     reconciles with existing EasyOCR results, and stores metadata in extra_fields['reconciliation'].
     Never auto-approves or creates invoices/Cash-In.
     """
+    _ensure_ocr_enabled()
     _check_ocr_access(current_user)
     if current_user.role not in ("admin", "business_unit_manager"):
         raise HTTPException(status_code=403, detail="Insufficient role for external hybrid OCR.")
@@ -338,6 +350,7 @@ def reprocess_paddle_test(
     current_user: User = Depends(get_current_user),
 ):
     """Test-only isolated PaddleOCR 2.9.1 endpoint (disabled by default)."""
+    _ensure_ocr_enabled()
     _check_ocr_access(current_user)
     if current_user.role != "admin":
         raise HTTPException(status_code=403, detail="Admin role required for PaddleOCR test path.")

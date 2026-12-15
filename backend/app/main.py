@@ -47,7 +47,7 @@ async def lifespan(_app: FastAPI):
     finally:
         db.close()
 
-    if settings.APP_ENV != "test" and settings.OCR_ENGINE in ("local", "easyocr", "paddle"):
+    if settings.OCR_ENABLED and settings.APP_ENV != "test" and settings.OCR_ENGINE in ("local", "easyocr", "paddle"):
         import threading
         from app.services.ocr_engine import OCREngine
         threading.Thread(target=OCREngine.warmup, name="ocr-warmup", daemon=True).start()
@@ -122,6 +122,11 @@ app.include_router(cash_in_router, prefix="/api/v1")
 app.include_router(targets_router, prefix="/api/v1")
 app.include_router(reports_router, prefix="/api/v1")
 app.include_router(ocr_router, prefix="/api/v1")
+
+
+@app.get("/health")
+def liveness_health():
+    return {"status": "ok"}
 
 
 @app.get("/")

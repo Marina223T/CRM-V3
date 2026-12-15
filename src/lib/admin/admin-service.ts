@@ -1,7 +1,7 @@
-import type { User, UserRole, UserPermissions } from '@/lib/auth/types'
+﻿import type { User, UserRole, UserPermissions } from '@/lib/auth/types'
 import { mapBackendUserToFrontend } from '@/lib/auth/auth-service'
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api/v1'
+import { API_BASE } from '@/lib/api/base-url'
 
 /** Read the CSRF token from the non-HttpOnly cookie set by the backend at login. */
 function getCsrfToken(): string | null {

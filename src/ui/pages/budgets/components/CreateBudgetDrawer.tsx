@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+﻿import { useEffect, useState } from 'react'
 import { StandardModal } from '@/ui/design-system/components/Modal'
 import { Button } from '@/ui/design-system/components/Button'
 import { FieldError } from '@/ui/design-system/components/FieldError'
@@ -6,7 +6,7 @@ import { useT } from '@/lib/i18n'
 import { apiCreateBudget, type ApiBudget } from '@/lib/budgets/budgets-service'
 import { emitDataChanged, showErrorToast, showSuccessToast } from '@/lib/feedback/mutation-feedback'
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api/v1'
+import { API_BASE } from '@/lib/api/base-url'
 
 export interface CreateBudgetDrawerProps {
   isOpen: boolean

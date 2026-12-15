@@ -1,0 +1,51 @@
+databases:
+  - name: navigen-test-db
+    databaseName: navigen_test
+    user: navigen
+    region: frankfurt
+    plan: free
+
+services:
+  - type: web
+    name: navigen-test-api
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    region: frankfurt
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: navigen-test-db
+          property: connectionString
+      - key: APP_ENV
+        value: production
+      - key: SECRET_KEY
+        generateValue: true
+      - key: BOOTSTRAP_SECRET
+        generateValue: true
+      - key: FRONTEND_URL
+        value: https://REPLACE_WITH_YOUR_VERCEL_APP.vercel.app
+      - key: CORS_ORIGINS
+        value: '["https://REPLACE_WITH_YOUR_VERCEL_APP.vercel.app"]'
+      - key: OCR_ENABLED
+        value: "false"
+      - key: EMAIL_REQUIRED
+        value: "false"
+      - key: EMAIL_PROVIDER
+        value: smtp
+      - key: EMAIL_FROM
+        value: noreply@navigenpharma.net
+      - key: SMTP_HOST
+        value: ""
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USER
+        value: ""
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: SMTP_TLS
+        value: "true"
+      - key: ADMIN_BOOTSTRAP_PASSWORD
+        sync: false

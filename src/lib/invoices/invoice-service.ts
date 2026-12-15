@@ -1,4 +1,4 @@
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api/v1'
+﻿import { API_BASE } from '@/lib/api/base-url'
 
 function getCsrfToken(): string | null {
   if (typeof document === 'undefined') return null

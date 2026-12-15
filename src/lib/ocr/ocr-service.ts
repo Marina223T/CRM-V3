@@ -3,10 +3,9 @@
  * Real database records only. Zero mock data.
  */
 
-const API_BASE =
-  (typeof process !== 'undefined' && process.env.NEXT_PUBLIC_API_URL
-    ? process.env.NEXT_PUBLIC_API_URL
-    : 'http://localhost:8000/api/v1') + '/ocr'
+import { API_BASE as ROOT_API_BASE } from '@/lib/api/base-url'
+
+const API_BASE = ROOT_API_BASE + '/ocr'
 
 function getCsrfToken(): string | null {
   if (typeof document === 'undefined') return null
