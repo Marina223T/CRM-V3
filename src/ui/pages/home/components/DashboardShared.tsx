@@ -1265,7 +1265,7 @@ export function AreaTrendChartCard({
   title,
   subtitle,
   totalText,
-  growthBadge = '+8.4% vs last period',
+  growthBadge,
   dataPoints,
   labels,
   gradientId = 'trendGrad',
@@ -1279,18 +1279,24 @@ export function AreaTrendChartCard({
   const padLeft = 14
   const padRight = 14
 
-  const min = Math.min(...dataPoints)
-  const max = Math.max(...dataPoints)
+  const hasChartData = dataPoints.length > 1 && dataPoints.some((v) => v > 0)
+  const min = hasChartData ? Math.min(...dataPoints) : 0
+  const max = hasChartData ? Math.max(...dataPoints) : 1
   const range = max - min || 1
 
-  const coords = dataPoints.map((val, idx) => {
-    const x = padLeft + (idx / (dataPoints.length - 1)) * (width - padLeft - padRight)
-    const y = padTop + (1 - (val - min) / range) * (height - padTop - padBottom)
-    return { x, y }
-  })
+  const coords = hasChartData
+    ? dataPoints.map((val, idx) => {
+        const x = padLeft + (idx / (dataPoints.length - 1)) * (width - padLeft - padRight)
+        const y = padTop + (1 - (val - min) / range) * (height - padTop - padBottom)
+        return { x, y }
+      })
+    : []
 
-  const linePath = `M ${coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' L ')}`
-  const areaPath = `${linePath} L ${coords[coords.length - 1].x},${height - padBottom} L ${coords[0].x},${height - padBottom} Z`
+  const linePath = coords.length > 1 ? `M ${coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' L ')}` : ''
+  const areaPath =
+    coords.length > 1
+      ? `${linePath} L ${coords[coords.length - 1].x},${height - padBottom} L ${coords[0].x},${height - padBottom} Z`
+      : ''
 
   return (
     <div
@@ -1319,22 +1325,24 @@ export function AreaTrendChartCard({
 
         <div style={{ textAlign: 'right' }}>
           <div style={{ fontSize: '1.5rem', fontWeight: 800, color: 'var(--heading-text, #0F172A)' }}>{totalText}</div>
-          <span
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '2px',
-              fontSize: '0.72rem',
-              fontWeight: 700,
-              padding: '2px 8px',
-              borderRadius: '99px',
-              background: 'rgba(16, 185, 129, 0.15)',
-              color: 'var(--green-text, #065F46)',
-            }}
-          >
-            <ArrowUpRight style={{ width: '12px', height: '12px' }} />
-            {growthBadge}
-          </span>
+          {growthBadge && (
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '2px',
+                fontSize: '0.72rem',
+                fontWeight: 700,
+                padding: '2px 8px',
+                borderRadius: '99px',
+                background: 'rgba(16, 185, 129, 0.15)',
+                color: 'var(--green-text, #065F46)',
+              }}
+            >
+              <ArrowUpRight style={{ width: '12px', height: '12px' }} />
+              {growthBadge}
+            </span>
+          )}
         </div>
       </div>
 

@@ -1,14 +1,14 @@
 # Real invoice 28731 - field diff (OCR_ENGINE=paddle)
 
 - status: `needs_review`  overall_confidence: `82.00`  pass: `heavy`
-- timings_ms: `{'ocr': 30905, 'total': 60773, 'parse_validate': 11933}`
+- timings_ms: `{'ocr': 11897, 'total': 13894, 'parse_validate': 1990}`
 - validation_errors: `[]`
-- validation_warnings: `['Customer / account was not confidently matched to an active customer record — select the customer before approval.', "Optional employee/contact 'د/شيرين على' is not a Navigen CRM user (preserved for audit; does not block sale approval).", "Order / Invoice number '8731' previously submitted in document DOC-20261216-87336A2F."]`
+- validation_warnings: `['Customer / account was not confidently matched to an active customer record — select the customer before approval.', "Optional employee/contact 'د/شيرين على' is not a Navigen CRM user (preserved for audit; does not block sale approval)."]`
 
 | field | expected | got | result |
 |---|---|---|---|
 | invoice_number (order_number) | `28731` | `8731` | **FAIL** |
-| supplier_name (extra.detected_seller_name) | `شركة نافيجين` | `إسسم السرورد شركة افيجين ت.س 15571` | **FAIL** |
+| supplier_name (extra.detected_seller_name) | `شركة نافيجين` | `إسسم السرورد شركة افيجين ت.س` | **FAIL** |
 | supplier_id (system default) | `NAVIGEN_PHARM` | `NAVIGEN_PHARM` | PASS |
 | supplier_code (extra.supplier_code) | `7782` | `None` | **FAIL** |
 | employee_name | `د/شيرين على` | `د/شيرين على` | PASS |

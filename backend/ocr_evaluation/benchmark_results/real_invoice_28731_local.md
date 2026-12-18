@@ -1,9 +1,9 @@
 # Real invoice 28731 - field diff (OCR_ENGINE=local)
 
 - status: `needs_review`  overall_confidence: `66.64`  pass: `heavy`
-- timings_ms: `{'ocr': 43233, 'total': 47594, 'parse_validate': 4329}`
+- timings_ms: `{'ocr': 35096, 'total': 38602, 'parse_validate': 3495}`
 - validation_errors: `[]`
-- validation_warnings: `["format check: line 1 location '0-34-3' fails format ^[A-Z]-\\d{1,3}-\\d{1,3}$", 'low-confidence critical fields (<80%): order_number(74%), invoice_number(74%), supply_date(67%), invoice_date(67%), buyer_name(69%), total_amount(75%), previous_account_balance(72%), current_account_balance(72%)', 'Customer / account was not confidently matched to an active customer record — select the customer before approval.', "Optional employee/contact 'د/شيرين على' is not a Navigen CRM user (preserved for audit; does not block sale approval).", 'Low OCR confidence (66.64%): Human verification required.']`
+- validation_warnings: `["format check: line 1 location '0-34-3' has invalid location format", 'low-confidence critical fields (<80%): order_number(74%), invoice_number(74%), supply_date(67%), invoice_date(67%), buyer_name(69%), total_amount(75%), previous_account_balance(72%), current_account_balance(72%)', 'Customer / account was not confidently matched to an active customer record — select the customer before approval.', "Optional employee/contact 'د/شيرين على' is not a Navigen CRM user (preserved for audit; does not block sale approval).", 'Low OCR confidence (66.64%): Human verification required.']`
 
 | field | expected | got | result |
 |---|---|---|---|

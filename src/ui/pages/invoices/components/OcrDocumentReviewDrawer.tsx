@@ -1800,7 +1800,7 @@ export function OcrDocumentReviewDrawer({
                             >
                               <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
                                 <span dir="auto">
-                                  <strong>{cand.exact_name}</strong> ({cand.score}%) [{cand.kind}]
+                                  <strong>{cand.exact_name}</strong> · {cand.score >= 85 ? (lang === 'ar' ? 'تطابق عالي' : 'Strong match') : (lang === 'ar' ? 'مطابقة مقترحة' : 'Suggested match')} [{cand.kind}]
                                 </span>
                                 <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
                                   {cand.distributor_name ? `${lang === 'ar' ? 'الموزع' : 'Distributor'}: ${cand.distributor_name} · ` : ''}
@@ -2118,28 +2118,38 @@ export function OcrDocumentReviewDrawer({
                                         {line.product_name || line.description || '—'}
                                       </span>
                                       <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginTop: '4px', flexWrap: 'wrap' }}>
-                                        {line.matched_product_id && line.matched_product_name ? (
-                                          <>
-                                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '2px 8px', borderRadius: '4px', background: 'rgba(16,185,129,0.1)', color: 'var(--emerald, #10b981)', fontSize: '12px', fontWeight: 600 }}>
-                                              <Check size={12} /> {line.matched_product_name}
-                                            </span>
-                                            {(line.is_manually_corrected || line.extra_fields?.manually_matched) && (
-                                              <span style={{ fontSize: '11px', padding: '1px 6px', borderRadius: '999px', background: '#dbeafe', color: '#1d4ed8', fontWeight: 600 }}>
-                                                {lang === 'ar' ? 'تطابق يدوي' : 'Manual'}
+                                        {(() => {
+                                          const matchedCat = line.matched_product_id ? catalogProducts.find((p) => p.id === line.matched_product_id) : undefined
+                                          const resolvedMatchedName = line.matched_product_name || matchedCat?.name_ar || matchedCat?.name || line.extra_fields?.product_match?.corrected_value || null
+                                          return line.matched_product_id && resolvedMatchedName ? (
+                                            <>
+                                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '2px 8px', borderRadius: '4px', background: 'rgba(16,185,129,0.1)', color: 'var(--emerald, #10b981)', fontSize: '12px', fontWeight: 600 }}>
+                                                <Check size={12} /> {resolvedMatchedName}
                                               </span>
-                                            )}
-                                          </>
-                                        ) : (
-                                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '2px 8px', borderRadius: '4px', background: 'rgba(245, 158, 11, 0.14)', color: '#b45309', fontSize: '12px', fontWeight: 600 }}>
-                                            <AlertTriangle size={12} />
-                                            {Array.isArray(line.extra_fields?.suggested_product_matches) && line.extra_fields.suggested_product_matches.length > 0
-                                              ? (lang === 'ar' ? 'مقترح فقط — اختر الصنف قبل الاعتماد (422)' : 'Suggested only — pick product before approve (422)')
-                                              : (lang === 'ar' ? 'غير مطابق — اختر الصنف قبل الاعتماد (422)' : 'Unmatched — pick product before approve (422)')}
-                                          </span>
-                                        )}
-                                        {!(line.batch_number || '').trim() && (
+                                              {(line.is_manually_corrected || line.extra_fields?.manually_matched) && (
+                                                <span style={{ fontSize: '11px', padding: '1px 6px', borderRadius: '999px', background: '#dbeafe', color: '#1d4ed8', fontWeight: 600 }}>
+                                                  {lang === 'ar' ? 'تطابق يدوي' : 'Manual'}
+                                                </span>
+                                              )}
+                                            </>
+                                          ) : (
+                                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '2px 8px', borderRadius: '4px', background: 'rgba(245, 158, 11, 0.14)', color: '#b45309', fontSize: '12px', fontWeight: 600 }}>
+                                              <AlertTriangle size={12} />
+                                              {Array.isArray(line.extra_fields?.suggested_product_matches) && line.extra_fields.suggested_product_matches.length > 0
+                                                ? (lang === 'ar' ? 'مقترح فقط — اختر الصنف قبل الاعتماد (422)' : 'Suggested only — pick product before approve (422)')
+                                                : (lang === 'ar' ? 'غير مطابق — اختر الصنف قبل الاعتماد (422)' : 'Unmatched — pick product before approve (422)')}
+                                            </span>
+                                          )
+                                        })()}
+                                        {doc.direction === 'sale' && line.extra_fields?.batch_validation_state === 'no_available_stock' ? (
                                           <span style={{ fontSize: '11px', padding: '2px 7px', borderRadius: '999px', background: 'rgba(239, 68, 68, 0.12)', color: '#ef4444', fontWeight: 600 }}>
-                                            {lang === 'ar' ? 'رقم التشغيلة مفقود — مطلوب قبل اعتماد البيع (422)' : 'Missing batch number — required for sale approval (422)'}
+                                            {lang === 'ar' ? 'لا يوجد رصيد متاح لهذا الصنف في المخزن المحدد' : 'No available stock in selected warehouse'}
+                                          </span>
+                                        ) : doc.direction === 'sale' && !(line.batch_number || '').trim() && (
+                                          <span style={{ fontSize: '11px', padding: '2px 7px', borderRadius: '999px', background: 'rgba(239, 68, 68, 0.12)', color: '#ef4444', fontWeight: 600 }}>
+                                            {Array.isArray(line.extra_fields?.available_batches) && line.extra_fields.available_batches.length > 0
+                                              ? (lang === 'ar' ? 'اختر رقم تشغيلة صالح' : 'Select a valid batch')
+                                              : (lang === 'ar' ? 'رقم التشغيلة مفقود — مطلوب قبل اعتماد البيع' : 'Missing batch number — required for sale approval')}
                                           </span>
                                         )}
                                         {canReview && doc.status !== 'approved' && (
@@ -2148,7 +2158,11 @@ export function OcrDocumentReviewDrawer({
                                             onClick={() => setPickingLineId(pickingLineId === line.id ? null : line.id)}
                                             style={{ fontSize: '11px', padding: '2px 8px', borderRadius: '6px', border: '1px solid var(--border-soft)', background: 'var(--surface-raised)', color: 'var(--heading-text)', cursor: 'pointer', fontWeight: 600 }}
                                           >
-                                            {pickingLineId === line.id ? (lang === 'ar' ? 'إغلاق' : 'Close') : (lang === 'ar' ? 'اختيار الصنف' : 'Pick product')}
+                                            {pickingLineId === line.id
+                                              ? (lang === 'ar' ? 'إغلاق' : 'Close')
+                                              : line.matched_product_id
+                                                ? (lang === 'ar' ? 'تغيير الصنف' : 'Change product')
+                                                : (lang === 'ar' ? 'اختيار الصنف' : 'Pick product')}
                                           </button>
                                         )}
                                         {(line.location || line.extra_fields?.location) && (
@@ -2164,7 +2178,7 @@ export function OcrDocumentReviewDrawer({
                                             <div key={sug.product_id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', padding: '4px 8px', borderRadius: '6px', background: 'rgba(245, 158, 11, 0.08)', border: '1px solid rgba(245, 158, 11, 0.25)', fontSize: '12px' }}>
                                               <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
                                                 <span>
-                                                  <strong>{sug.name_ar || sug.name}</strong> ({sug.score}%)
+                                                  <strong>{sug.name_ar || sug.name}</strong> · {sug.score >= 85 ? (lang === 'ar' ? 'تطابق عالي' : 'Strong match') : (lang === 'ar' ? 'مطابقة مقترحة' : 'Suggested match')}
                                                   {sug.code ? ` · ${sug.code}` : ''}
                                                 </span>
                                                 {(sug.package_size_conflict || sug.dosage_form_conflict || sug.strength_conflict || sug.explanation) && (
@@ -2406,17 +2420,49 @@ export function OcrDocumentReviewDrawer({
                                 {/* 6. التشغيلية */}
                                 <td style={cellStyle('batch_expiry', { padding: '10px 10px', fontFamily: 'monospace', fontSize: '14px' })} onClick={() => !isEditing && canReview && (missingCells.includes('batch_expiry') || cellWarnings.batch_expiry) && setIsEditing(true)}>
                                   {isEditing ? (
-                                    <input
-                                      type="text"
-                                      value={line.batch_number || ''}
-                                      placeholder="Batch"
-                                      onChange={(e) => {
-                                        const n = [...editedLines]
-                                        n[idx] = { ...n[idx], batch_number: e.target.value || null }
-                                        setEditedLines(n)
-                                      }}
-                                      style={{ ...fieldStyle, width: '96px' }}
-                                    />
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                                      {Array.isArray(line.extra_fields?.available_batches) && line.extra_fields.available_batches.length > 0 ? (
+                                        <select
+                                          value={line.batch_number || ''}
+                                          onChange={(e) => {
+                                            const chosen = e.target.value || null
+                                            const avail = line.extra_fields?.available_batches?.find((b: { batch_number: string; expiry_date?: string | null }) => b.batch_number === chosen)
+                                            const n = [...editedLines]
+                                            n[idx] = {
+                                              ...n[idx],
+                                              batch_number: chosen,
+                                              expiry_date: avail?.expiry_date ?? n[idx].expiry_date ?? null,
+                                            }
+                                            setEditedLines(n)
+                                          }}
+                                          style={{ ...fieldStyle, width: '150px', fontSize: '12px' }}
+                                        >
+                                          <option value="">{lang === 'ar' ? 'اختر تشغيلة متاحة...' : 'Select warehouse batch...'}</option>
+                                          {line.extra_fields.available_batches.map((b: { batch_number: string; expiry_date?: string | null; available_qty: number; is_fefo_recommended?: boolean }) => (
+                                            <option key={b.batch_number} value={b.batch_number}>
+                                              {b.batch_number} ({b.available_qty}){b.expiry_date ? ` · ${b.expiry_date}` : ''}{b.is_fefo_recommended ? ' [FEFO]' : ''}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      ) : (
+                                        doc.direction === 'sale' && doc.source_warehouse_id && line.matched_product_id && Array.isArray(line.extra_fields?.available_batches) && (
+                                          <span style={{ fontSize: '11px', color: '#b45309', lineHeight: 1.3 }}>
+                                            {lang === 'ar' ? 'لا يوجد رصيد متاح لهذا الصنف في المخزن المحدد' : 'No available stock in selected warehouse'}
+                                          </span>
+                                        )
+                                      )}
+                                      <input
+                                        type="text"
+                                        value={line.batch_number || ''}
+                                        placeholder="Batch"
+                                        onChange={(e) => {
+                                          const n = [...editedLines]
+                                          n[idx] = { ...n[idx], batch_number: e.target.value || null }
+                                          setEditedLines(n)
+                                        }}
+                                        style={{ ...fieldStyle, width: '110px' }}
+                                      />
+                                    </div>
                                   ) : (
                                     line.batch_number || '—'
                                   )}

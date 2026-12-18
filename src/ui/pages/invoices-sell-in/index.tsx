@@ -15,6 +15,7 @@ import { exportAllConfirmedInvoicesToExcel } from '@/lib/export/excelInvoiceExpo
 import { useT } from '@/lib/i18n'
 
 import { PaidInvoicesView, type PaidInvoiceRecord } from './components/PaidInvoicesView'
+import { sellInApi } from '@/lib/sell-in/sell-in-service'
 import { SellInMetrics } from '@/ui/pages/sell-in/components/SellInMetrics'
 import { SellInTable } from '@/ui/pages/sell-in/components/SellInTable'
 import { CreateSalesOrderDrawer } from '@/ui/pages/sell-in/components/CreateSalesOrderDrawer'
@@ -60,6 +61,27 @@ export default function InvoicesSellInPage({
     () => invoiceApi.getInvoices({ page_size: 100 }),
     ['invoices', 'cash-in', 'sell-in'],
   )
+
+  const {
+    data: sellInBundle,
+    loading: sellInLoading,
+    error: sellInError,
+    reload: reloadSellIn,
+  } = useLiveResource(
+    async () => {
+      const [ordersRes, kpisRes] = await Promise.all([
+        sellInApi.getOrders({ page_size: 100 }),
+        sellInApi.getSummaryKPIs(),
+      ])
+      return { orders: ordersRes.items || [], kpis: kpisRes }
+    },
+    ['sell-in', 'invoices', 'stock'],
+    [],
+    { enabled: activeTab === 'sell-in', errorFallback: 'Failed to connect to primary sales server.' },
+  )
+
+  const sellInOrders = sellInBundle?.orders || []
+  const sellInKpis = sellInBundle?.kpis || null
 
   const [searchQuery, setSearchQuery] = useState('')
   const [viewMode, setViewMode] = useState<'list' | 'cards'>('list')
@@ -604,9 +626,13 @@ export default function InvoicesSellInPage({
       {/* TAB 3: SELL-IN CONTENT */}
       {activeTab === 'sell-in' && (
         <div role="tabpanel" aria-label={t('invoicesSellIn.tabSellIn')}>
-          <SellInMetrics />
+          <SellInMetrics kpis={sellInKpis} />
           <div style={{ marginTop: '24px' }}>
             <SellInTable
+              orders={sellInOrders}
+              loading={sellInLoading}
+              error={sellInError}
+              onRetry={reloadSellIn}
               onSelect={setSelectedOrderId}
               onCreate={() => setCreateOrderOpen(true)}
             />
@@ -635,6 +661,7 @@ export default function InvoicesSellInPage({
           onClose={() => setCreateOrderOpen(false)}
           onSaved={() => {
             setCreateOrderOpen(false)
+            reloadSellIn()
             notify(t('salesOrders.createSuccess'))
           }}
         />
@@ -644,7 +671,10 @@ export default function InvoicesSellInPage({
         <SalesOrderDetailDrawer
           orderId={selectedOrderId}
           onClose={() => setSelectedOrderId(null)}
-          onAction={notify}
+          onAction={(msg) => {
+            reloadSellIn()
+            notify(msg)
+          }}
         />
       )}
 

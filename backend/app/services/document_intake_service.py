@@ -1070,16 +1070,67 @@ class DocumentIntakeService:
                         "mandatory": True,
                         "resolution": f"Select the exact catalog product for line #{ln.line_number}.",
                     })
-                if doc.direction == "sale" and not (ln.batch_number and str(ln.batch_number).strip()):
-                    blockers.append({
-                        "code": "missing_batch",
-                        "requirement": f"Line #{ln.line_number} batch number",
-                        "field": f"line_{ln.line_number}.batch_number",
-                        "line_number": ln.line_number,
-                        "reason": f"Line #{ln.line_number} is missing a batch number required for stock deduction.",
-                        "mandatory": True,
-                        "resolution": f"Enter a valid batch number for line #{ln.line_number}.",
-                    })
+                if doc.direction == "sale":
+                    ln_ex = ln.extra_fields if isinstance(ln.extra_fields, dict) else {}
+                    b_state = ln_ex.get("batch_validation_state")
+                    avail_batches = ln_ex.get("available_batches")
+                    batch_warn = (ln_ex.get("cell_warnings") or {}).get("batch_expiry")
+                    has_batch = bool(ln.batch_number and str(ln.batch_number).strip())
+                    if b_state == "no_available_stock" or (
+                        doc.source_warehouse_id is not None
+                        and ln.matched_product_id is not None
+                        and isinstance(avail_batches, list)
+                        and len(avail_batches) == 0
+                        and not has_batch
+                    ):
+                        blockers.append({
+                            "code": "no_available_stock",
+                            "requirement": f"Line #{ln.line_number} warehouse stock",
+                            "field": f"line_{ln.line_number}.batch_number",
+                            "line_number": ln.line_number,
+                            "reason": f"Line #{ln.line_number} has no available stock in the selected source warehouse.",
+                            "mandatory": True,
+                            "resolution": "Receive stock into the selected warehouse or choose a source warehouse with available batches.",
+                        })
+                    elif b_state == "batch_not_found":
+                        blockers.append({
+                            "code": "invalid_batch",
+                            "requirement": f"Line #{ln.line_number} batch availability",
+                            "field": f"line_{ln.line_number}.batch_number",
+                            "line_number": ln.line_number,
+                            "reason": batch_warn or f"Batch '{ln.batch_number}' for line #{ln.line_number} is not available in the selected source warehouse.",
+                            "mandatory": True,
+                            "resolution": f"Select a valid available batch for line #{ln.line_number}.",
+                        })
+                    elif b_state == "insufficient_stock":
+                        blockers.append({
+                            "code": "insufficient_batch_stock",
+                            "requirement": f"Line #{ln.line_number} batch stock",
+                            "field": f"line_{ln.line_number}.batch_number",
+                            "line_number": ln.line_number,
+                            "reason": batch_warn or f"Insufficient stock in batch '{ln.batch_number}' for line #{ln.line_number}.",
+                            "mandatory": True,
+                            "resolution": f"Select a batch with sufficient available quantity for line #{ln.line_number}.",
+                        })
+                    elif not has_batch:
+                        has_choices = isinstance(avail_batches, list) and len(avail_batches) > 0
+                        blockers.append({
+                            "code": "missing_batch",
+                            "requirement": f"Line #{ln.line_number} batch number",
+                            "field": f"line_{ln.line_number}.batch_number",
+                            "line_number": ln.line_number,
+                            "reason": (
+                                f"Select a valid batch for line #{ln.line_number} from available warehouse stock."
+                                if has_choices
+                                else f"Line #{ln.line_number} is missing a batch number required for stock deduction."
+                            ),
+                            "mandatory": True,
+                            "resolution": (
+                                f"Select a valid batch for line #{ln.line_number}."
+                                if has_choices
+                                else f"Enter a valid batch number for line #{ln.line_number}."
+                            ),
+                        })
 
             if doc.total_amount is not None and not any(b["code"] == "incomplete_line" for b in blockers):
                 sum_gross = sum(

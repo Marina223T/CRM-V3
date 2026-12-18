@@ -279,6 +279,10 @@ def generate_numeric_candidates(raw: Optional[str]) -> List[Tuple[str, Decimal]]
                 raw_forms.append(("decimal_merged_pair", f"{p0}.{p1}"))
         # 2. Space-stripped form
         raw_forms.append(("space_stripped", re.sub(r"\s+", "", s)))
+        # 3. Individual whitespace-separated tokens (never guessed unless arithmetic reconciles)
+        for p in pieces:
+            if re.search(r"\d", p):
+                raw_forms.append(("split_token", p))
 
     out: List[Tuple[str, Decimal]] = []
     seen: set[Decimal] = set()

@@ -807,7 +807,11 @@ export function AdminDashboard({
           isPositive={(revKpi?.growth_pct ?? 0) >= 0}
           variant="blue"
           icon={TrendingUp}
-          sparkline={[42, 58, 65, 78, 88, 98, 108]}
+          sparkline={
+            revenueTrendPoints.length > 1 && revenueTrendPoints.some((v) => v > 0)
+              ? revenueTrendPoints
+              : undefined
+          }
           onClick={() =>
             onNavigateWithFilter ? onNavigateWithFilter('Reports', { filter: 'sales-performance' }) : setActive('Reports')
           }
@@ -830,7 +834,6 @@ export function AdminDashboard({
           isPositive={(sellOutKpi?.growth_pct ?? 0) >= 0}
           variant="purple"
           icon={Package}
-          sparkline={[30, 45, 60, 72, 85, 95]}
           onClick={() =>
             onNavigateWithFilter ? onNavigateWithFilter('Reports', { filter: 'sales-distribution' }) : setActive('Reports')
           }
@@ -853,7 +856,6 @@ export function AdminDashboard({
           isPositive={(cashKpi?.growth_pct ?? 0) >= 0}
           variant="green"
           icon={DollarSign}
-          sparkline={[50, 62, 70, 75, 84, 92]}
           onClick={() => setActive('Cash In')}
         />
 
@@ -866,11 +868,8 @@ export function AdminDashboard({
               ? `${dashboardData?.doctor_frequency?.total_completed_doctor_visits ?? 0} زيارة لـ ${dashboardData?.doctor_frequency?.distinct_doctors_visited ?? 0} طبيب`
               : `${dashboardData?.doctor_frequency?.total_completed_doctor_visits ?? 0} calls to ${dashboardData?.doctor_frequency?.distinct_doctors_visited ?? 0} HCPs`
           }
-          trend="+5.2%"
-          isPositive={true}
           variant="teal"
           icon={CalendarCheck}
-          sparkline={[70, 75, 80, 85, 89, 93]}
           onClick={() =>
             onNavigateWithFilter ? onNavigateWithFilter('Reports', { filter: 'visits-medical' }) : setActive('Reports')
           }
@@ -927,7 +926,7 @@ export function AdminDashboard({
             growthBadge={
               revKpi?.growth_pct != null
                 ? `${revKpi.growth_pct >= 0 ? '+' : ''}${revKpi.growth_pct}% vs baseline`
-                : '+14.2% vs baseline'
+                : undefined
             }
             dataPoints={revenueTrendPoints}
             labels={trendLabels}

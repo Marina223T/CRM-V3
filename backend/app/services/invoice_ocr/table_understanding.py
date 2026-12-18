@@ -34,7 +34,7 @@ def _norm_ar(text: str) -> str:
 
 
 def _norm_digits(text: str) -> str:
-    trans = str.maketrans("٠١٢٣٤٥٦٧٨٩٫٬", "0123456789.,")
+    trans = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹٫٬", "01234567890123456789.,")
     s = (text or "").translate(trans)
     # Collapse OCR-inserted spaces around decimal/thousands separators (e.g. "25. 00" -> "25.00")
     return re.sub(r"(?<=\d)\s*([.,])\s*(?=\d)", r"\1", s)
@@ -294,7 +294,9 @@ def _check_and_reconcile_row(
     def _row_reconciles(cells_map: Dict[str, List[TableCell]]) -> bool:
         qty_s = " ".join(c.normalized_text for c in cells_map.get("qty", [])) or None
         paid_q, _ = parse_compound_quantity(qty_s)
-        price_s = " ".join(c.normalized_text for c in cells_map.get("unit_price", [])) or None
+        price_s = " ".join(
+            c.normalized_text for c in (cells_map.get("unit_price") or cells_map.get("public_price") or [])
+        ) or None
         tot_s = " ".join(c.normalized_text for c in cells_map.get("total", [])) or None
         disc_s = " ".join(c.normalized_text for c in cells_map.get("discount", [])) or None
         p_dec = _to_dec(price_s)
@@ -422,6 +424,34 @@ def _check_and_reconcile_row(
                                 row.cells[role] = [c_keep]
                                 row.cells["discount"] = [c_disc]
                                 break
+        # If a numeric cell still fails type check because it holds 2+ tokens (e.g. a stray/overflow number
+        # alongside the real value, such as "50 1955"), keep a single token ONLY if it uniquely reconciles
+        # the row arithmetic while all other individual tokens fail reconciliation.
+        cur_val_chk = row.joined_text(role)
+        if (
+            role in ("qty", "unit_price", "public_price", "discount", "total")
+            and cur_val_chk is not None
+            and not _cell_matches_role(role, cur_val_chk)
+            and len(row.cells.get(role, [])) >= 2
+        ):
+            reconciling_toks: List[TableCell] = []
+            dropped_texts: List[str] = []
+            for cand_tok in row.cells[role]:
+                if not _cell_matches_role(role, cand_tok.normalized_text):
+                    dropped_texts.append(cand_tok.normalized_text)
+                    continue
+                trial_cells = {k: list(v) for k, v in row.cells.items()}
+                trial_cells[role] = [cand_tok]
+                if _row_reconciles(trial_cells):
+                    reconciling_toks.append(cand_tok)
+                else:
+                    dropped_texts.append(cand_tok.normalized_text)
+            if len(reconciling_toks) == 1:
+                kept = reconciling_toks[0]
+                kept.assigned_by = f"{kept.assigned_by}|stray_filtered_reconciled"
+                row.cells[role] = [kept]
+                if dropped_texts:
+                    row.cell_warnings[f"{role}_stray_dropped"] = f"Dropped non-reconciling stray token(s) {dropped_texts} in {role}"
         val = row.joined_text(role)
         if val is None or _cell_matches_role(role, val):
             continue

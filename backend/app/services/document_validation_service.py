@@ -272,6 +272,7 @@ class DocumentValidationService:
         cls._match_supplier_account(db, document)
         cls._match_employee(db, document)
         cls._match_products(db, lines, document=document)
+        cls._validate_and_suggest_batches(db, lines, document=document)
 
         if not document.distributor_id and not document.hco_id and not document.distributor_warehouse_id:
             warnings.append(
@@ -373,6 +374,22 @@ class DocumentValidationService:
                         warnings.append(
                             f"Line #{idx} '{line_label}': Extracted total ({line.line_total}) differs from expected calculated total ({expected_tot})."
                         )
+                    elif diff <= Decimal("0.05") and line.quantity > 0:
+                        # Persisted numeric fields are valid and row arithmetic reconciles:
+                        # clear stale numeric parsing warnings while preserving raw_numeric_strings & audit history.
+                        ln_ex = dict(line.extra_fields or {})
+                        cw = dict(ln_ex.get("cell_warnings") or {})
+                        changed_cw = False
+                        for num_role in ("qty", "unit_price", "public_price", "discount", "total"):
+                            if num_role in cw:
+                                cw.pop(num_role, None)
+                                changed_cw = True
+                        if changed_cw:
+                            if cw:
+                                ln_ex["cell_warnings"] = cw
+                            else:
+                                ln_ex.pop("cell_warnings", None)
+                            line.extra_fields = ln_ex
                     sum_lines += line.line_total
                 else:
                     incomplete_count += 1
@@ -943,7 +960,14 @@ class DocumentValidationService:
                 )
             )
 
-            if best and (best["exact_code_match"] or best["score"] >= 85.0) and not best_conflict:
+            ambiguous_multi = bool(
+                best
+                and len(ranked) > 1
+                and not best["exact_code_match"]
+                and (ranked[1]["score"] >= 85.0 or (best["score"] - ranked[1]["score"]) < 5.0)
+            )
+
+            if best and (best["exact_code_match"] or best["score"] >= 85.0) and not best_conflict and not ambiguous_multi:
                 line.matched_product_id = uuid.UUID(best["product_id"])
                 line.match_confidence = Decimal(str(best["score"]))
                 ln_ex.pop("suggested_product_match", None)
@@ -954,7 +978,7 @@ class DocumentValidationService:
                     "score": best["score"],
                     "explanation": best["explanation"],
                 }
-            elif best and (best["score"] >= 55.0 or best_conflict):
+            elif best and (best["score"] >= 55.0 or best_conflict or ambiguous_multi):
                 top_candidates = [
                     c
                     for c in ranked[:3]
@@ -963,7 +987,9 @@ class DocumentValidationService:
                     or c["package_size_conflict"]
                     or c["dosage_form_conflict"]
                 ] or [best]
-                if best["package_size_conflict"]:
+                if ambiguous_multi:
+                    reason = "ambiguous_multiple_matches"
+                elif best["package_size_conflict"]:
                     reason = "package_size_conflict"
                 elif best["dosage_form_conflict"]:
                     reason = "dosage_form_conflict"
@@ -999,4 +1025,113 @@ class DocumentValidationService:
                     "Product name not confidently matched to catalog"
                 )
                 ln_ex["needs_review"] = True
+            line.extra_fields = ln_ex
+
+    @classmethod
+    def _validate_and_suggest_batches(
+        cls,
+        db: Session,
+        lines: List[InvoiceDocumentLine],
+        document: Optional[InvoiceDocument] = None,
+    ) -> None:
+        """
+        Validates printed batch numbers against active, non-expired warehouse inventory
+        and attaches FEFO-ordered available_batches for manual selection without ever
+        inventing or silently substituting a batch.
+        """
+        if document is None or not getattr(document, "source_warehouse_id", None):
+            for line in lines:
+                ln_ex = dict(line.extra_fields or {})
+                if "available_batches" in ln_ex:
+                    ln_ex.pop("available_batches", None)
+                    line.extra_fields = ln_ex
+            return
+
+        from datetime import date
+        from app.models.inventory import Batch, StockBalance
+
+        wh_id = document.source_warehouse_id
+        today = date.today()
+        is_sale = (getattr(document, "direction", None) or "").lower() == "sale"
+
+        for line in lines:
+            ln_ex = dict(line.extra_fields or {})
+            cell_warnings = dict(ln_ex.get("cell_warnings") or {})
+            if not line.matched_product_id:
+                ln_ex.pop("available_batches", None)
+                line.extra_fields = ln_ex
+                continue
+
+            rows = (
+                db.query(StockBalance, Batch)
+                .join(Batch, StockBalance.batch_id == Batch.id)
+                .filter(
+                    StockBalance.warehouse_id == wh_id,
+                    StockBalance.product_id == line.matched_product_id,
+                    StockBalance.batch_id.isnot(None),
+                    Batch.status == "healthy",
+                )
+                .order_by(Batch.expiry_date.asc().nullslast(), Batch.batch_number.asc())
+                .all()
+            )
+            avail_list: List[Dict[str, Any]] = []
+            for sb, b in rows:
+                if b.expiry_date is not None and b.expiry_date < today:
+                    continue
+                avail = (sb.quantity or Decimal("0")) - (sb.reserved_quantity or Decimal("0"))
+                if avail <= 0:
+                    continue
+                avail_list.append(
+                    {
+                        "batch_number": b.batch_number,
+                        "expiry_date": b.expiry_date.isoformat() if b.expiry_date else None,
+                        "available_qty": float(avail),
+                        "is_fefo_recommended": len(avail_list) == 0,
+                    }
+                )
+            ln_ex["available_batches"] = avail_list
+
+            printed_batch = (line.batch_number or "").strip()
+            if is_sale:
+                if not avail_list and not printed_batch:
+                    cell_warnings["batch_expiry"] = (
+                        "No available stock in the selected source warehouse for this product"
+                    )
+                    ln_ex["batch_validation_state"] = "no_available_stock"
+                    ln_ex["needs_review"] = True
+                elif not printed_batch:
+                    cell_warnings["batch_expiry"] = (
+                        "Batch number missing — select an available warehouse batch (FEFO)"
+                    )
+                    ln_ex["batch_validation_state"] = "missing_batch"
+                    ln_ex["needs_review"] = True
+                else:
+                    matched_b = next(
+                        (ab for ab in avail_list if ab["batch_number"].strip().lower() == printed_batch.lower()),
+                        None,
+                    )
+                    req_qty = float(line.quantity or 0)
+                    if matched_b is None:
+                        cell_warnings["batch_expiry"] = (
+                            f"Batch '{printed_batch}' is not available in the selected source warehouse"
+                            if avail_list
+                            else f"No available stock in the selected source warehouse for batch '{printed_batch}'"
+                        )
+                        ln_ex["batch_validation_state"] = "batch_not_found" if avail_list else "no_available_stock"
+                        ln_ex["needs_review"] = True
+                    elif req_qty > 0 and matched_b["available_qty"] < req_qty:
+                        cell_warnings["batch_expiry"] = (
+                            f"Insufficient stock in batch '{printed_batch}' ({matched_b['available_qty']} available, {req_qty} required)"
+                        )
+                        ln_ex["batch_validation_state"] = "insufficient_stock"
+                        ln_ex["needs_review"] = True
+                    else:
+                        ln_ex["batch_validation_state"] = "valid"
+                        if cell_warnings.get("batch_expiry"):
+                            cell_warnings.pop("batch_expiry", None)
+
+            if cell_warnings:
+                ln_ex["cell_warnings"] = cell_warnings
+            else:
+                ln_ex.pop("cell_warnings", None)
             line.extra_fields = ln_ex
