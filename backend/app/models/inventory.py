@@ -58,6 +58,8 @@ class StockBalance(Base):
     # Quantities normalized in base units (Decimal-safe)
     quantity = Column(Numeric(14, 4), nullable=False, default=Decimal("0.0000"), server_default="0.0000")
     reserved_quantity = Column(Numeric(14, 4), nullable=False, default=Decimal("0.0000"), server_default="0.0000")
+    quarantine_quantity = Column(Numeric(14, 4), nullable=False, default=Decimal("0.0000"), server_default="0.0000")
+    damaged_quantity = Column(Numeric(14, 4), nullable=False, default=Decimal("0.0000"), server_default="0.0000")
     
     base_unit = Column(String(50), nullable=False, default="unit", server_default="unit")
     min_threshold = Column(Numeric(14, 4), nullable=False, default=Decimal("0.0000"), server_default="0.0000")
@@ -76,6 +78,8 @@ class StockBalance(Base):
     __table_args__ = (
         CheckConstraint("quantity >= 0", name="chk_stock_balances_quantity_non_negative"),
         CheckConstraint("reserved_quantity >= 0", name="chk_stock_balances_reserved_non_negative"),
+        CheckConstraint("quarantine_quantity >= 0", name="chk_stock_balances_quarantine_non_negative"),
+        CheckConstraint("damaged_quantity >= 0", name="chk_stock_balances_damaged_non_negative"),
         CheckConstraint("quantity >= reserved_quantity", name="chk_stock_balances_available_non_negative"),
         # Unique balance per warehouse, product, and batch (or NULL batch)
         # In PostgreSQL: we create a partial unique index for batch_id IS NULL and batch_id IS NOT NULL
@@ -181,4 +185,72 @@ class WarehouseTransfer(Base):
         Index("uq_warehouse_transfers_number", "transfer_number", unique=True),
         Index("ix_warehouse_transfers_status", "status"),
         Index("ix_warehouse_transfers_created_at", "created_at"),
+    )
+
+
+class RepStockBalance(Base):
+    __tablename__ = "rep_stock_balances"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    rep_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
+    product_id = Column(UUID(as_uuid=True), ForeignKey("products.id", ondelete="RESTRICT"), nullable=False, index=True)
+    batch_id = Column(UUID(as_uuid=True), ForeignKey("batches.id", ondelete="RESTRICT"), nullable=False, index=True)
+
+    quantity = Column(Numeric(14, 4), nullable=False, default=Decimal("0.0000"), server_default="0.0000")
+    reserved_quantity = Column(Numeric(14, 4), nullable=False, default=Decimal("0.0000"), server_default="0.0000")
+    base_unit = Column(String(50), nullable=False, default="unit", server_default="unit")
+    updated_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
+
+    rep = relationship("User", foreign_keys=[rep_id])
+    product = relationship("Product")
+    batch = relationship("Batch")
+
+    __table_args__ = (
+        CheckConstraint("quantity >= 0", name="chk_rep_stock_balances_qty_non_negative"),
+        CheckConstraint("reserved_quantity >= 0", name="chk_rep_stock_balances_res_non_negative"),
+        CheckConstraint("quantity >= reserved_quantity", name="chk_rep_stock_balances_avail_non_negative"),
+        CheckConstraint("quantity = trunc(quantity)", name="chk_rep_stock_balances_qty_integer"),
+        CheckConstraint("reserved_quantity = trunc(reserved_quantity)", name="chk_rep_stock_balances_res_integer"),
+        Index("uq_rep_stock_balance_rep_prod_batch", "rep_id", "product_id", "batch_id", unique=True),
+    )
+
+
+class RepStockAllocation(Base):
+    __tablename__ = "rep_stock_allocations"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    allocation_number = Column(String(50), nullable=False)
+
+    rep_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
+    allocated_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
+    source_warehouse_id = Column(UUID(as_uuid=True), ForeignKey("warehouses.id", ondelete="RESTRICT"), nullable=False, index=True)
+    product_id = Column(UUID(as_uuid=True), ForeignKey("products.id", ondelete="RESTRICT"), nullable=False, index=True)
+    batch_id = Column(UUID(as_uuid=True), ForeignKey("batches.id", ondelete="RESTRICT"), nullable=False, index=True)
+    stock_movement_id = Column(UUID(as_uuid=True), ForeignKey("stock_movements.id", ondelete="RESTRICT"), nullable=False, index=True)
+
+    quantity = Column(Numeric(14, 4), nullable=False)
+    base_unit = Column(String(50), nullable=False, default="unit", server_default="unit")
+    reason = Column(Text, nullable=False)
+    notes = Column(Text, nullable=True)
+    idempotency_key = Column(String(100), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+    rep = relationship("User", foreign_keys=[rep_id])
+    allocated_by = relationship("User", foreign_keys=[allocated_by_id])
+    source_warehouse = relationship("Warehouse", foreign_keys=[source_warehouse_id])
+    product = relationship("Product")
+    batch = relationship("Batch")
+    stock_movement = relationship("StockMovement", foreign_keys=[stock_movement_id])
+
+    __table_args__ = (
+        CheckConstraint("quantity > 0", name="chk_rep_stock_alloc_qty_positive"),
+        CheckConstraint("quantity = trunc(quantity)", name="chk_rep_stock_alloc_qty_integer"),
+        Index("uq_rep_stock_alloc_number", "allocation_number", unique=True),
+        Index("uq_rep_stock_alloc_idempotency", "idempotency_key", unique=True, postgresql_where=(idempotency_key.is_not(None))),
+        Index("ix_rep_stock_alloc_created_at", "created_at"),
     )

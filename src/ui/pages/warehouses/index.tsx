@@ -23,7 +23,7 @@ import { WarehouseDetailDrawer } from './components/WarehouseDetailDrawer'
 import { WarehouseFormDrawer } from './components/WarehouseFormDrawer'
 import { warehouseClient, type WarehouseItem } from '@/lib/inventory/inventory-service'
 import { useLiveResource } from '@/lib/hooks/use-live-resource'
-import { showSuccessToast } from '@/lib/feedback/mutation-feedback'
+import { showSuccessToast, emitDataChanged } from '@/lib/feedback/mutation-feedback'
 import { useT } from '@/lib/i18n'
 import type { UserRole } from '@/lib/auth/types'
 import type { Warehouse } from '@/types/domain'
@@ -191,6 +191,7 @@ export default function WarehousesPage({
       setIsFormOpen(false)
       setEditingWarehouse(null)
       fetchWarehouses()
+      emitDataChanged('warehouses', 'stock', 'dashboard')
     } catch (err: any) {
       showToast(err.message || 'Error saving warehouse')
     }

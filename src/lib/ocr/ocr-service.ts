@@ -1,5 +1,5 @@
 /**
- * Phase 2K — Production OCR & Telegram Integration API Client
+ * Phase 2K — Production OCR Integration API Client
  * Real database records only. Zero mock data.
  */
 
@@ -76,6 +76,53 @@ export interface InvoiceReviewLogRecord {
   created_at: string
 }
 
+export interface ApprovalValidationBlocker {
+  code: string
+  requirement: string
+  field: string
+  line_number?: number | null
+  reason: string
+  mandatory: boolean
+  resolution: string
+}
+
+export interface ApprovalValidationResult {
+  can_approve: boolean
+  blockers: ApprovalValidationBlocker[]
+  warnings: ApprovalValidationBlocker[]
+}
+
+export interface RankedCustomerCandidate {
+  id: string
+  kind: 'distributor' | 'distributor_warehouse' | 'hco'
+  exact_name: string
+  name: string
+  name_ar?: string | null
+  distributor_id?: string | null
+  distributor_name?: string | null
+  warehouse_id?: string | null
+  warehouse_name?: string | null
+  hco_type?: string | null
+  score: number
+  explanation: string
+}
+
+export interface RankedProductCandidate {
+  product_id: string
+  code?: string | null
+  name: string
+  name_ar?: string | null
+  dosage_form?: string | null
+  strength?: string | null
+  standard_pack?: string | null
+  score: number
+  exact_code_match?: boolean
+  strength_conflict?: boolean
+  package_size_conflict?: boolean
+  dosage_form_conflict?: boolean
+  explanation: string
+}
+
 export interface InvoiceDocumentRecord {
   id: string
   document_number: string
@@ -83,7 +130,7 @@ export interface InvoiceDocumentRecord {
   file_size_bytes: number
   mime_type: string
   page_count: number
-  source: 'website' | 'telegram' | string
+  source: 'website' | string
   status: 'uploaded' | 'queued' | 'processing' | 'extracted' | 'needs_review' | 'approved' | 'rejected' | 'failed' | string
   direction?: 'sale' | 'purchase' | null
   source_warehouse_id?: string | null
@@ -125,6 +172,7 @@ export interface InvoiceDocumentRecord {
   distributor_id: string | null
   distributor_name: string | null
   created_draft_invoice_id: string | null
+  created_draft_invoice_status?: string | null
   overall_confidence: number | null
   validation_errors: string[]
   validation_warnings: string[]
@@ -143,12 +191,7 @@ export interface InvoiceDocumentRecord {
   lines?: InvoiceDocumentLineRecord[]
   jobs?: OCRJobRecord[]
   review_logs?: InvoiceReviewLogRecord[]
-}
-
-export interface TelegramLinkTokenResponse {
-  linking_token: string
-  expires_at: string
-  bot_username: string | null
+  approval_validation?: ApprovalValidationResult | null
 }
 
 export class DuplicateDocumentError extends Error {
@@ -361,6 +404,27 @@ export const ocrApi = {
     return res.json()
   },
 
+  async getCustomerCandidates(
+    documentId: string,
+    query?: string
+  ): Promise<{ raw_ocr_customer: string | null; candidates: RankedCustomerCandidate[] }> {
+    const qs = query !== undefined ? `?query=${encodeURIComponent(query)}` : ''
+    const res = await csrfFetch(`${API_BASE}/documents/${documentId}/customer-candidates${qs}`)
+    if (!res.ok) return { raw_ocr_customer: null, candidates: [] }
+    return res.json()
+  },
+
+  async getProductCandidates(
+    documentId: string,
+    lineId: string,
+    query?: string
+  ): Promise<{ raw_ocr_description: string | null; candidates: RankedProductCandidate[] }> {
+    const qs = query !== undefined ? `?query=${encodeURIComponent(query)}` : ''
+    const res = await csrfFetch(`${API_BASE}/documents/${documentId}/lines/${lineId}/product-candidates${qs}`)
+    if (!res.ok) return { raw_ocr_description: null, candidates: [] }
+    return res.json()
+  },
+
   /**
    * Explicitly convert an approved OCR document to a Navigen Draft Invoice.
    */
@@ -390,16 +454,42 @@ export const ocrApi = {
   },
 
   /**
-   * Generate a secure, 15-minute single-use token to link a Telegram account.
+   * Confirm OCR review and create a commercial Invoice in 'draft' (Pending Approval) status.
+   * Idempotent on repeated clicks; never silently approves/issues the invoice.
    */
-  async generateTelegramLinkToken(): Promise<TelegramLinkTokenResponse> {
-    const res = await csrfFetch(`${API_BASE}/telegram/generate-link-token`, {
+  async confirmInvoice(
+    documentId: string,
+    updates?: Record<string, any>
+  ): Promise<{
+    status: string
+    already_created: boolean
+    invoice_id: string
+    invoice_number: string
+    invoice_status: string
+    document_id: string
+    document_status: string
+    message: string
+  }> {
+    const res = await csrfFetch(`${API_BASE}/documents/${documentId}/confirm-invoice`, {
       method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ updates: updates || null }),
     })
 
     if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: 'Failed to generate link token.' }))
-      throw new Error(err.detail || 'Failed to generate link token')
+      const err = await res.json().catch(() => ({ detail: 'Failed to confirm OCR invoice.' }))
+      throw new Error(err.detail || 'Failed to confirm OCR invoice')
+    }
+    return res.json()
+  },
+
+  async revalidateDocument(documentId: string): Promise<InvoiceDocumentRecord> {
+    const res = await csrfFetch(`${API_BASE}/documents/${documentId}/revalidate`, {
+      method: 'POST',
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: 'Failed to revalidate document.' }))
+      throw new Error(err.detail || 'Failed to revalidate document')
     }
     return res.json()
   },
@@ -412,6 +502,8 @@ export function filterLiveOcrMessages(
     hasOrderNumber: boolean
     hasCustomer: boolean
     hasIncompleteLines: boolean
+    hasLineMathMismatch?: boolean
+    lineCount?: number
   }
 ): string[] {
   return (messages || []).filter((msg) => {
@@ -426,6 +518,12 @@ export function filterLiveOcrMessages(
       return false
     }
     if (!state.hasIncompleteLines && low.includes('incomplete numeric fields')) {
+      return false
+    }
+    if (
+      (state.hasLineMathMismatch === false || state.lineCount === 0) &&
+      /^line\s+\d+:\s*qty\*price/i.test(low)
+    ) {
       return false
     }
     return true

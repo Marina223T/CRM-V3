@@ -1,5 +1,5 @@
 import { useState, useRef } from 'react'
-import { Plus, Building2, Stethoscope, Phone, Mail, MapPin, Calendar, Clock, UserCheck } from 'lucide-react'
+import { Plus, Building2, Stethoscope, Phone, Mail, MapPin, Calendar, Clock, UserCheck, FileText } from 'lucide-react'
 import { Button } from '@/ui/design-system/components/Button'
 import { StandardModal } from '@/ui/design-system/components/Modal'
 import { Toast } from '@/ui/design-system/components/Toast'
@@ -11,8 +11,9 @@ import type { Customer, StoredVisit } from '@/types/domain'
 import { useLiveResource } from '@/lib/hooks/use-live-resource'
 import { crmService } from '@/lib/crm/crm-service'
 import { visitService } from '@/lib/visits/visit-service'
+import { invoiceApi, type InvoiceRecord } from '@/lib/invoices/invoice-service'
 import { useT } from '@/lib/i18n'
-import { formatDate } from '@/lib/format'
+import { formatDate, formatCurrency } from '@/lib/format'
 
 export interface DoctorProfilePageProps {
   customerId?: string | null
@@ -118,6 +119,21 @@ export default function DoctorProfilePage({
     allCustomers.find((c) => !c.deleted_at) ||
     allCustomers[0]
 
+  const isHco = customer?.clientCategory === 'hco' || customer?.type === 'pharmacy'
+  const canViewFinancials = role !== 'marketing_manager'
+  const activeCustomerId = customer?.id
+
+  const { data: hcoInvoicesRes, loading: hcoInvoicesLoading } = useLiveResource(
+    async () => {
+      if (!activeCustomerId || !isHco || !canViewFinancials) return [] as InvoiceRecord[]
+      const res = await invoiceApi.getInvoices({ hco_id: activeCustomerId, page_size: 20 })
+      return (res.items || []).filter((inv) => inv.status !== 'voided')
+    },
+    ['invoices', 'cash-in'],
+    [activeCustomerId, isHco, canViewFinancials],
+  )
+  const hcoInvoices = hcoInvoicesRes || []
+
   if (!customer) {
     return (
       <StandardModal isOpen title="Customer Profile" kicker={t('doctor.profileKicker')} onClose={onClose} size="lg">
@@ -127,8 +143,6 @@ export default function DoctorProfilePage({
       </StandardModal>
     )
   }
-
-  const isHco = customer.clientCategory === 'hco' || customer.type === 'pharmacy'
 
   // Derive initials
   const cleanName = customer.name.replace(/^(Dr\.|Pharm\.|Doctor)\s*/i, '').trim()
@@ -498,6 +512,49 @@ export default function DoctorProfilePage({
             </p>
           )}
         </div>
+
+        {/* HCO Account Invoices & Receivables (when authorized) */}
+        {isHco && canViewFinancials && (
+          <div style={{ padding: '14px 16px', borderRadius: '10px', backgroundColor: 'var(--surface-raised)', border: '1px solid var(--border-soft)', marginBottom: '16px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
+              <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--heading-text)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <FileText size={15} />
+                {lang === 'ar' ? 'فواتير وأرصدة المؤسسة' : 'Account Invoices & Receivables'}
+              </span>
+              <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--sky, #0284c7)' }}>
+                {lang === 'ar' ? 'الرصيد المستحق:' : 'Outstanding:'}{' '}
+                {formatCurrency(
+                  hcoInvoices
+                    .filter((i) => i.status !== 'draft')
+                    .reduce((s, i) => s + Number(i.remaining_receivable || 0), 0),
+                  'EGP',
+                  lang
+                )}
+              </span>
+            </div>
+            {hcoInvoicesLoading ? (
+              <p style={{ fontSize: '12px', color: 'var(--muted-text)', margin: 0 }}>Loading invoices...</p>
+            ) : hcoInvoices.length === 0 ? (
+              <p style={{ fontSize: '12px', color: 'var(--muted-text)', margin: 0 }}>
+                {lang === 'ar' ? 'لا توجد فواتير مسجلة لهذا الحساب.' : 'No invoices recorded for this HCO account.'}
+              </p>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                {hcoInvoices.slice(0, 5).map((inv) => (
+                  <div key={inv.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12px', padding: '6px 10px', borderRadius: '6px', backgroundColor: 'var(--surface-base)', border: '1px solid var(--border-subtle)' }}>
+                    <div>
+                      <strong>{inv.invoice_number}</strong> · <span style={{ color: 'var(--muted-text)' }}>{inv.issue_date}</span>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                      <StatusPill status={inv.status.charAt(0).toUpperCase() + inv.status.slice(1).replace('_', ' ')} />
+                      <span style={{ fontWeight: 700 }}>{formatCurrency(Number(inv.total_amount || 0), 'EGP', lang)}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Visit History */}
         <DoctorTimeline events={timelineEvents} />

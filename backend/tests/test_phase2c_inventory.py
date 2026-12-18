@@ -388,6 +388,66 @@ class TestPhase2CWarehouseInventory(unittest.TestCase):
         final_avail = Decimal(str(bal_res.json()["items"][0]["available_quantity"]))
         self.assertEqual(final_avail, Decimal("15"))
 
+    def test_08_stock_count_dropdown_apis_and_rbac(self):
+        """Verify Admin sees active products, warehouses, and batch balances; Rep is scoped and cannot adjust."""
+        prod_res = self.client.get("/api/v1/products?active_only=true&page_size=100")
+        self.assertEqual(prod_res.status_code, 200)
+        self.assertTrue(any(p["id"] == str(self.product.id) for p in prod_res.json()["items"]))
+
+        wh_res = self.client.get("/api/v1/warehouses?active_only=true&page_size=100")
+        self.assertEqual(wh_res.status_code, 200)
+        wh_ids = {w["id"] for w in wh_res.json()["items"]}
+        self.assertIn(str(self.wh_main.id), wh_ids)
+        self.assertIn(str(self.wh_alex.id), wh_ids)
+
+        bal_res = self.client.get(
+            f"/api/v1/inventory/balances?product_id={self.product.id}&warehouse_id={self.wh_main.id}&page_size=100"
+        )
+        self.assertEqual(bal_res.status_code, 200)
+        batch_items = [b for b in bal_res.json()["items"] if b.get("batch_id")]
+        self.assertTrue(len(batch_items) >= 1)
+        self.assertGreater(Decimal(str(batch_items[0]["quantity"])), Decimal("0"))
+
+        # Non-admin (rep) cannot see unassigned warehouses or post adjustment
+        rep_user = User(
+            email=f"sc_rep_{uuid.uuid4().hex[:6]}@navigen.com",
+            password_hash=hash_password("RepPass123!"),
+            full_name="SC Rep",
+            role="rep",
+            is_active=True,
+            is_email_verified=True,
+            approval_status="approved",
+        )
+        self.db.add(rep_user)
+        self.db.commit()
+        self.db.refresh(rep_user)
+
+        from app.api.deps import get_current_user
+        app.dependency_overrides[get_current_user] = lambda: rep_user
+        try:
+            rep_client = TestClient(app)
+            rep_wh = rep_client.get("/api/v1/warehouses?active_only=true&page_size=100")
+            self.assertEqual(rep_wh.status_code, 200)
+            self.assertEqual(rep_wh.json()["items"], [])
+
+            rep_bal = rep_client.get(
+                f"/api/v1/inventory/balances?product_id={self.product.id}&warehouse_id={self.wh_alex.id}&page_size=100"
+            )
+            self.assertEqual(rep_bal.status_code, 403)
+
+            rep_adj = rep_client.post(
+                "/api/v1/inventory/movements/adjustment",
+                json={
+                    "product_id": str(self.product.id),
+                    "warehouse_id": str(self.wh_alex.id),
+                    "new_quantity": 0,
+                    "reason": "Unauthorized rep adjustment",
+                },
+            )
+            self.assertEqual(rep_adj.status_code, 403)
+        finally:
+            app.dependency_overrides.pop(get_current_user, None)
+
 
 if __name__ == "__main__":
     unittest.main()

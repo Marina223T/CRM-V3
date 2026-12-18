@@ -23,7 +23,6 @@ export function InvoiceListItem({
   let displayMeta = lang === 'ar' ? (item.meta_ar || item.meta) : item.meta
   if (lang === 'ar' && !item.meta_ar) {
     displayMeta = displayMeta
-      .replace(/Telegram sourced/g, 'عبر تيليجرام')
       .replace(/Web uploaded/g, 'رفع يدوي عبر الويب')
       .replace(/EGP\s*([\d,]+)/g, '$1 ج.م')
   }

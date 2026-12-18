@@ -230,6 +230,7 @@ class InvoiceService:
             "total_amount": cn.total_amount,
             "reason": cn.reason,
             "notes": cn.notes,
+            "rejection_reason": cn.rejection_reason,
             "created_by_id": cn.created_by_id,
             "created_by_name": cn.creator.full_name if cn.creator else None,
             "approved_by_id": cn.approved_by_id,
@@ -630,10 +631,13 @@ class InvoiceService:
         """
         Transition invoice from 'draft' to 'issued'.
         Becomes legally immutable and establishes accounts receivable.
-        Reps cannot issue invoices.
+        Only Administrators can issue commercial invoices.
         """
-        if current_user.role == "rep":
-            raise HTTPException(status_code=403, detail="Medical Representatives cannot issue commercial invoices.")
+        if current_user.role != "admin":
+            raise HTTPException(
+                status_code=403,
+                detail="Only Administrators can issue commercial invoices.",
+            )
 
         inv = db.query(Invoice).filter(Invoice.id == invoice_id).with_for_update().first()
         if not inv:
@@ -644,6 +648,95 @@ class InvoiceService:
                 status_code=400,
                 detail=f"Only draft invoices can be issued (current status: '{inv.status}').",
             )
+
+        if not inv.distributor_id and not inv.hco_id and not inv.distributor_warehouse_id:
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot issue invoice without an assigned Customer / Distributor / Pharmacy HCO account.",
+            )
+
+        if not inv.lines:
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot issue an invoice with no line items.",
+            )
+
+        if inv.total_amount is None or inv.total_amount <= Decimal("0.00"):
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot issue an invoice whose total amount is zero or negative.",
+            )
+
+        if commit and inv.source_ocr_document_id is not None:
+            from app.services.document_intake_service import DocumentIntakeService
+
+            doc = (
+                db.query(InvoiceDocument)
+                .filter(InvoiceDocument.id == inv.source_ocr_document_id)
+                .with_for_update()
+                .first()
+            )
+            if doc is not None:
+                if doc.posted_at is not None:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Document has already been posted.",
+                    )
+                direction = (doc.direction or "sale").lower().strip()
+                now_ocr = datetime.now(timezone.utc)
+                if direction == "sale":
+                    DocumentIntakeService._post_sale_document(
+                        db, doc, list(doc.lines or []), current_user
+                    )
+                elif direction == "purchase":
+                    DocumentIntakeService._sync_linked_draft_invoice(db, doc, lock=True)
+                    InvoiceService.issue_invoice(
+                        db=db,
+                        invoice_id=inv.id,
+                        current_user=current_user,
+                        commit=False,
+                    )
+                    doc.posted_at = now_ocr
+                    doc.posted_by_id = current_user.id
+                    doc.posting_key = f"OCR-PUR-{doc.id}"
+                else:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Unsupported document direction '{doc.direction}' for invoice posting.",
+                    )
+                doc.status = "approved"
+                doc.reviewed_by_id = current_user.id
+                doc.reviewed_at = now_ocr
+                DocumentIntakeService._log_review_action(
+                    db=db,
+                    document_id=doc.id,
+                    action="approved",
+                    actor_id=current_user.id,
+                    notes=f"Invoice '{inv.invoice_number}' approved and posted.",
+                )
+                db.commit()
+                db.refresh(inv)
+                return InvoiceService._enrich_invoice(inv)
+
+        # Validate persisted invoice lines before transitioning status to 'issued'
+        for idx, ln in enumerate(inv.lines, start=1):
+            if ln.invoiced_quantity is None or ln.invoiced_quantity <= Decimal("0"):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Cannot issue invoice: line {idx} has invalid quantity.",
+                )
+            if inv.source_ocr_document_id is not None and ln.product_id is None:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Cannot issue invoice: line {idx} ('{ln.product_name}') is missing a matched catalog product.",
+                )
+            if ln.product_id is not None:
+                prod_exists = db.query(Product.id).filter(Product.id == ln.product_id).first()
+                if not prod_exists:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Cannot issue invoice: line {idx} references a non-existent product.",
+                    )
 
         now = datetime.now(timezone.utc)
         inv.status = "issued"
@@ -658,6 +751,16 @@ class InvoiceService:
             target_type="Invoice",
             target_id=str(inv.id),
             new_value={"invoice_number": inv.invoice_number, "total_amount": str(inv.total_amount)},
+        )
+        from app.services.notification_service import NotificationService
+        NotificationService.notify_users(
+            db, [inv.created_by_id, inv.employee_id], "invoices",
+            title=f"Invoice Issued: {inv.invoice_number}",
+            title_ar=f"تم إصدار الفاتورة: {inv.invoice_number}",
+            message=f"Invoice {inv.invoice_number} (EGP {inv.total_amount}) has been issued.",
+            message_ar=f"تم إصدار الفاتورة {inv.invoice_number} بمبلغ {inv.total_amount} ج.م.",
+            entity_type="invoice", entity_id=str(inv.id), action_page="Invoices & Sell-in",
+            event_key=f"inv-issued-{inv.id}",
         )
         if commit:
             db.commit()
@@ -732,14 +835,48 @@ class InvoiceService:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Cannot delete invoice referenced by credit notes.",
             )
+        from app.models.returns import ReturnRequest
+        if db.query(ReturnRequest).filter(ReturnRequest.invoice_id == inv.id).first():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot delete invoice referenced by physical return requests.",
+            )
 
         inv_number = inv.invoice_number
         inv_id_str = str(inv.id)
 
-        # Detach any linked OCR source document without deleting the OCR document
-        linked_docs = db.query(InvoiceDocument).filter(InvoiceDocument.created_draft_invoice_id == inv.id).all()
-        for doc in linked_docs:
-            doc.created_draft_invoice_id = None
+        # Clean up any delivery allocations referencing this draft's lines
+        line_ids = [ln.id for ln in (inv.lines or [])]
+        if line_ids:
+            db.query(InvoiceDeliveryAllocation).filter(
+                InvoiceDeliveryAllocation.invoice_line_id.in_(line_ids)
+            ).delete(synchronize_session=False)
+
+        # Detach any linked OCR source document without deleting the OCR document or raw audit data
+        linked_docs = (
+            db.query(InvoiceDocument)
+            .filter(
+                or_(
+                    InvoiceDocument.created_draft_invoice_id == inv.id,
+                    InvoiceDocument.id == inv.source_ocr_document_id,
+                )
+            )
+            .all()
+        )
+        if linked_docs:
+            from app.services.document_intake_service import DocumentIntakeService
+            for doc in linked_docs:
+                if doc.created_draft_invoice_id == inv.id:
+                    doc.created_draft_invoice_id = None
+                if doc.status == "confirmed" and doc.posted_at is None:
+                    doc.status = "needs_review"
+                DocumentIntakeService._log_review_action(
+                    db=db,
+                    document_id=doc.id,
+                    action="draft_invoice_deleted",
+                    actor_id=current_user.id,
+                    notes=f"Linked draft invoice '{inv_number}' deleted by user.",
+                )
 
         log_action(
             db=db,
@@ -781,8 +918,11 @@ class InvoiceService:
         Releases delivery allocations so goods can be re-invoiced if legitimate.
         Preserves complete historical audit trail.
         """
-        if current_user.role == "rep":
-            raise HTTPException(status_code=403, detail="Medical Representatives cannot void invoices.")
+        if current_user.role != "admin":
+            raise HTTPException(
+                status_code=403,
+                detail="Only Administrators can void/cancel issued invoices.",
+            )
 
         inv = db.query(Invoice).filter(Invoice.id == invoice_id).with_for_update().first()
         if not inv:
@@ -794,16 +934,32 @@ class InvoiceService:
                 detail=f"Invoice cannot be voided in status '{inv.status}'.",
             )
 
-        # Check if any credit notes exist against this invoice
+        # Check if any active credit notes exist against this invoice
         existing_cn = (
             db.query(CreditNote)
-            .filter(CreditNote.invoice_id == inv.id, CreditNote.status == "approved")
+            .filter(CreditNote.invoice_id == inv.id, CreditNote.status != "voided")
             .first()
         )
         if existing_cn:
             raise HTTPException(
                 status_code=400,
-                detail="Cannot void an invoice that already has active credit notes. Use credit notes instead.",
+                detail="Cannot void an invoice that already has active credit notes. Void the credit note first.",
+            )
+
+        # Check if any active physical return requests exist against this invoice
+        from app.models.returns import ReturnRequest
+        existing_ret = (
+            db.query(ReturnRequest)
+            .filter(
+                ReturnRequest.invoice_id == inv.id,
+                ReturnRequest.status.notin_(("cancelled", "rejected")),
+            )
+            .first()
+        )
+        if existing_ret:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Cannot void invoice referenced by active physical return '{existing_ret.return_number}'.",
             )
 
         # Check if any confirmed payment allocations exist against this invoice
@@ -812,17 +968,100 @@ class InvoiceService:
             .join(CashReceipt, CashReceiptAllocation.receipt_id == CashReceipt.id)
             .filter(
                 CashReceiptAllocation.invoice_id == inv.id,
-                CashReceipt.status == "confirmed",
+                CashReceipt.status != "voided",
             )
             .first()
         )
         if existing_payment:
             raise HTTPException(
                 status_code=400,
-                detail="Cannot void an invoice with confirmed payment allocations. Void the cash receipt first.",
+                detail="Cannot void an invoice with payment allocations. Void the cash receipt first.",
             )
 
         now = datetime.now(timezone.utc)
+
+        # Reverse any stock movements posted by this invoice (OCR-linked Sale posting) via immutable reversal ledger entries
+        if inv.source_ocr_document_id is not None:
+            from app.models.inventory import StockBalance, StockMovement
+            from app.services.document_intake_service import DocumentIntakeService
+
+            doc = (
+                db.query(InvoiceDocument)
+                .filter(InvoiceDocument.id == inv.source_ocr_document_id)
+                .with_for_update()
+                .first()
+            )
+            if doc is not None:
+                if doc.posted_at is not None and doc.posting_key:
+                    posted_movements = (
+                        db.query(StockMovement)
+                        .filter(
+                            StockMovement.reference_number == doc.posting_key,
+                            StockMovement.movement_type == "issue",
+                        )
+                        .all()
+                    )
+                    for sm in posted_movements:
+                        rev_key = f"VOID-INV:{inv.id}:SM:{sm.id}"
+                        if db.query(StockMovement).filter(StockMovement.idempotency_key == rev_key).first():
+                            continue
+                        restore_base = abs(Decimal(str(sm.quantity)))
+                        restore_pkg = abs(Decimal(str(sm.package_quantity)))
+                        sb = (
+                            db.query(StockBalance)
+                            .filter(
+                                StockBalance.warehouse_id == sm.source_warehouse_id,
+                                StockBalance.product_id == sm.product_id,
+                                StockBalance.batch_id == sm.batch_id,
+                            )
+                            .with_for_update()
+                            .first()
+                        )
+                        if sb is None:
+                            sb = StockBalance(
+                                warehouse_id=sm.source_warehouse_id,
+                                product_id=sm.product_id,
+                                batch_id=sm.batch_id,
+                                quantity=restore_base,
+                                reserved_quantity=Decimal("0.0000"),
+                                base_unit=sm.base_unit,
+                            )
+                            db.add(sb)
+                        else:
+                            sb.quantity = Decimal(str(sb.quantity)) + restore_base
+                            sb.updated_at = now
+                        db.add(
+                            StockMovement(
+                                movement_type="reversal",
+                                product_id=sm.product_id,
+                                batch_id=sm.batch_id,
+                                packaging_id=sm.packaging_id,
+                                source_warehouse_id=None,
+                                destination_warehouse_id=sm.source_warehouse_id,
+                                package_quantity=restore_pkg,
+                                quantity=restore_base,
+                                base_unit=sm.base_unit,
+                                reference_number=f"VOID-{inv.invoice_number}",
+                                idempotency_key=rev_key,
+                                reason=f"Invoice {inv.invoice_number} voided: {payload.reason}",
+                                notes=f"Reversal of movement {sm.id} ({doc.posting_key})",
+                                actor_id=current_user.id,
+                                created_at=now,
+                            )
+                        )
+                if doc.created_draft_invoice_id == inv.id:
+                    doc.created_draft_invoice_id = None
+                if doc.status in ("approved", "confirmed"):
+                    doc.status = "rejected"
+                    doc.rejection_reason = f"Linked invoice '{inv.invoice_number}' voided: {payload.reason}"
+                DocumentIntakeService._log_review_action(
+                    db=db,
+                    document_id=doc.id,
+                    action="invoice_voided",
+                    actor_id=current_user.id,
+                    notes=f"Linked invoice '{inv.invoice_number}' voided: {payload.reason}",
+                )
+
         inv.status = "voided"
         inv.voided_by_id = current_user.id
         inv.voided_at = now
@@ -874,6 +1113,20 @@ class InvoiceService:
         if not inv:
             raise HTTPException(status_code=404, detail="Target invoice not found.")
 
+        accessible_reps = _accessible_rep_ids(db, current_user)
+        if accessible_reps is not None:
+            in_scope = (
+                (inv.order is not None and inv.order.rep_id in accessible_reps)
+                or (inv.employee_id is not None and inv.employee_id in accessible_reps)
+                or (inv.created_by_id in accessible_reps)
+                or (inv.created_by_id == current_user.id)
+            )
+            if not in_scope:
+                raise HTTPException(
+                    status_code=403,
+                    detail="You do not have permission to issue a credit note for this invoice.",
+                )
+
         if inv.status not in ("issued", "partially_credited", "partially_paid"):
             raise HTTPException(
                 status_code=400,
@@ -917,8 +1170,18 @@ class InvoiceService:
                 db, inv_line.product_id, inv_line.packaging_id, line_in.credited_package_quantity
             )
 
+            pending_qty = (
+                db.query(func.coalesce(func.sum(CreditNoteLine.credited_quantity), Decimal("0.0000")))
+                .join(CreditNote, CreditNoteLine.credit_note_id == CreditNote.id)
+                .filter(
+                    CreditNoteLine.invoice_line_id == inv_line.id,
+                    CreditNote.status == "pending",
+                )
+                .scalar()
+            ) or Decimal("0.0000")
+
             line_label = inv_line.product.name if inv_line.product else (inv_line.product_name or "Item")
-            rem_q = inv_line.invoiced_quantity - inv_line.credited_quantity
+            rem_q = inv_line.invoiced_quantity - inv_line.credited_quantity - Decimal(str(pending_qty))
             if cred_base_qty > rem_q:
                 raise HTTPException(
                     status_code=400,
@@ -943,9 +1206,6 @@ class InvoiceService:
                         f"({rem_a} EGP) on invoice line for product '{line_label}'."
                     ),
                 )
-
-            inv_line.credited_quantity += cred_base_qty
-            inv_line.credited_amount += line_tot
 
             cn_subtotal += (line_sub - line_disc)
             cn_tax += line_tax
@@ -981,15 +1241,15 @@ class InvoiceService:
             distributor_id=inv.distributor_id,
             issue_date=issue_date,
             currency="EGP",
-            status="approved",
+            status="pending",
             subtotal=cn_subtotal,
             tax_amount=cn_tax,
             total_amount=cn_total,
             reason=payload.reason,
             notes=payload.notes,
             created_by_id=current_user.id,
-            approved_by_id=current_user.id,
-            approved_at=now,
+            approved_by_id=None,
+            approved_at=None,
             idempotency_key=payload.idempotency_key,
             created_at=now,
             updated_at=now,
@@ -998,11 +1258,7 @@ class InvoiceService:
         for cl in cn_lines:
             db.add(cl)
 
-        # Flush to register the credit note before authoritative reconciliation
         db.flush()
-
-        # Update parent invoice financial balance authoritatively
-        FinancialReconciliationService.reconcile_invoice(db, inv.id, for_update=True)
 
         log_action(
             db=db,
@@ -1014,7 +1270,148 @@ class InvoiceService:
                 "credit_note_number": cn.credit_note_number,
                 "invoice_number": inv.invoice_number,
                 "credit_total": str(cn_total),
+                "status": "pending",
             },
+        )
+        db.commit()
+        db.refresh(cn)
+        return InvoiceService._enrich_credit_note(cn)
+
+    @staticmethod
+    def approve_credit_note(
+        db: Session,
+        credit_note_id: uuid.UUID,
+        current_user: User,
+    ) -> Dict[str, Any]:
+        """Admin-only: approve a pending credit note and reconcile parent invoice balances."""
+        if current_user.role != "admin":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only Administrators can approve credit notes.",
+            )
+
+        cn = db.query(CreditNote).filter(CreditNote.id == credit_note_id).with_for_update().first()
+        if not cn:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Credit note not found.")
+        if cn.status != "pending":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Only pending credit notes can be approved (current: '{cn.status}').",
+            )
+
+        inv = db.query(Invoice).filter(Invoice.id == cn.invoice_id).with_for_update().first()
+        if not inv or inv.status not in ("issued", "partially_credited", "partially_paid"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Parent invoice is not eligible for credit note approval.",
+            )
+
+        for cl in cn.lines:
+            inv_line = (
+                db.query(InvoiceLine)
+                .filter(InvoiceLine.id == cl.invoice_line_id)
+                .with_for_update()
+                .first()
+            )
+            if not inv_line:
+                raise HTTPException(status_code=404, detail="Referenced invoice line not found.")
+            rem_q = inv_line.invoiced_quantity - inv_line.credited_quantity
+            if cl.credited_quantity > rem_q + Decimal("0.0001"):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Credited quantity ({cl.credited_quantity}) exceeds remaining creditable quantity ({rem_q}).",
+                )
+            rem_a = inv_line.line_total - inv_line.credited_amount
+            if cl.line_total > rem_a + Decimal("0.01"):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Credited amount ({cl.line_total}) exceeds remaining creditable amount ({rem_a}).",
+                )
+            inv_line.credited_quantity += cl.credited_quantity
+            inv_line.credited_amount += cl.line_total
+
+        FinancialReconciliationService.validate_creditable_amount(db, inv, cn.total_amount)
+
+        now = datetime.now(timezone.utc)
+        cn.status = "approved"
+        cn.approved_by_id = current_user.id
+        cn.approved_at = now
+        cn.updated_at = now
+        db.flush()
+
+        FinancialReconciliationService.reconcile_invoice(db, inv.id, for_update=True)
+
+        log_action(
+            db=db,
+            action="CREDIT_NOTE_APPROVED",
+            actor_id=current_user.id,
+            target_type="CreditNote",
+            target_id=str(cn.id),
+            new_value={"credit_note_number": cn.credit_note_number, "status": "approved"},
+        )
+        from app.services.notification_service import NotificationService
+        NotificationService.notify_users(
+            db, [cn.created_by_id], "returns",
+            title=f"Credit Note Approved: {cn.credit_note_number}",
+            title_ar=f"تم اعتماد إشعار الخصم: {cn.credit_note_number}",
+            message=f"Credit note {cn.credit_note_number} (EGP {cn.total_amount}) has been approved.",
+            message_ar=f"تم اعتماد إشعار الخصم {cn.credit_note_number} بمبلغ {cn.total_amount} ج.م.",
+            entity_type="credit_note", entity_id=str(cn.id), action_page="Returns",
+            event_key=f"cn-approved-{cn.id}",
+        )
+        db.commit()
+        db.refresh(cn)
+        return InvoiceService._enrich_credit_note(cn)
+
+    @staticmethod
+    def reject_credit_note(
+        db: Session,
+        credit_note_id: uuid.UUID,
+        rejection_reason: str,
+        current_user: User,
+    ) -> Dict[str, Any]:
+        """Admin-only: reject a pending credit note without altering invoice receivables."""
+        if current_user.role != "admin":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only Administrators can reject credit notes.",
+            )
+
+        cn = db.query(CreditNote).filter(CreditNote.id == credit_note_id).with_for_update().first()
+        if not cn:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Credit note not found.")
+        if cn.status != "pending":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Only pending credit notes can be rejected (current: '{cn.status}').",
+            )
+
+        now = datetime.now(timezone.utc)
+        cn.status = "rejected"
+        cn.rejection_reason = rejection_reason.strip()
+        cn.approved_by_id = current_user.id
+        cn.approved_at = now
+        cn.updated_at = now
+        db.flush()
+
+        log_action(
+            db=db,
+            action="CREDIT_NOTE_REJECTED",
+            actor_id=current_user.id,
+            target_type="CreditNote",
+            target_id=str(cn.id),
+            new_value={"credit_note_number": cn.credit_note_number, "rejection_reason": cn.rejection_reason},
+        )
+        from app.services.notification_service import NotificationService
+        NotificationService.notify_users(
+            db, [cn.created_by_id], "returns",
+            priority="high",
+            title=f"Credit Note Rejected: {cn.credit_note_number}",
+            title_ar=f"تم رفض إشعار الخصم: {cn.credit_note_number}",
+            message=f"Credit note {cn.credit_note_number} was rejected: {cn.rejection_reason}",
+            message_ar=f"تم رفض إشعار الخصم {cn.credit_note_number}: {cn.rejection_reason}",
+            entity_type="credit_note", entity_id=str(cn.id), action_page="Returns",
+            event_key=f"cn-rejected-{cn.id}",
         )
         db.commit()
         db.refresh(cn)
@@ -1027,6 +1424,7 @@ class InvoiceService:
         db: Session,
         current_user: User,
         distributor_id: Optional[uuid.UUID] = None,
+        hco_id: Optional[uuid.UUID] = None,
         order_id: Optional[uuid.UUID] = None,
         status: Optional[str] = None,
         start_date: Optional[date] = None,
@@ -1061,6 +1459,8 @@ class InvoiceService:
 
         if distributor_id:
             query = query.filter(Invoice.distributor_id == distributor_id)
+        if hco_id:
+            query = query.filter(Invoice.hco_id == hco_id)
         if order_id:
             query = query.filter(Invoice.order_id == order_id)
         if status:
@@ -1072,12 +1472,14 @@ class InvoiceService:
 
         if search and search.strip():
             s = f"%{search.strip().lower()}%"
-            query = query.join(Invoice.distributor).filter(
+            from app.models.hco import HCO
+            query = query.outerjoin(Invoice.distributor).outerjoin(Invoice.hco).filter(
                 or_(
                     func.lower(Invoice.invoice_number).like(s),
                     func.lower(func.coalesce(Invoice.order_number, "")).like(s),
                     func.lower(func.coalesce(Invoice.customer_name, "")).like(s),
-                    func.lower(Distributor.name).like(s),
+                    func.lower(func.coalesce(Distributor.name, "")).like(s),
+                    func.lower(func.coalesce(HCO.name, "")).like(s),
                 )
             )
 
@@ -1089,6 +1491,114 @@ class InvoiceService:
             .all()
         )
         return [InvoiceService._enrich_invoice(inv) for inv in invoices], total
+
+    @staticmethod
+    def list_credit_notes(
+        db: Session,
+        current_user: User,
+        invoice_id: Optional[uuid.UUID] = None,
+        distributor_id: Optional[uuid.UUID] = None,
+        status: Optional[str] = None,
+        start_date: Optional[date] = None,
+        end_date: Optional[date] = None,
+        search: Optional[str] = None,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        query = db.query(CreditNote).options(
+            selectinload(CreditNote.lines).selectinload(CreditNoteLine.product),
+            selectinload(CreditNote.invoice),
+            selectinload(CreditNote.distributor),
+            selectinload(CreditNote.creator),
+            selectinload(CreditNote.approver),
+        )
+
+        accessible_reps = _accessible_rep_ids(db, current_user)
+        if accessible_reps is not None:
+            query = (
+                query.outerjoin(Invoice, CreditNote.invoice_id == Invoice.id)
+                .outerjoin(SellInOrder, Invoice.order_id == SellInOrder.id)
+                .filter(
+                    or_(
+                        SellInOrder.rep_id.in_(accessible_reps),
+                        Invoice.employee_id.in_(accessible_reps),
+                        Invoice.created_by_id.in_(accessible_reps),
+                        Invoice.created_by_id == current_user.id,
+                        CreditNote.created_by_id.in_(accessible_reps),
+                        CreditNote.created_by_id == current_user.id,
+                    )
+                )
+            )
+
+        if invoice_id:
+            query = query.filter(CreditNote.invoice_id == invoice_id)
+        if distributor_id:
+            query = query.filter(CreditNote.distributor_id == distributor_id)
+        if status:
+            query = query.filter(CreditNote.status == status)
+        if start_date:
+            query = query.filter(CreditNote.issue_date >= start_date)
+        if end_date:
+            query = query.filter(CreditNote.issue_date <= end_date)
+
+        if search and search.strip():
+            s = f"%{search.strip().lower()}%"
+            query = query.filter(
+                or_(
+                    func.lower(CreditNote.credit_note_number).like(s),
+                    func.lower(CreditNote.reason).like(s),
+                    CreditNote.invoice.has(func.lower(Invoice.invoice_number).like(s)),
+                    CreditNote.invoice.has(func.lower(func.coalesce(Invoice.customer_name, "")).like(s)),
+                    CreditNote.distributor.has(func.lower(Distributor.name).like(s)),
+                )
+            )
+
+        total = query.count()
+        items = (
+            query.order_by(CreditNote.created_at.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+            .all()
+        )
+        return [InvoiceService._enrich_credit_note(cn) for cn in items], total
+
+    @staticmethod
+    def get_credit_note(db: Session, credit_note_id: uuid.UUID, current_user: User) -> Dict[str, Any]:
+        cn = (
+            db.query(CreditNote)
+            .options(
+                selectinload(CreditNote.lines).selectinload(CreditNoteLine.product),
+                selectinload(CreditNote.invoice).selectinload(Invoice.order),
+                selectinload(CreditNote.distributor),
+                selectinload(CreditNote.creator),
+                selectinload(CreditNote.approver),
+            )
+            .filter(CreditNote.id == credit_note_id)
+            .first()
+        )
+        if not cn:
+            raise HTTPException(status_code=404, detail="Credit note not found.")
+
+        accessible_reps = _accessible_rep_ids(db, current_user)
+        if accessible_reps is not None:
+            inv = cn.invoice
+            in_scope = (
+                (cn.created_by_id in accessible_reps)
+                or (cn.created_by_id == current_user.id)
+                or (
+                    inv is not None
+                    and (
+                        (inv.order is not None and inv.order.rep_id in accessible_reps)
+                        or (inv.employee_id is not None and inv.employee_id in accessible_reps)
+                        or (inv.created_by_id in accessible_reps)
+                        or (inv.created_by_id == current_user.id)
+                    )
+                )
+            )
+            if not in_scope:
+                raise HTTPException(status_code=403, detail="You do not have permission to view this credit note.")
+
+        return InvoiceService._enrich_credit_note(cn)
 
     @staticmethod
     def get_invoice(db: Session, invoice_id: uuid.UUID, current_user: User) -> Dict[str, Any]:
@@ -1149,8 +1659,8 @@ class InvoiceService:
         aging_61_90 = Decimal("0.00")
         aging_over_90 = Decimal("0.00")
 
-        # Group by distributor
-        dist_map: Dict[uuid.UUID, Dict[str, Any]] = {}
+        # Group by counterparty (Distributor or HCO)
+        dist_map: Dict[Tuple[str, uuid.UUID], Dict[str, Any]] = {}
 
         for inv in invoices:
             rem = inv.remaining_receivable
@@ -1176,14 +1686,27 @@ class InvoiceService:
             else:
                 aging_over_90 += rem
 
-            d_id = inv.distributor_id
-            if d_id is None:
+            if inv.distributor_id is not None:
+                cp_type = "distributor"
+                cp_id = inv.distributor_id
+                cp_name = inv.distributor.name if inv.distributor else (inv.customer_name or "Distributor")
+                cp_code = inv.distributor.code if inv.distributor else ""
+            elif inv.hco_id is not None:
+                cp_type = "hco"
+                cp_id = inv.hco_id
+                cp_name = inv.hco.name if inv.hco else (inv.customer_name or "HCO")
+                cp_code = "HCO"
+            else:
                 continue
-            if d_id not in dist_map:
-                dist_map[d_id] = {
-                    "distributor_id": d_id,
-                    "distributor_name": inv.distributor.name if inv.distributor else "Distributor",
-                    "distributor_code": inv.distributor.code if inv.distributor else "",
+
+            agg_key = (cp_type, cp_id)
+            if agg_key not in dist_map:
+                dist_map[agg_key] = {
+                    "distributor_id": cp_id,
+                    "distributor_name": cp_name,
+                    "distributor_code": cp_code,
+                    "counterparty_id": cp_id,
+                    "counterparty_type": cp_type,
                     "total_invoiced_egp": Decimal("0.00"),
                     "total_credited_egp": Decimal("0.00"),
                     "net_receivable_egp": Decimal("0.00"),
@@ -1196,7 +1719,7 @@ class InvoiceService:
                     "bucket_over_90_egp": Decimal("0.00"),
                 }
 
-            entry = dist_map[d_id]
+            entry = dist_map[agg_key]
             entry["total_invoiced_egp"] += inv.total_amount
             entry["total_credited_egp"] += inv.credited_amount
             entry["net_receivable_egp"] += rem

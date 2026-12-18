@@ -277,6 +277,9 @@ export function mapOcrDocumentToFormState(
   if (!matchedCustomer && doc.distributor_id) {
     matchedCustomer = customers.find((c) => c.id === doc.distributor_id)
   }
+  if (!matchedCustomer && doc.hco_id) {
+    matchedCustomer = customers.find((c) => c.id === doc.hco_id)
+  }
   if (!matchedCustomer && rawCustomer) {
     const normCust = normalizeArabicMatch(rawCustomer)
     let bestScore = 0
@@ -316,12 +319,21 @@ export function mapOcrDocumentToFormState(
 
   const resolvedDistId =
     doc.distributor_id ||
-    (matchedCustomer?.kind === 'warehouse' ? matchedCustomer.distributorId || '' : matchedCustomer?.id || '')
+    (matchedCustomer?.kind === 'warehouse'
+      ? matchedCustomer.distributorId || ''
+      : matchedCustomer?.kind === 'distributor'
+      ? matchedCustomer.id || ''
+      : '')
+  const resolvedWarehouseId =
+    doc.distributor_warehouse_id || (matchedCustomer?.kind === 'warehouse' ? matchedCustomer.id || '' : '')
+  const resolvedHcoId =
+    doc.hco_id || (matchedCustomer?.kind === 'hco' ? matchedCustomer.id || '' : '')
+  const hasResolvedCustomer = Boolean(resolvedDistId || resolvedWarehouseId || resolvedHcoId)
 
   const uncertainFields: string[] = []
   if (!orderNumber) uncertainFields.push('orderNumber')
   if (!supplyDate) uncertainFields.push('supplyDate')
-  if (!resolvedDistId) uncertainFields.push('customerName')
+  if (!hasResolvedCustomer) uncertainFields.push('customerName')
   if (doc.total_amount === null || doc.total_amount === undefined) uncertainFields.push('totalAmount')
 
   let duplicateDocumentNumber: string | null = doc.extra_fields?.duplicate_document_number
@@ -350,11 +362,11 @@ export function mapOcrDocumentToFormState(
     employeeId: matchedEmp?.id || doc.employee_id || '',
     employeeName: matchedEmp?.full_name || employeeNameRaw,
     whatsapp,
-    customerName: matchedCustomer?.name || doc.distributor_name || rawCustomer,
+    customerName: String(doc.extra_fields?.raw_ocr_customer_name || rawCustomer || doc.distributor_name || doc.hco_name || ''),
     selectedCustomerId: resolvedDistId,
-    selectedWarehouseId: doc.distributor_warehouse_id || (matchedCustomer?.kind === 'warehouse' ? matchedCustomer.id || '' : ''),
-    selectedHcoId: doc.hco_id || (matchedCustomer?.kind === 'hco' ? matchedCustomer.id || '' : ''),
-    customerMatched: Boolean(resolvedDistId),
+    selectedWarehouseId: resolvedWarehouseId,
+    selectedHcoId: resolvedHcoId,
+    customerMatched: hasResolvedCustomer,
     previousAccountBalance: prevBalRaw !== null && prevBalRaw !== undefined ? Number(prevBalRaw) : null,
     currentAccountBalance: currBalRaw !== null && currBalRaw !== undefined ? Number(currBalRaw) : null,
     currency: doc.currency || 'EGP',

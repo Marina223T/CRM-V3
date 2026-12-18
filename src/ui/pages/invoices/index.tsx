@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useLiveResource } from '@/lib/hooks/use-live-resource'
-import { showErrorToast, showSuccessToast } from '@/lib/feedback/mutation-feedback'
+import { emitDataChanged, showErrorToast, showSuccessToast } from '@/lib/feedback/mutation-feedback'
+import { ISSUE_INVOICE_REFRESH_DOMAINS } from '@/lib/invoices/invoice-issue-helpers'
 import { FileText, Plus, RefreshCw, AlertCircle, Trash2, Eye } from 'lucide-react'
 import { Button } from '@/ui/design-system/components/Button'
 import { StandardModal } from '@/ui/design-system/components/Modal'
@@ -65,6 +66,8 @@ export default function InvoicesPage({
     setActionBanner(null)
     try {
       await invoiceApi.issueInvoice(id)
+      await loadData()
+      emitDataChanged('invoices', 'cash-in')
       if (selectedInvoice && selectedInvoice.id === id) {
         const updated = await invoiceApi.getInvoice(id)
         setSelectedInvoice(updated)
@@ -91,6 +94,7 @@ export default function InvoicesPage({
       setDeleteTarget(null)
       setDeleteReason('')
       await loadData()
+      emitDataChanged(...ISSUE_INVOICE_REFRESH_DOMAINS)
       setActionBanner({ kind: 'success', text: res.message || 'Draft invoice deleted.' })
     } catch (err: any) {
       setActionBanner({ kind: 'error', text: err.message || 'Failed to delete invoice.' })
@@ -318,13 +322,15 @@ export default function InvoicesPage({
 
                 {inv.status === 'draft' && role !== 'rep' && (
                   <>
-                    <Button
-                      variant="primary"
-                      onClick={() => handleIssueInvoice(inv.id)}
-                      loading={issuingId === inv.id}
-                    >
-                      Issue
-                    </Button>
+                    {role === 'admin' && (
+                      <Button
+                        variant="primary"
+                        onClick={() => handleIssueInvoice(inv.id)}
+                        loading={issuingId === inv.id}
+                      >
+                        Issue
+                      </Button>
+                    )}
                     <button
                       type="button"
                       onClick={() => { setDeleteTarget(inv); setDeleteReason('') }}
@@ -388,7 +394,7 @@ export default function InvoicesPage({
                 )}
               </div>
               <div style={{ display: 'flex', gap: '8px' }}>
-                {selectedInvoice.status === 'draft' && role !== 'rep' && (
+                {selectedInvoice.status === 'draft' && role === 'admin' && (
                   <Button variant="primary" onClick={() => handleIssueInvoice(selectedInvoice.id)} loading={issuingId === selectedInvoice.id}>
                     Issue Invoice
                   </Button>
@@ -551,6 +557,7 @@ export default function InvoicesPage({
           onClose={() => setCreateModalOpen(false)}
           onCreated={() => {
             setCreateModalOpen(false)
+            emitDataChanged('invoices', 'sell-in', 'cash-in', 'dashboard', 'reports')
             loadData()
           }}
         />

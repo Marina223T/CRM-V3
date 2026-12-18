@@ -17,10 +17,11 @@ done
 echo "Running idempotent admin bootstrap..."
 python scripts/bootstrap_admin.py
 
+HOST_TO_BIND="${HOST:-0.0.0.0}"
 PORT_TO_BIND="${PORT:-7860}"
-echo "Starting FastAPI server on port ${PORT_TO_BIND}..."
+echo "Starting FastAPI server on ${HOST_TO_BIND}:${PORT_TO_BIND}..."
 exec uvicorn app.main:app \
-  --host 0.0.0.0 \
+  --host "${HOST_TO_BIND}" \
   --port "${PORT_TO_BIND}" \
   --proxy-headers \
   --forwarded-allow-ips="*"

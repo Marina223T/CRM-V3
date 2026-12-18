@@ -1,8 +1,6 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  typescript: {
-    ignoreBuildErrors: true,
-  },
+  ...(process.env.NEXT_DIST_DIR ? { distDir: process.env.NEXT_DIST_DIR } : {}),
   images: {
     unoptimized: true,
   },
@@ -10,6 +8,16 @@ const nextConfig = {
   // hanging indefinitely during the "Collecting build traces" step on Windows.
   outputFileTracingExcludes: {
     '*': ['**/*'],
+  },
+  async rewrites() {
+    const backendOrigin = process.env.BACKEND_ORIGIN?.replace(/\/+$/, '')
+    if (!backendOrigin) return []
+    return [
+      {
+        source: '/api/:path*',
+        destination: `${backendOrigin}/api/:path*`,
+      },
+    ]
   },
 }
 

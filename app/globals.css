@@ -1664,3 +1664,126 @@ body.dark-mode,
   }
 }
 
+.stock-ledger-row td {
+  transition: background-color 0.14s ease;
+}
+
+.stock-ledger-row:hover td {
+  background: rgba(59, 130, 246, 0.05);
+}
+
+.app-shell.dark-mode .stock-ledger-row:hover td {
+  background: rgba(192, 230, 253, 0.06);
+}
+
+/* Stock Page Header & Action Toolbar */
+.stock-page-header {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  margin-bottom: 18px;
+}
+
+.stock-page-header .eyebrow {
+  margin: 0;
+}
+
+.stock-page-header h1 {
+  font-size: clamp(32px, 4vw, 52px);
+  letter-spacing: -0.055em;
+  line-height: 1.04;
+  margin: 8px 0 10px;
+  color: var(--heading-text);
+}
+
+.stock-page-header .story {
+  margin: 0;
+  max-width: 720px;
+  font-size: 16px;
+  line-height: 1.5;
+  color: var(--muted-text);
+}
+
+.stock-action-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 18px;
+  padding: 12px 14px;
+  margin-bottom: 24px;
+  border-radius: 14px;
+  border: 1px solid var(--border-card);
+  background: var(--surface);
+}
+
+.stock-action-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.stock-action-group + .stock-action-group {
+  padding-inline-start: 16px;
+  border-inline-start: 1px solid var(--border-subtle);
+}
+
+.stock-action-toolbar button {
+  height: 38px;
+  min-height: 38px;
+  padding: 0 14px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  white-space: nowrap;
+  line-height: 1;
+  box-shadow: none;
+}
+
+.stock-action-toolbar .primary-button:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(63, 101, 147, 0.24);
+}
+
+.stock-action-toolbar .stock-refresh-btn {
+  padding: 0 11px;
+  min-width: 38px;
+}
+
+@media (max-width: 900px) {
+  .stock-action-group + .stock-action-group {
+    padding-inline-start: 0;
+    border-inline-start: 0;
+  }
+}
+
+@media (max-width: 639px) {
+  .stock-action-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    padding: 12px;
+  }
+
+  .stock-action-group {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    width: 100%;
+  }
+
+  .stock-action-toolbar button {
+    width: 100%;
+    padding: 0 10px;
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+
+

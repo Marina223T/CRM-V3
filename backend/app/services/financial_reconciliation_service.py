@@ -278,33 +278,11 @@ class FinancialReconciliationService:
     # ── 5. Authoritative Distributor Balance Summary ──────────────────────────
 
     @staticmethod
-    def get_distributor_balances(
+    def _compute_counterparty_balances(
         db: Session,
-        distributor_id: uuid.UUID,
-    ) -> Dict[str, Any]:
-        """
-        Calculates exact AR figures for a distributor without silent clamping:
-        - Total invoiced
-        - Total credited
-        - Total paid
-        - Authoritative outstanding receivable
-        - Overdue balance
-        """
-        dist = db.query(Distributor).filter(Distributor.id == distributor_id).first()
-        if not dist:
-            raise HTTPException(status_code=404, detail="Distributor not found.")
-
-        # Query all non-voided invoices for this distributor
-        invoices = (
-            db.query(Invoice)
-            .filter(
-                Invoice.distributor_id == distributor_id,
-                Invoice.status != "voided",
-                Invoice.status != "draft",
-            )
-            .all()
-        )
-
+        invoices: list,
+        label: str,
+    ) -> Dict[str, Decimal]:
         total_invoiced = Decimal("0.00")
         total_credited = Decimal("0.00")
         total_paid = Decimal("0.00")
@@ -322,24 +300,82 @@ class FinancialReconciliationService:
             if state.remaining_receivable > Decimal("0.00") and inv.due_date and inv.due_date < today:
                 total_overdue += state.remaining_receivable
 
-        # Verify mathematical consistency
         computed_net = total_invoiced - total_credited - total_paid
         if computed_net != total_outstanding:
             raise FinancialIntegrityError(
-                f"Distributor {dist.name} balance mismatch: "
+                f"{label} balance mismatch: "
                 f"Invoiced ({total_invoiced}) - Credited ({total_credited}) - Paid ({total_paid}) = {computed_net}, "
                 f"but sum of invoice receivables is {total_outstanding}!"
             )
 
         return {
-            "distributor_id": str(dist.id),
-            "distributor_name": dist.name,
-            "distributor_code": dist.code,
             "total_invoiced": total_invoiced,
             "total_credited": total_credited,
             "total_paid": total_paid,
             "outstanding": total_outstanding,
             "overdue": total_overdue,
+        }
+
+    @staticmethod
+    def get_distributor_balances(
+        db: Session,
+        distributor_id: uuid.UUID,
+    ) -> Dict[str, Any]:
+        """
+        Calculates exact AR figures for a distributor without silent clamping.
+        """
+        dist = db.query(Distributor).filter(Distributor.id == distributor_id).first()
+        if not dist:
+            raise HTTPException(status_code=404, detail="Distributor not found.")
+
+        invoices = (
+            db.query(Invoice)
+            .filter(
+                Invoice.distributor_id == distributor_id,
+                Invoice.status != "voided",
+                Invoice.status != "draft",
+            )
+            .all()
+        )
+        res = FinancialReconciliationService._compute_counterparty_balances(
+            db, invoices, f"Distributor {dist.name}"
+        )
+        return {
+            "distributor_id": str(dist.id),
+            "distributor_name": dist.name,
+            "distributor_code": dist.code,
+            **res,
+        }
+
+    @staticmethod
+    def get_hco_balances(
+        db: Session,
+        hco_id: uuid.UUID,
+    ) -> Dict[str, Any]:
+        """
+        Calculates exact AR figures for an HCO / Pharmacy without silent clamping.
+        """
+        from app.models.hco import HCO
+        hco = db.query(HCO).filter(HCO.id == hco_id).first()
+        if not hco:
+            raise HTTPException(status_code=404, detail="HCO / Pharmacy not found.")
+
+        invoices = (
+            db.query(Invoice)
+            .filter(
+                Invoice.hco_id == hco_id,
+                Invoice.status != "voided",
+                Invoice.status != "draft",
+            )
+            .all()
+        )
+        res = FinancialReconciliationService._compute_counterparty_balances(
+            db, invoices, f"HCO {hco.name}"
+        )
+        return {
+            "hco_id": str(hco.id),
+            "hco_name": hco.name,
+            **res,
         }
 
     # ── 6. Full Database Invariant Audit ──────────────────────────────────────

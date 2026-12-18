@@ -43,7 +43,7 @@ export function RecordCollectionDrawer({
   const [notes, setNotes] = useState<string>('')
 
   // Data fetching state
-  const [distributors, setDistributors] = useState<{ id: string; name: string }[]>([])
+  const [distributors, setDistributors] = useState<{ id: string; name: string; type: 'distributor' | 'hco' }[]>([])
   const [distributorsLoading, setDistributorsLoading] = useState(false)
   const [invoices, setInvoices] = useState<InvoiceRecord[]>([])
   const [invoicesLoading, setInvoicesLoading] = useState(false)
@@ -66,21 +66,32 @@ export function RecordCollectionDrawer({
     }
   }, [isOpen, preselectedDistributorId])
 
-  // Load distributors on mount
+  // Load distributors & HCOs on mount
   useEffect(() => {
     if (!isOpen) return
     setDistributorsLoading(true)
     cashInApi.getDistributorSummary()
       .then(data => {
-        setDistributors(data.items.map(d => ({ id: d.distributor_id, name: d.distributor_name })))
+        setDistributors(
+          data.items.map(d => ({
+            id: d.counterparty_id || d.distributor_id,
+            name: d.distributor_name,
+            type: d.counterparty_type === 'hco' ? 'hco' : 'distributor',
+          }))
+        )
       })
       .catch(() => {
-        // Fallback: try fetching from invoices endpoint
+        // Fallback: keep empty
       })
       .finally(() => setDistributorsLoading(false))
   }, [isOpen])
 
-  // Load outstanding invoices for selected distributor
+  const selectedCounterparty = useMemo(
+    () => distributors.find(d => d.id === distributorId),
+    [distributors, distributorId]
+  )
+
+  // Load outstanding invoices for selected distributor or HCO
   useEffect(() => {
     if (!distributorId || !isOpen) {
       setInvoices([])
@@ -88,38 +99,25 @@ export function RecordCollectionDrawer({
       return
     }
     setInvoicesLoading(true)
-    invoiceApi.getInvoices({ distributor_id: distributorId, status: 'issued', page_size: 100 })
+    const filterParam =
+      selectedCounterparty?.type === 'hco'
+        ? { hco_id: distributorId, page_size: 100 }
+        : { distributor_id: distributorId, page_size: 100 }
+
+    invoiceApi.getInvoices(filterParam)
       .then((data: { items: InvoiceRecord[] }) => {
-        // Include issued, partially_credited, partially_paid
-        const outstanding = data.items.filter((inv: InvoiceRecord) =>
-          ['issued', 'partially_credited', 'partially_paid'].includes(inv.status) &&
-          Number(inv.remaining_receivable) > 0
-        )
+        const outstanding = data.items
+          .filter((inv: InvoiceRecord) =>
+            ['issued', 'partially_credited', 'partially_paid'].includes(inv.status) &&
+            Number(inv.remaining_receivable) > 0
+          )
+          .sort((a, b) => a.invoice_number.localeCompare(b.invoice_number))
         setInvoices(outstanding)
         setAllocations({})
       })
       .catch(() => setInvoices([]))
       .finally(() => setInvoicesLoading(false))
-  }, [distributorId, isOpen])
-
-  // Also load partially_paid and partially_credited invoices
-  useEffect(() => {
-    if (!distributorId || !isOpen) return
-    // Fetch all relevant statuses
-    Promise.all([
-      invoiceApi.getInvoices({ distributor_id: distributorId, status: 'partially_credited', page_size: 100 }),
-      invoiceApi.getInvoices({ distributor_id: distributorId, status: 'partially_paid', page_size: 100 }),
-    ]).then(([creditedData, paidData]: [{ items: InvoiceRecord[] }, { items: InvoiceRecord[] }]) => {
-      const extra = [...creditedData.items, ...paidData.items].filter(
-        (inv: InvoiceRecord) => Number(inv.remaining_receivable) > 0
-      )
-      setInvoices(prev => {
-        const ids = new Set(prev.map(i => i.id))
-        const merged = [...prev, ...extra.filter(i => !ids.has(i.id))]
-        return merged.sort((a, b) => a.invoice_number.localeCompare(b.invoice_number))
-      })
-    }).catch(() => {})
-  }, [distributorId, isOpen])
+  }, [distributorId, isOpen, selectedCounterparty?.type])
 
   const totalAllocated = useMemo(() => {
     return Object.values(allocations).reduce((sum, val) => {
@@ -162,10 +160,20 @@ export function RecordCollectionDrawer({
 
     if (allocationList.length === 0) { setErrorMessage(lang === 'ar' ? 'يجب توزيع المبلغ على فاتورة واحدة على الأقل' : 'Must allocate to at least one invoice'); return }
 
+    const hasOverAllocation = allocationList.some(al => {
+      const inv = invoices.find(i => i.id === al.invoice_id)
+      return inv ? parseFloat(al.allocated_amount) > Number(inv.remaining_receivable) : false
+    })
+    if (hasOverAllocation) {
+      setErrorMessage(lang === 'ar' ? 'أحد المبالغ الموزعة يتجاوز الرصيد المتبقي للفاتورة' : 'Allocated amount cannot exceed remaining invoice balance')
+      return
+    }
+
     setSubmitting(true)
     try {
+      const isHco = selectedCounterparty?.type === 'hco'
       const receipt = await cashInApi.createReceipt({
-        distributor_id: distributorId,
+        ...(isHco ? { hco_id: distributorId } : { distributor_id: distributorId }),
         receipt_date: receiptDate,
         amount: targetAmount.toFixed(2),
         allocations: allocationList,
@@ -209,19 +217,23 @@ export function RecordCollectionDrawer({
       }
     >
       <div>
-          {/* Distributor */}
+          {/* Counterparty (Distributor or HCO) */}
           <div style={{ marginBottom: '16px' }}>
             <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '6px', color: 'var(--heading-text)' }}>
               <Building size={13} style={{ display: 'inline', marginInlineEnd: '5px' }} />
-              {lang === 'ar' ? 'الموزع *' : 'Distributor *'}
+              {lang === 'ar' ? 'العميل (الموزع / الصيدلية) *' : 'Customer (Distributor / HCO) *'}
             </label>
             <select
               value={distributorId}
               onChange={e => setDistributorId(e.target.value)}
               style={{ width: '100%', height: '42px', padding: '0 12px', borderRadius: '10px', border: '1px solid var(--border-input,#cbd5e1)', background: 'var(--surface-raised,#f8fafc)', fontSize: '13.5px', color: 'var(--heading-text)' }}
             >
-              <option value="">{distributorsLoading ? (lang === 'ar' ? 'جاري التحميل...' : 'Loading...') : (lang === 'ar' ? 'اختر الموزع...' : 'Select distributor...')}</option>
-              {distributors.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+              <option value="">{distributorsLoading ? (lang === 'ar' ? 'جاري التحميل...' : 'Loading...') : (lang === 'ar' ? 'اختر العميل...' : 'Select customer...')}</option>
+              {distributors.map(d => (
+                <option key={`${d.type}-${d.id}`} value={d.id}>
+                  {d.name} [{d.type === 'hco' ? 'HCO' : 'Distributor'}]
+                </option>
+              ))}
             </select>
           </div>
 
@@ -274,23 +286,30 @@ export function RecordCollectionDrawer({
 
               {!invoicesLoading && invoices.length === 0 && (
                 <p style={{ fontSize: '13px', color: 'var(--muted-text)', padding: '12px', border: '1px dashed var(--border-card,#e2e8f0)', borderRadius: '10px' }}>
-                  {lang === 'ar' ? 'لا توجد فواتير مستحقة لهذا الموزع' : 'No outstanding invoices for this distributor'}
+                  {lang === 'ar' ? 'لا توجد فواتير مستحقة لهذا العميل' : 'No outstanding invoices for this customer'}
                 </p>
               )}
 
               {invoices.map(inv => {
+                const orig = Number(inv.total_amount)
+                const cred = Number(inv.credited_amount || 0)
                 const max = Number(inv.remaining_receivable)
+                const paid = Math.max(0, orig - cred - max)
                 const val = allocations[inv.id] || ''
                 const valNum = parseFloat(val)
                 const isOver = !isNaN(valNum) && valNum > max
 
                 return (
                   <div key={inv.id} style={{ padding: '12px', borderRadius: '10px', border: `1px solid ${isOver ? 'rgba(225,29,72,0.4)' : 'var(--border-card,#e2e8f0)'}`, marginBottom: '10px', background: 'var(--surface-raised,#f8fafc)' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '6px', fontSize: '12.5px' }}>
-                      <span style={{ fontWeight: 700, color: 'var(--heading-text)' }}>{inv.invoice_number}</span>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px', fontSize: '12.5px' }}>
+                      <span style={{ fontWeight: 700, color: 'var(--heading-text)' }}>{inv.invoice_number} <span style={{ fontWeight: 400, color: 'var(--muted-text)' }}>· {inv.issue_date}</span></span>
                       <span style={{ color: 'var(--muted-text)' }}>
                         {lang === 'ar' ? 'المتبقي:' : 'Remaining:'} <strong style={{ color: 'var(--heading-text)' }}>{formatCurrency(max, 'EGP', lang)}</strong>
                       </span>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '6px', fontSize: '11.5px', color: 'var(--muted-text)' }}>
+                      <span>{lang === 'ar' ? 'الأصلي:' : 'Original:'} {formatCurrency(orig, 'EGP', lang)}</span>
+                      <span>{lang === 'ar' ? 'المدفوع:' : 'Paid:'} {formatCurrency(paid, 'EGP', lang)}</span>
                     </div>
                     <input
                       type="number"

@@ -113,6 +113,8 @@ export interface StockBalanceItem {
   expiry_date?: string | null
   quantity: number
   reserved_quantity: number
+  quarantine_quantity?: number
+  damaged_quantity?: number
   available_quantity: number
   base_unit: string
   min_threshold: number
@@ -206,6 +208,47 @@ export interface ReconciliationReport {
   }>
 }
 
+export interface RepStockBalanceItem {
+  id: string
+  rep_id: string
+  rep_name?: string | null
+  rep_email?: string | null
+  product_id: string
+  product_name?: string | null
+  product_code?: string | null
+  batch_id: string
+  batch_number?: string | null
+  expiry_date?: string | null
+  quantity: number
+  reserved_quantity: number
+  available_quantity: number
+  base_unit: string
+  updated_at: string
+}
+
+export interface RepStockAllocationItem {
+  id: string
+  allocation_number: string
+  rep_id: string
+  rep_name?: string | null
+  allocated_by_id: string
+  allocated_by_name?: string | null
+  source_warehouse_id: string
+  source_warehouse_name?: string | null
+  product_id: string
+  product_name?: string | null
+  product_code?: string | null
+  batch_id: string
+  batch_number?: string | null
+  expiry_date?: string | null
+  stock_movement_id: string
+  quantity: number
+  base_unit: string
+  reason: string
+  notes?: string | null
+  created_at: string
+}
+
 // ─── Service Clients ────────────────────────────────────────────────────────
 
 export const warehouseClient = {
@@ -247,12 +290,13 @@ export const warehouseClient = {
 }
 
 export const inventoryClient = {
-  listBalances: (params: { productId?: string; warehouseId?: string; search?: string; stockStatus?: string; page?: number; pageSize?: number } = {}) => {
+  listBalances: (params: { productId?: string; warehouseId?: string; search?: string; stockStatus?: string; includeZero?: boolean; page?: number; pageSize?: number } = {}) => {
     const sp = new URLSearchParams()
     if (params.productId) sp.set('product_id', params.productId)
     if (params.warehouseId) sp.set('warehouse_id', params.warehouseId)
     if (params.search) sp.set('search', params.search)
     if (params.stockStatus) sp.set('stock_status', params.stockStatus)
+    if (params.includeZero) sp.set('include_zero', 'true')
     if (params.page) sp.set('page', String(params.page))
     if (params.pageSize) sp.set('page_size', String(params.pageSize))
     return apiRequest<{ items: StockBalanceItem[]; total: number; page: number; page_size: number; total_pages: number }>(`/inventory/balances?${sp.toString()}`)
@@ -383,4 +427,48 @@ export const inventoryClient = {
     const sp = warehouseId ? `?warehouse_id=${warehouseId}` : ''
     return apiRequest<ReconciliationReport>(`/inventory/reconciliation${sp}`)
   },
+
+  listRepBalances: (params: { repId?: string; productId?: string; search?: string; page?: number; pageSize?: number } = {}) => {
+    const sp = new URLSearchParams()
+    if (params.repId) sp.set('rep_id', params.repId)
+    if (params.productId) sp.set('product_id', params.productId)
+    if (params.search) sp.set('search', params.search)
+    if (params.page) sp.set('page', String(params.page))
+    if (params.pageSize) sp.set('page_size', String(params.pageSize))
+    return apiRequest<{ items: RepStockBalanceItem[]; total: number; page: number; page_size: number; total_pages: number }>(`/inventory/rep-balances?${sp.toString()}`)
+  },
+
+  listRepAllocations: (params: { repId?: string; productId?: string; warehouseId?: string; page?: number; pageSize?: number } = {}) => {
+    const sp = new URLSearchParams()
+    if (params.repId) sp.set('rep_id', params.repId)
+    if (params.productId) sp.set('product_id', params.productId)
+    if (params.warehouseId) sp.set('warehouse_id', params.warehouseId)
+    if (params.page) sp.set('page', String(params.page))
+    if (params.pageSize) sp.set('page_size', String(params.pageSize))
+    return apiRequest<{ items: RepStockAllocationItem[]; total: number; page: number; page_size: number; total_pages: number }>(`/inventory/rep-allocations?${sp.toString()}`)
+  },
+
+  allocateToRep: (data: {
+    repId: string
+    sourceWarehouseId: string
+    productId: string
+    batchId?: string | null
+    quantity: number
+    reason: string
+    notes?: string
+    idempotencyKey?: string
+  }) =>
+    apiRequest<{ items: RepStockAllocationItem[]; total_quantity: number }>('/inventory/rep-allocations', {
+      method: 'POST',
+      body: JSON.stringify({
+        rep_id: data.repId,
+        source_warehouse_id: data.sourceWarehouseId,
+        product_id: data.productId,
+        batch_id: data.batchId || null,
+        quantity: data.quantity,
+        reason: data.reason,
+        notes: data.notes,
+        idempotency_key: data.idempotencyKey,
+      }),
+    }),
 }

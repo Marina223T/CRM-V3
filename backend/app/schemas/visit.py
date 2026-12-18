@@ -144,7 +144,8 @@ class VisitStatsResponse(BaseModel):
 class SampleDistributeRequest(BaseModel):
     hcp_id: uuid.UUID
     product_id: uuid.UUID
-    warehouse_id: uuid.UUID
+    warehouse_id: Optional[uuid.UUID] = None
+    rep_id: Optional[uuid.UUID] = None
     batch_id: Optional[uuid.UUID] = None
     packaging_id: Optional[uuid.UUID] = None
     package_quantity: Decimal = Field(..., gt=0)
@@ -175,7 +176,7 @@ class SampleTransactionResponse(BaseModel):
     batch_id: Optional[str] = None
     batch_number: Optional[str] = None
     batch_expiry: Optional[str] = None
-    warehouse_id: str
+    warehouse_id: Optional[str] = None
     warehouse_name: Optional[str] = None
     issued_by_id: str
     issued_by_name: Optional[str] = None

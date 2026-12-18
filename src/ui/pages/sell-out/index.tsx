@@ -31,11 +31,12 @@ import {
   type DistributorWarehouseRecord,
 } from '@/lib/sell-out/sell-out-service'
 import { useLiveRefresh } from '@/lib/hooks/use-live-resource'
+import { emitDataChanged } from '@/lib/feedback/mutation-feedback'
 import { showSuccessToast } from '@/lib/feedback/mutation-feedback'
 import type { WarehouseSellOutReport, SellOutReportItem } from '@/types/domain'
 import { useT } from '@/lib/i18n'
 import { formatDate } from '@/lib/format'
-import { ALL_MOCK_REPS } from '@/ui/design-system/components/RecordFormDrawer'
+import { fetchEligibleUsers, type EligibleUserOption } from '@/lib/crm/eligible-users'
 import type { UserRole } from '@/lib/auth/types'
 
 export interface SellOutPageProps {
@@ -60,6 +61,7 @@ export default function SellOutPage({
   const [kpiData, setKpiData] = useState<SellOutSummaryKPIs | null>(null)
   const [realWarehouses, setRealWarehouses] = useState<DistributorWarehouseRecord[]>([])
   const [realProducts, setRealProducts] = useState<Array<{ id: string; name: string; name_ar?: string }>>([])
+  const [realReps, setRealReps] = useState<EligibleUserOption[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [fetchError, setFetchError] = useState<string | null>(null)
 
@@ -91,7 +93,7 @@ export default function SellOutPage({
     setFetchError(null)
     try {
       const monthFilter = activeFilters.reportingMonth === 'All Months' ? undefined : activeFilters.reportingMonth
-      const [txRes, kpiRes, whRes, prodRes] = await Promise.all([
+      const [txRes, kpiRes, whRes, prodRes, repsRes] = await Promise.all([
         sellOutApi.listTransactions({
           reporting_month: monthFilter,
           page_size: 200,
@@ -105,7 +107,11 @@ export default function SellOutPage({
         })
           .then((r) => (r.ok ? r.json() : { items: [] }))
           .catch(() => ({ items: [] })),
+        role !== 'marketing_manager'
+          ? fetchEligibleUsers(role).catch(() => [])
+          : Promise.resolve([]),
       ])
+      setRealReps(repsRes)
 
       // Map backend SellOutTransactionRecord to frontend WarehouseSellOutReport
       const mappedReports: WarehouseSellOutReport[] = (txRes.items || []).map((t) => ({
@@ -185,14 +191,16 @@ export default function SellOutPage({
 
   const availableReps = useMemo(() => {
     const map = new Map<string, string>()
-    reports.forEach((r) => {
-      map.set(r.repId, r.repName)
+    realReps.forEach((u) => {
+      map.set(u.id, `${u.name} (${u.roleLabel})`)
     })
-    if (map.size === 0) {
-      return ALL_MOCK_REPS.map((r) => ({ id: r.id, name: r.name }))
-    }
+    reports.forEach((r) => {
+      if (!map.has(r.repId)) {
+        map.set(r.repId, r.repName)
+      }
+    })
     return Array.from(map.entries()).map(([id, name]) => ({ id, name }))
-  }, [reports])
+  }, [realReps, reports])
 
   const availableProducts = useMemo(() => {
     if (realProducts.length > 0) {
@@ -325,6 +333,7 @@ export default function SellOutPage({
       rep_id: role === 'rep' ? undefined : (data.repId && data.repId !== 'self' ? data.repId : undefined),
       sale_date: `${data.reportingMonth}-15`,
       notes: data.notes,
+      idempotency_key: `sellout-${distId}-${data.warehouseId}-${data.reportingMonth}-${Date.now()}`,
       lines: data.items.map((it) => {
         const prod = realProducts.find((p) => p.name === it.productName || p.id === it.productId)
         return {
@@ -336,6 +345,7 @@ export default function SellOutPage({
     }
 
     await sellOutApi.createTransaction(payload)
+    emitDataChanged('sell-out', 'dashboard', 'reports')
     showToast(t('sellOut.toast.saved'))
     setIsEntryDrawerOpen(false)
     setEditingReport(null)
@@ -861,9 +871,10 @@ export default function SellOutPage({
         onSave={handleSaveReport}
         existingReport={editingReport}
         currentUserName={currentUserName}
-        role={role === 'rep' ? 'rep' : 'admin'}
+        role={role}
         availableWarehouses={realWarehouses}
         availableProducts={realProducts}
+        availableReps={realReps}
       />
 
       {/* Toast Feedback */}

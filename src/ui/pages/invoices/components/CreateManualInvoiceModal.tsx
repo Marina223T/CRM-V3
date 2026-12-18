@@ -70,7 +70,7 @@ export function CreateManualInvoiceModal({
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!selectedOrderId) return
+    if (!selectedOrderId || submitting) return
 
     const linesToInvoice = orderDeliveries
       .filter((d) => Number(invoiceQuantities[d.order_line_id]) > 0)

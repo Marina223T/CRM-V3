@@ -4,7 +4,6 @@ import { Button } from '@/ui/design-system/components/Button'
 import { DropdownPortal } from '@/ui/design-system/components/DropdownPortal'
 import { useT } from '@/lib/i18n'
 import { SPECIALTY_AR, CLASSIFICATION_AR, CLIENT_REGION_AR } from '../mock-data'
-import { ALL_MOCK_REPS } from '@/ui/design-system/components/RecordFormDrawer'
 
 export interface ClientFiltersState {
   entityType: string
@@ -101,7 +100,7 @@ export function ClientToolbar({
   const [draft, setDraft] = useState<ClientFiltersState>(activeFilters)
   const filterBtnRef = useRef<HTMLDivElement>(null)
 
-  const reps = repsList && repsList.length > 0 ? repsList : ALL_MOCK_REPS.map((r) => r.name)
+  const reps = repsList ?? []
   const allReps = ['All representatives', ...Array.from(new Set(reps))]
 
   useEffect(() => {

@@ -463,15 +463,16 @@ class TestPhase2HCashIn(unittest.TestCase):
     # ── Test 10: Fully Credited Invoice Allocation Rejected ───────────────────
     def test_10_fully_credited_invoice_allocation_rejected(self):
         inv = self._create_delivered_issued_invoice(Decimal("5.0000"))
-        # Issue full credit note
-        self.admin_client.post("/api/v1/invoices/credit-notes", json={
+        # Issue full credit note -> Admin Approve
+        cn_full = self.admin_client.post("/api/v1/invoices/credit-notes", json={
             "invoice_id": inv["id"],
             "reason": "Complete product return",
             "lines": [{
                 "invoice_line_id": inv["lines"][0]["id"],
                 "credited_package_quantity": 5.0,
             }],
-        })
+        }).json()
+        self.admin_client.post(f"/api/v1/invoices/credit-notes/{cn_full['id']}/approve")
         # Attempt payment
         res = self.admin_client.post("/api/v1/cash-in", json={
             "distributor_id": inv["distributor_id"],
@@ -566,12 +567,13 @@ class TestPhase2HCashIn(unittest.TestCase):
         inv = self._create_delivered_issued_invoice(Decimal("10.0000"))  # 1000.00
         inv_id = inv["id"]
 
-        # 1. Partial credit note of 3 packs = 300.00
-        self.admin_client.post("/api/v1/invoices/credit-notes", json={
+        # 1. Partial credit note of 3 packs = 300.00 -> Admin Approve
+        cn_part = self.admin_client.post("/api/v1/invoices/credit-notes", json={
             "invoice_id": inv_id,
             "reason": "Return 3 packs",
             "lines": [{"invoice_line_id": inv["lines"][0]["id"], "credited_package_quantity": 3.0}],
-        })
+        }).json()
+        self.admin_client.post(f"/api/v1/invoices/credit-notes/{cn_part['id']}/approve")
 
         inv_after_cn = self.admin_client.get(f"/api/v1/invoices/{inv_id}").json()
         self.assertEqual(Decimal(inv_after_cn["remaining_receivable"]), Decimal("700.00"))
@@ -882,12 +884,13 @@ class TestPhase2HCashIn(unittest.TestCase):
         inv = self._create_delivered_issued_invoice(Decimal("10.0000"))  # 1000.00
         inv_id = inv["id"]
 
-        # 1. Partial credit note of 2 packs = 200.00
-        self.admin_client.post("/api/v1/invoices/credit-notes", json={
+        # 1. Partial credit note of 2 packs = 200.00 -> Admin Approve
+        cn_rev = self.admin_client.post("/api/v1/invoices/credit-notes", json={
             "invoice_id": inv_id,
             "reason": "Return 2 packs",
             "lines": [{"invoice_line_id": inv["lines"][0]["id"], "credited_package_quantity": 2.0}],
-        })
+        }).json()
+        self.admin_client.post(f"/api/v1/invoices/credit-notes/{cn_rev['id']}/approve")
 
         # 2. Pay remaining 800.00
         pay_res = self.admin_client.post("/api/v1/cash-in", json={

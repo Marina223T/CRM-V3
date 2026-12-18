@@ -20,6 +20,7 @@ export interface HeaderProps {
   activePage?: string
   onBack?: () => void
   onOpenMenu?: () => void
+  unreadCount?: number
 }
 
 export function Header({
@@ -36,9 +37,9 @@ export function Header({
   activePage = 'Home',
   onBack,
   onOpenMenu,
+  unreadCount = 0,
 }: HeaderProps) {
   const { t, lang } = useT()
-  const unreadCount = 0
   const displayInitials = userInitials || (greetingName ? greetingName.slice(0, 2).toUpperCase() : 'U')
   const { greeting, dateLabel } = useGreeting(lang)
 

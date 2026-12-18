@@ -41,6 +41,8 @@ import CashInPage from '@/ui/pages/cash-in'
 import ReportsPage from '@/ui/pages/reports'
 import ProfilePage from '@/ui/pages/profile'
 import { AuthProvider, useAuth, canAccessPage } from '@/lib/auth'
+import { notificationApi } from '@/lib/notifications/notification-service'
+import { useLiveResource } from '@/lib/hooks/use-live-resource'
 import { LanguageProvider, useT } from '@/lib/i18n'
 import { GlobalToastHost } from './design-system/components/GlobalToastHost'
 import { installGlobalFetchMutationNotifier } from '@/lib/api/live-client'
@@ -70,6 +72,16 @@ function AppContent() {
   const [profileOpen, setProfileOpen] = useState(false)
   const [tabletMenuOpen, setTabletMenuOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+
+  const { data: unreadCountRes } = useLiveResource(
+    async () => {
+      if (!user) return { unread_count: 0 }
+      return notificationApi.getUnreadCount().catch(() => ({ unread_count: 0 }))
+    },
+    ['dashboard', 'invoices', 'cash-in', 'visit-plans', 'visits', 'stock', 'sell-out', 'budgets', 'targets'],
+    [user?.id],
+  )
+  const unreadNotificationsCount = unreadCountRes?.unread_count ?? 0
 
   // Tablet Landscape responsiveness: default to collapsed on screens < 1200px
   useEffect(() => {
@@ -285,6 +297,7 @@ function AppContent() {
         <Header
           onOpenSearch={() => open('search')}
           onOpenNotifications={() => open('notifications')}
+          unreadCount={unreadNotificationsCount}
           onToggleDark={() => setDark(!dark)}
           dark={dark}
           greetingName={greetingName}
@@ -387,7 +400,7 @@ function AppContent() {
               onAction={action}
             />
           )}
-          {active === 'Returns' && canAccessPage('Returns', role, user) && <ReturnsPage onAction={action} />}
+          {active === 'Returns' && canAccessPage('Returns', role, user) && <ReturnsPage role={role} onAction={action} />}
           {active === 'Targets' && canAccessPage('Targets', role, user) && (
             <TargetsPage
               role={role}
@@ -567,7 +580,10 @@ function AppContent() {
       <UploadInvoiceModal
         isOpen={overlay === 'upload invoice'}
         onClose={() => setOverlay(null)}
-        onSave={save}
+        onSave={() => {
+          save(t('app.toastSaved'))
+          navigateTo('Invoices')
+        }}
         role={role}
         currentUserName={currentUserName}
         currentUserId={user?.id}
@@ -577,6 +593,7 @@ function AppContent() {
       {overlay === 'invoice detail' && (
         <InvoiceReviewPage
           invoiceName={selectedInvoiceName}
+          role={role}
           onClose={() => setOverlay(null)}
           onAction={action}
         />

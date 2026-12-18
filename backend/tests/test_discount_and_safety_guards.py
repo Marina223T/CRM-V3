@@ -21,7 +21,6 @@ from app.api.deps import get_current_user
 from app.core.security import hash_password
 from app.db.session import SessionLocal
 from app.main import app
-from app.models.ocr_document import TelegramAccountLink
 from app.models.user import User
 from app.schemas.ocr_document import InvoiceDocumentLineUpdate
 from app.services.invoice_validator import apply_validation
@@ -31,7 +30,6 @@ from app.services.ocr_engine import (
     OCREngine,
     clean_discount_cell,
 )
-from app.services.telegram_service import TelegramService
 
 
 @pytest.mark.parametrize(
@@ -206,72 +204,6 @@ def test_api_correct_rejects_negative_numeric_with_422_and_sanitizes_string():
         db.close()
 
 
-def test_telegram_compressed_photo_sends_file_resend_tip():
-    db = SessionLocal()
-    try:
-        user = db.query(User).filter(User.role == "admin", User.is_active == True).first()  # noqa: E712
-        tg_uid = int(uuid.uuid4().int % 1_000_000_000)
-        link = db.query(TelegramAccountLink).filter(TelegramAccountLink.user_id == user.id).first()
-        if not link:
-            link = TelegramAccountLink(user_id=user.id, telegram_user_id=tg_uid, is_verified=True)
-            db.add(link)
-        else:
-            link.telegram_user_id = tg_uid
-            link.is_verified = True
-        db.commit()
-
-        stub = apply_validation(
-            ExtractedInvoiceData(
-                raw_text="TG LowRes",
-                order_number=f"TGL-{uuid.uuid4().hex[:6]}",
-                total_amount=Decimal("100.00"),
-                field_confidences={"total_amount": 92.0},
-                overall_confidence=Decimal("90"),
-                engine_used="easyocr",
-                extra_fields={"low_resolution": True},
-                lines=[
-                    ExtractedLineItem(
-                        line_number=1,
-                        description="Item",
-                        quantity=Decimal("1"),
-                        unit_price=Decimal("100.00"),
-                        line_subtotal=Decimal("100.00"),
-                        line_total=Decimal("100.00"),
-                        confidence=Decimal("90"),
-                    )
-                ],
-            )
-        )
-        sent = []
-
-        async def _fake_send(cid, txt):
-            sent.append(txt)
-
-        async def _fake_dl(fid):
-            return b"\xff\xd8\xff\xe0" + b"\x00" * 100 + uuid.uuid4().bytes
-
-        update = {
-            "update_id": int(uuid.uuid4().int % 1_000_000_000),
-            "message": {
-                "message_id": 99,
-                "chat": {"id": 888888},
-                "from": {"id": tg_uid, "username": "rep"},
-                "photo": [{"file_id": "small_p", "width": 1280, "height": 626}],
-            },
-        }
-        with (
-            patch.object(OCREngine, "extract_document", return_value=stub),
-            patch.object(TelegramService, "_send_message", side_effect=_fake_send),
-            patch.object(TelegramService, "_download_telegram_file", side_effect=_fake_dl),
-        ):
-            res = asyncio.run(TelegramService.process_telegram_update(db, update))
-
-        assert res["status"] == "success"
-        assert any("File / Document" in m or "ملف" in m for m in sent)
-    finally:
-        db.close()
-
-
 def test_lookalike_pharma_products_never_autocorrect():
     from app.models.ocr_document import InvoiceDocument, InvoiceDocumentLine
     from app.models.product import Product
@@ -329,3 +261,136 @@ def test_lookalike_pharma_products_never_autocorrect():
     finally:
         db.rollback()
         db.close()
+
+
+def _make_disc_line(qty: str, price: str, disc: str, total: str, disc_pct: str | None = None):
+    return NS(
+        line_number=1,
+        quantity=Decimal(qty),
+        unit_price=Decimal(price),
+        line_total=Decimal(total),
+        discount=Decimal(disc),
+        discount_percent=Decimal(disc_pct) if disc_pct is not None else None,
+        discount_value=Decimal(disc_pct) if disc_pct is not None else Decimal(disc),
+        discount_type="percentage" if disc_pct is not None else ("fixed" if Decimal(disc) > 0 else "none"),
+        tax_amount=Decimal("0"),
+        line_subtotal=(Decimal(qty) * Decimal(price)).quantize(Decimal("0.01")),
+        location="D-34-3",
+        batch_number="2602",
+        confidence=Decimal("95"),
+        extra_fields={},
+        expiry_date=None,
+    )
+
+
+def test_discount_reconciliation_matrix_and_28731_case():
+    # 1. Exact 28731 / DOC-20261218-B720D77D case: 40 * 360 = 14400, 25% = 3600 on line AND 3600 in header discount_total, net = 10800
+    res_28731 = apply_validation(
+        NS(
+            lines=[_make_disc_line("40", "360", "3600", "10800", disc_pct="25")],
+            total_amount=Decimal("10800.00"),
+            subtotal=Decimal("14400.00"),
+            discount_total=Decimal("3600.00"),
+            tax_amount=Decimal("0.00"),
+            additional_charges=None,
+            field_confidences={"total_amount": 95.0},
+            overall_confidence=Decimal("95"),
+            extra_fields={},
+        )
+    )
+    assert res_28731.validation_errors == [], res_28731.validation_errors
+
+    # 2. Line discount only (header discount_total = None/0)
+    res_line_only = apply_validation(
+        NS(
+            lines=[_make_disc_line("40", "360", "3600", "10800", disc_pct="25")],
+            total_amount=Decimal("10800.00"),
+            subtotal=Decimal("14400.00"),
+            discount_total=Decimal("0.00"),
+            tax_amount=Decimal("0.00"),
+            additional_charges=None,
+            field_confidences={"total_amount": 95.0},
+            overall_confidence=Decimal("95"),
+            extra_fields={},
+        )
+    )
+    assert res_line_only.validation_errors == []
+
+    # 3. Header discount only (line discount = 0, line_total = 14400, header discount_total = 3600, grand total = 10800)
+    res_header_only = apply_validation(
+        NS(
+            lines=[_make_disc_line("40", "360", "0", "14400")],
+            total_amount=Decimal("10800.00"),
+            subtotal=Decimal("14400.00"),
+            discount_total=Decimal("3600.00"),
+            tax_amount=Decimal("0.00"),
+            additional_charges=None,
+            field_confidences={"total_amount": 95.0},
+            overall_confidence=Decimal("95"),
+            extra_fields={},
+        )
+    )
+    assert res_header_only.validation_errors == []
+
+    # 4. Both line discount (2000) and extra header discount (1600) -> combined header discount_total=3600, net=10800, no double counting
+    res_both = apply_validation(
+        NS(
+            lines=[_make_disc_line("40", "360", "2000", "12400")],
+            total_amount=Decimal("10800.00"),
+            subtotal=Decimal("14400.00"),
+            discount_total=Decimal("3600.00"),
+            tax_amount=Decimal("0.00"),
+            additional_charges=None,
+            field_confidences={"total_amount": 95.0},
+            overall_confidence=Decimal("95"),
+            extra_fields={},
+        )
+    )
+    assert res_both.validation_errors == []
+
+    # 5. Zero discount
+    res_zero = apply_validation(
+        NS(
+            lines=[_make_disc_line("40", "360", "0", "14400")],
+            total_amount=Decimal("14400.00"),
+            subtotal=Decimal("14400.00"),
+            discount_total=Decimal("0.00"),
+            tax_amount=Decimal("0.00"),
+            additional_charges=None,
+            field_confidences={"total_amount": 95.0},
+            overall_confidence=Decimal("95"),
+            extra_fields={},
+        )
+    )
+    assert res_zero.validation_errors == []
+
+    # 6. Incorrect grand total or mismatched unused header discount MUST still fail
+    res_bad_total = apply_validation(
+        NS(
+            lines=[_make_disc_line("40", "360", "3600", "10800", disc_pct="25")],
+            total_amount=Decimal("9999.00"),
+            subtotal=Decimal("14400.00"),
+            discount_total=Decimal("3600.00"),
+            tax_amount=Decimal("0.00"),
+            additional_charges=None,
+            field_confidences={"total_amount": 95.0},
+            overall_confidence=Decimal("95"),
+            extra_fields={},
+        )
+    )
+    assert len(res_bad_total.validation_errors) >= 1
+
+    res_mismatched_hdr = apply_validation(
+        NS(
+            lines=[_make_disc_line("40", "360", "3600", "10800", disc_pct="25")],
+            total_amount=Decimal("10800.00"),
+            subtotal=Decimal("14400.00"),
+            discount_total=Decimal("500.00"),
+            tax_amount=Decimal("0.00"),
+            additional_charges=None,
+            field_confidences={"total_amount": 95.0},
+            overall_confidence=Decimal("95"),
+            extra_fields={},
+        )
+    )
+    assert any("discount_total (500.00)" in e for e in res_mismatched_hdr.validation_errors)

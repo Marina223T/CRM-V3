@@ -600,12 +600,13 @@ class TestPhase2GInvoices(unittest.TestCase):
         }).json()
         self.admin_client.post(f"/api/v1/invoices/{inv['id']}/issue")
 
-        # Credit 1 pack
-        self.admin_client.post("/api/v1/invoices/credit-notes", json={
+        # Credit 1 pack -> Pending -> Admin Approve
+        cn_void = self.admin_client.post("/api/v1/invoices/credit-notes", json={
             "invoice_id": inv["id"],
             "reason": "Damage allowance",
             "lines": [{"invoice_line_id": inv["lines"][0]["id"], "credited_package_quantity": "1.0000"}],
-        })
+        }).json()
+        self.admin_client.post(f"/api/v1/invoices/credit-notes/{cn_void['id']}/approve")
 
         # Try to void
         res = self.admin_client.post(f"/api/v1/invoices/{inv['id']}/void", json={"reason": "Cancel"})
@@ -621,7 +622,7 @@ class TestPhase2GInvoices(unittest.TestCase):
         }).json()
         self.admin_client.post(f"/api/v1/invoices/{inv['id']}/issue")
 
-        # Issue credit note for 2 packs
+        # Issue credit note for 2 packs (starts pending, then Admin approves)
         res = self.admin_client.post("/api/v1/invoices/credit-notes", json={
             "invoice_id": inv["id"],
             "reason": "Price rebate agreed by GM",
@@ -630,7 +631,12 @@ class TestPhase2GInvoices(unittest.TestCase):
         self.assertEqual(res.status_code, 201)
         data = res.json()
         self.assertTrue(data["credit_note_number"].startswith("CN-"))
+        self.assertEqual(data["status"], "pending")
         self.assertEqual(float(data["total_amount"]), 400.0)  # 2 * 200
+
+        app_res = self.admin_client.post(f"/api/v1/invoices/credit-notes/{data['id']}/approve")
+        self.assertEqual(app_res.status_code, 200)
+        self.assertEqual(app_res.json()["status"], "approved")
 
         # Check invoice remaining receivable updated
         inv_after = self.admin_client.get(f"/api/v1/invoices/{inv['id']}").json()
@@ -695,6 +701,7 @@ class TestPhase2GInvoices(unittest.TestCase):
             "reason": "Rebate",
             "lines": [{"invoice_line_id": inv["lines"][0]["id"], "credited_package_quantity": "5.0000"}],
         }).json()
+        self.admin_client.post(f"/api/v1/invoices/credit-notes/{cn['id']}/approve")
 
         self.assertEqual(float(cn["total_amount"]), 1000.0)
         inv_updated = self.admin_client.get(f"/api/v1/invoices/{inv['id']}").json()
@@ -709,11 +716,12 @@ class TestPhase2GInvoices(unittest.TestCase):
         }).json()
         self.admin_client.post(f"/api/v1/invoices/{inv['id']}/issue")
 
-        self.admin_client.post("/api/v1/invoices/credit-notes", json={
+        cn_full = self.admin_client.post("/api/v1/invoices/credit-notes", json={
             "invoice_id": inv["id"],
             "reason": "Full return/credit",
             "lines": [{"invoice_line_id": inv["lines"][0]["id"], "credited_package_quantity": "5.0000"}],
-        })
+        }).json()
+        self.admin_client.post(f"/api/v1/invoices/credit-notes/{cn_full['id']}/approve")
 
         inv_updated = self.admin_client.get(f"/api/v1/invoices/{inv['id']}").json()
         self.assertEqual(inv_updated["status"], "fully_credited")

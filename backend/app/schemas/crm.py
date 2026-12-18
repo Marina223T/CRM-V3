@@ -1,8 +1,8 @@
 import uuid
 from datetime import datetime
 from decimal import Decimal
-from typing import Literal, Optional
-from pydantic import BaseModel, Field, EmailStr
+from typing import Any, Literal, Optional
+from pydantic import BaseModel, Field, EmailStr, model_validator
 
 
 # ─── Territory Schemas ────────────────────────────────────────────────────────
@@ -100,7 +100,6 @@ class HCOCreate(BaseModel):
     name: str = Field(..., min_length=2, max_length=255)
     name_ar: Optional[str] = Field(None, max_length=255)
     hco_type: Literal["hospital", "clinic", "pharmacy", "medical_center", "laboratory", "other"] = "clinic"
-    classification: Literal["Class A", "Class B", "Class C"] = "Class A"
     territory_id: Optional[uuid.UUID] = None
     region: Optional[str] = Field(None, max_length=100)
     city: Optional[str] = Field(None, max_length=100)
@@ -113,12 +112,20 @@ class HCOCreate(BaseModel):
     assigned_rep_id: Optional[uuid.UUID] = None
     notes: Optional[str] = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def reject_hcp_specialty_fields(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            for forbidden in ("specialty", "specialty_id", "sub_specialty"):
+                if forbidden in data and data[forbidden] not in (None, ""):
+                    raise ValueError(f"Field '{forbidden}' is not applicable to HCO organization records.")
+        return data
+
 
 class HCOUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=2, max_length=255)
     name_ar: Optional[str] = Field(None, max_length=255)
     hco_type: Optional[Literal["hospital", "clinic", "pharmacy", "medical_center", "laboratory", "other"]] = None
-    classification: Optional[Literal["Class A", "Class B", "Class C"]] = None
     territory_id: Optional[uuid.UUID] = None
     region: Optional[str] = Field(None, max_length=100)
     city: Optional[str] = Field(None, max_length=100)
@@ -132,13 +139,21 @@ class HCOUpdate(BaseModel):
     notes: Optional[str] = None
     is_active: Optional[bool] = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def reject_hcp_specialty_fields(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            for forbidden in ("specialty", "specialty_id", "sub_specialty"):
+                if forbidden in data and data[forbidden] not in (None, ""):
+                    raise ValueError(f"Field '{forbidden}' is not applicable to HCO organization records.")
+        return data
+
 
 class HCOResponse(BaseModel):
     id: str
     name: str
     name_ar: Optional[str] = None
     hco_type: str
-    classification: str
     territory_id: Optional[str] = None
     territory_name: Optional[str] = None
     region: Optional[str] = None
@@ -291,7 +306,7 @@ class ClientUnifiedRecord(BaseModel):
     status: str
     active: bool
     specialty: str
-    classification: str
+    classification: Optional[str] = None
     region: str
     rep_id: Optional[str] = None
     rep_name: Optional[str] = None

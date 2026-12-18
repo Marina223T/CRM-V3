@@ -1,10 +1,11 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { StatusPill } from '@/ui/design-system/components/StatusPill'
 import { useT } from '@/lib/i18n'
+import { useLiveRefresh } from '@/lib/hooks/use-live-resource'
 import { reportsApi, type SalesDistributionReport, type TargetsPerformanceReport } from '@/lib/reports/reports-service'
-import type { ReportFiltersState } from './ReportFilters'
+import { buildReportApiParams, type ReportFiltersState } from './ReportFilters'
 
 export interface SalesPerformanceReportProps {
   filters: ReportFiltersState
@@ -17,33 +18,31 @@ export function SalesPerformanceReport({ filters }: SalesPerformanceReportProps)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
-  useEffect(() => {
-    let cancelled = false
+  const loadReport = useCallback(async () => {
     setLoading(true)
     setError(null)
-
-    Promise.all([
-      reportsApi.getSalesDistribution({}),
-      reportsApi.getTargetsPerformance({}),
-    ])
-      .then(([s, t]) => {
-        if (!cancelled) {
-          setSalesData(s)
-          setTargetsData(t)
-          setLoading(false)
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : String(err))
-          setLoading(false)
-        }
-      })
-
-    return () => {
-      cancelled = true
+    try {
+      const apiParams = buildReportApiParams(filters)
+      const [s, t] = await Promise.all([
+        reportsApi.getSalesDistribution(apiParams),
+        reportsApi.getTargetsPerformance(apiParams),
+      ])
+      setSalesData(s)
+      setTargetsData(t)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setLoading(false)
     }
   }, [filters])
+
+  useEffect(() => {
+    void loadReport()
+  }, [loadReport])
+
+  useLiveRefresh(['invoices', 'sell-in', 'sell-out', 'targets', 'reports'], () => {
+    void loadReport()
+  })
 
   if (loading) {
     return (

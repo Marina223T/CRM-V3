@@ -518,7 +518,7 @@ export const en = {
   'visitPlan.title': 'Visit Plan',
   'visitPlan.subtitle': 'Optimized route sequencing, appointment slots, and travel pacing.',
   'visitPlan.emptyState': 'Route and travel pacing synced with Google Maps GPS',
-  'visitPlan.todayRoute': "Today's Scheduled Route · Tuesday, Oct 24",
+  'visitPlan.todayRoute': "Today's Scheduled Route",
   'visitPlan.confirmedStops': '3 confirmed stops · Estimated driving time: 45 mins',
 
   // Common additions
@@ -561,7 +561,6 @@ export const en = {
   'invoices.toolbar.thisMonth': 'This month',
   'invoices.toolbar.lastMonth': 'Last month',
   'invoices.toolbar.allSources': 'All sources',
-  'invoices.toolbar.telegram': 'Telegram',
   'invoices.toolbar.webUpload': 'Web upload',
 
   // Invoice Upload Modal
@@ -807,15 +806,7 @@ export const en = {
   'profile.eyebrow': 'FIELD REPRESENTATIVE',
   'profile.title': 'My profile',
   'profile.story': 'Personal preferences, real-time dispatch alerts, and workspace credentials.',
-  'profile.telegramLinkedToast': 'Telegram notifications linked successfully',
-  'profile.telegramUnlinkedToast': 'Telegram notifications unlinked',
-  'profile.telegramTitle': 'Telegram Notifications',
-  'profile.telegramDesc': 'Receive instant dispatch alerts, doctor visit reminders, and urgent batch expiry notifications on Telegram.',
   'profile.statusLabel': 'Status:',
-  'profile.telegramHandleLinked': '(@{handle} linked)',
-  'profile.telegramNotConnected': '(Not connected)',
-  'profile.unlinkTelegram': 'Unlink Telegram',
-  'profile.linkTelegram': 'Link Telegram',
   'profile.themeTitle': 'Interface Theme',
   'profile.currentlyUsing': 'Currently using {theme}',
   'profile.switchToTheme': 'Switch to {theme} mode',

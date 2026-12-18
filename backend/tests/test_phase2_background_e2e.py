@@ -17,7 +17,6 @@ from app.models.ocr_document import InvoiceDocument, OCRProcessingJob
 from app.models.user import User
 from app.services.document_intake_service import DocumentIntakeService
 from app.services.ocr_engine import ExtractedInvoiceData, ExtractedLineItem, OCREngine
-from app.services.telegram_service import TelegramService
 
 
 def _get_or_create_admin(db):
@@ -157,42 +156,4 @@ def test_api_background_queued_to_needs_review_and_failure_and_recovery(monkeypa
         assert stuck_doc.status == "failed"
     finally:
         app.dependency_overrides.pop(get_current_user, None)
-        db.close()
-
-
-def test_telegram_background_ingestion_with_test_doubles():
-    db = SessionLocal()
-    try:
-        admin = _get_or_create_admin(db)
-        tg_id = int(uuid.uuid4().int % 900_000_000 + 100_000_000)
-        admin.telegram_user_id = tg_id
-        db.commit()
-
-        sent_msgs = []
-
-        async def fake_send(chat_id, text):
-            sent_msgs.append((chat_id, text))
-
-        img_bytes = b"\xff\xd8\xff\xe0" + uuid.uuid4().bytes + b"\x00" * 64
-        update = {
-            "message": {
-                "message_id": 101,
-                "chat": {"id": 555001},
-                "from": {"id": tg_id},
-                "photo": [{"file_id": "tg_file_12345678", "width": 1280, "height": 720}],
-            }
-        }
-
-        with patch.object(
-            TelegramService, "get_authenticated_user_by_telegram_id", return_value=admin
-        ), patch.object(TelegramService, "_send_message", side_effect=fake_send), patch.object(
-            TelegramService, "_download_telegram_file", new=AsyncMock(return_value=img_bytes)
-        ), patch.object(OCREngine, "extract_document", return_value=_stub_extracted()):
-            res = asyncio.run(TelegramService.process_telegram_update(db, update))
-
-        assert res["status"] == "success"
-        assert len(sent_msgs) == 2
-        assert "Needs Review" in sent_msgs[1][1]
-        assert "File / Document" in sent_msgs[1][1]
-    finally:
         db.close()

@@ -79,11 +79,29 @@ class DistributorSalesAgg(BaseModel):
     delivered_value_egp: Decimal
 
 
+class InvoicedSalesItem(BaseModel):
+    invoice_id: uuid.UUID
+    invoice_number: str
+    issue_date: date
+    counterparty_name: str
+    counterparty_type: str
+    product_name: Optional[str] = None
+    quantity: Decimal
+    net_amount_egp: Decimal
+    status: str
+    is_order_linked: bool
+
+
 class SalesDistributionReportResponse(BaseModel):
     kpis: SalesDistributionKPIs
     items: List[SalesDistributionLineItem]
     by_product: List[ProductSalesAgg]
     by_distributor: List[DistributorSalesAgg]
+    invoiced_total_egp: Decimal = Decimal("0.00")
+    invoiced_qty: Decimal = Decimal("0.00")
+    invoiced_count: int = 0
+    standalone_invoiced_egp: Decimal = Decimal("0.00")
+    invoiced_items: List[InvoicedSalesItem] = []
     generated_at: datetime
     filters_applied: Dict[str, Any]
 
@@ -219,6 +237,9 @@ class InvoiceReportItem(BaseModel):
     invoice_number: str
     order_number: Optional[str] = None
     distributor_name: str
+    counterparty_id: Optional[uuid.UUID] = None
+    counterparty_type: Optional[str] = None
+    counterparty_name: Optional[str] = None
     issue_date: date
     supply_date: Optional[date] = None
     due_date: Optional[date] = None
@@ -231,8 +252,10 @@ class InvoiceReportItem(BaseModel):
 
 
 class DistributorARAgg(BaseModel):
-    distributor_id: uuid.UUID
+    distributor_id: Optional[uuid.UUID] = None
     distributor_name: str
+    counterparty_id: Optional[uuid.UUID] = None
+    counterparty_type: str = "distributor"
     total_invoiced: Decimal
     total_credited: Decimal
     total_paid: Decimal

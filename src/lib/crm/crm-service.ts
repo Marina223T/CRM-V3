@@ -50,7 +50,7 @@ export interface ClientUnifiedItem {
   status: string
   active: boolean
   specialty: string
-  classification: string
+  classification?: string | null
   region: string
   rep_id?: string | null
   rep_name?: string | null
@@ -236,7 +236,6 @@ export const crmService = {
     name: string
     name_ar?: string
     hco_type: string
-    classification?: string
     territory_id?: string
     region?: string
     city?: string

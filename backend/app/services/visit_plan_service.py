@@ -47,10 +47,10 @@ class VisitPlanService:
 
     @staticmethod
     def _assert_can_approve(db: Session, plan: VisitPlan, user: User) -> None:
-        if plan.rep_id == user.id:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="A user cannot approve or reject their own visit plan.")
         if user.role == "admin":
             return
+        if plan.rep_id == user.id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="A user cannot approve or reject their own visit plan.")
         if user.role == "business_unit_manager":
             rep = db.query(User).filter(User.id == plan.rep_id).first()
             if rep and user.business_unit and rep.business_unit == user.business_unit:
@@ -259,7 +259,9 @@ class VisitPlanService:
             joinedload(VisitPlan.reviewed_by),
             joinedload(VisitPlan.items).joinedload(VisitPlanItem.hcp),
             joinedload(VisitPlan.items).joinedload(VisitPlanItem.hco),
-        ).filter(VisitPlan.status == "pending", VisitPlan.rep_id != actor.id)
+        ).filter(VisitPlan.status == "pending")
+        if actor.role != "admin":
+            q = q.filter(VisitPlan.rep_id != actor.id)
 
         if actor.role == "first_line_manager":
             sub_ids = [r[0] for r in db.query(User.id).filter(User.manager_id == actor.id).all()]
@@ -302,7 +304,7 @@ class VisitPlanService:
     def _ensure_editable(plan: VisitPlan, actor: User) -> Optional[str]:
         if actor.role == "rep" and plan.rep_id != actor.id:
             raise HTTPException(status_code=403, detail="Cannot edit another representative's plan.")
-        if plan.status in ("pending", "cancelled"):
+        if plan.status == "cancelled":
             raise HTTPException(status_code=400, detail=f"Cannot edit a visit plan in status '{plan.status}'.")
         if plan.status == "approved":
             old_status = plan.status
@@ -329,10 +331,10 @@ class VisitPlanService:
             VisitPlanService._check_period_overlap(db, plan.rep_id, new_start, new_end, exclude_plan_id=plan.id)
             plan.period_start = new_start
             plan.period_end = new_end
-        if payload.title is not None:
+        if "title" in payload.model_fields_set and payload.title is not None:
             plan.title = payload.title
-        if payload.notes is not None:
-            plan.notes = payload.notes
+        if "notes" in payload.model_fields_set:
+            plan.notes = (payload.notes or "").strip() or None
 
         if reverted_from:
             log_action(
@@ -344,6 +346,19 @@ class VisitPlanService:
                 old_value={"status": reverted_from},
                 new_value={"status": plan.status},
                 ip_address=ip,
+            )
+            from app.services.notification_service import NotificationService
+            rep_user = db.query(User).filter(User.id == plan.rep_id).first()
+            plan_label = plan.title or f"{plan.period_start}..{plan.period_end}"
+            recipients = ([rep_user.manager_id] if rep_user and rep_user.manager_id else []) + NotificationService.get_active_admin_ids(db)
+            NotificationService.notify_users(
+                db, recipients, "visit_plans",
+                title=f"Visit Plan Re-Pending Approval: {plan_label}",
+                title_ar=f"خطة زيارات بانتظار إعادة الاعتماد: {plan_label}",
+                message=f"Approved visit plan '{plan_label}' was edited and returned to pending approval.",
+                message_ar=f"تم تعديل خطة الزيارات المعتمدة '{plan_label}' وإعادتها لقيد المراجعة.",
+                entity_type="visit_plan", entity_id=str(plan.id), action_page="Visit plan",
+                event_key=f"vp-reopen-{plan.id}-{plan.updated_at.isoformat() if plan.updated_at else ''}",
             )
         db.commit()
         return VisitPlanService.get_plan(db, plan.id, actor)
@@ -456,6 +471,19 @@ class VisitPlanService:
             new_value={"status": "pending"},
             ip_address=ip,
         )
+        from app.services.notification_service import NotificationService
+        rep_user = db.query(User).filter(User.id == plan.rep_id).first()
+        plan_label = plan.title or f"{plan.period_start}..{plan.period_end}"
+        recipients = ([rep_user.manager_id] if rep_user and rep_user.manager_id else []) + NotificationService.get_active_admin_ids(db)
+        NotificationService.notify_users(
+            db, recipients, "visit_plans",
+            title=f"Visit Plan Submitted: {plan_label}",
+            title_ar=f"تم تقديم خطة زيارات: {plan_label}",
+            message=f"Visit plan '{plan_label}' was submitted for approval.",
+            message_ar=f"تم تقديم خطة الزيارات '{plan_label}' للاعتماد.",
+            entity_type="visit_plan", entity_id=str(plan.id), action_page="Visit plan",
+            event_key=f"vp-submit-{plan.id}",
+        )
         db.commit()
         return VisitPlanService.get_plan(db, plan.id, actor)
 
@@ -482,6 +510,17 @@ class VisitPlanService:
             old_value={"status": old_status},
             new_value={"status": "approved", "reviewed_by_id": str(actor.id)},
             ip_address=ip,
+        )
+        from app.services.notification_service import NotificationService
+        plan_label = plan.title or f"{plan.period_start}..{plan.period_end}"
+        NotificationService.notify_users(
+            db, [plan.rep_id], "visit_plans",
+            title=f"Visit Plan Approved: {plan_label}",
+            title_ar=f"تم اعتماد خطة الزيارات: {plan_label}",
+            message=f"Your visit plan '{plan_label}' has been approved.",
+            message_ar=f"تم اعتماد خطة الزيارات الخاصة بك '{plan_label}'.",
+            entity_type="visit_plan", entity_id=str(plan.id), action_page="Visit plan",
+            event_key=f"vp-approve-{plan.id}",
         )
         db.commit()
         return VisitPlanService.get_plan(db, plan.id, actor)
@@ -511,6 +550,18 @@ class VisitPlanService:
             old_value={"status": old_status},
             new_value={"status": "rejected", "rejection_reason": plan.rejection_reason},
             ip_address=ip,
+        )
+        from app.services.notification_service import NotificationService
+        plan_label = plan.title or f"{plan.period_start}..{plan.period_end}"
+        NotificationService.notify_users(
+            db, [plan.rep_id], "visit_plans",
+            priority="high",
+            title=f"Visit Plan Rejected: {plan_label}",
+            title_ar=f"تم رفض خطة الزيارات: {plan_label}",
+            message=f"Visit plan '{plan_label}' was rejected: {plan.rejection_reason}",
+            message_ar=f"تم رفض خطة الزيارات '{plan_label}': {plan.rejection_reason}",
+            entity_type="visit_plan", entity_id=str(plan.id), action_page="Visit plan",
+            event_key=f"vp-reject-{plan.id}",
         )
         db.commit()
         return VisitPlanService.get_plan(db, plan.id, actor)

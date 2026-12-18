@@ -222,14 +222,13 @@ class TestPhase2ACRM(unittest.TestCase):
         t_res = self.client.post("/api/v1/crm/territories", json={"name": "Cairo Central", "target": 100000.00})
         t_id = t_res.json()["id"]
 
-        # A. Create HCO (Hospital)
+        # A. Create HCO (Hospital) without HCP classification
         hco_res = self.client.post(
             "/api/v1/crm/hcos",
             json={
                 "name": "Al Salam International Hospital",
                 "name_ar": "مستشفى السلام الدولي",
                 "hco_type": "hospital",
-                "classification": "Class A",
                 "territory_id": t_id,
                 "city": "Cairo",
                 "address": "Corniche El Nile, Maadi",
@@ -240,6 +239,7 @@ class TestPhase2ACRM(unittest.TestCase):
         hco_data = hco_res.json()
         hco_id = hco_data["id"]
         self.assertEqual(hco_data["hco_type"], "hospital")
+        self.assertNotIn("classification", hco_data)
 
         # B. Duplicate active HCO in same location rejected
         dup_res = self.client.post(
@@ -253,13 +253,21 @@ class TestPhase2ACRM(unittest.TestCase):
         )
         self.assertEqual(dup_res.status_code, 409)
 
-        # C. Update HCO
+        # C. Update HCO without HCP classification
         upd_res = self.client.put(
             f"/api/v1/crm/hcos/{hco_id}",
-            json={"classification": "Class B", "phone": "0225240999"},
+            json={"phone": "0225240999"},
         )
         self.assertEqual(upd_res.status_code, 200)
-        self.assertEqual(upd_res.json()["classification"], "Class B")
+        self.assertEqual(upd_res.json()["phone"], "0225240999")
+        self.assertNotIn("classification", upd_res.json())
+
+        # C2. Unified clients response does not expose HCP classification on HCOs
+        uni_res = self.client.get("/api/v1/crm/clients")
+        self.assertEqual(uni_res.status_code, 200)
+        hco_uni = next(x for x in uni_res.json()["items"] if x["id"] == hco_id)
+        self.assertIsNone(hco_uni["classification"])
+        self.assertNotIn("Class ", hco_uni["meta"])
 
         # D. Archive HCO (soft delete)
         arch_res = self.client.delete(f"/api/v1/crm/hcos/{hco_id}")
@@ -313,6 +321,17 @@ class TestPhase2ACRM(unittest.TestCase):
             },
         )
         self.assertEqual(dup_lic.status_code, 409)
+
+        # B2. HCP classification validation remains intact (Class A/B/C only)
+        self.assertEqual(hcp_res.json()["classification"], "Class A")
+        bad_cls = self.client.post(
+            "/api/v1/crm/hcps",
+            json={
+                "full_name": "Dr. Invalid Class",
+                "classification": "Class Z",
+            },
+        )
+        self.assertEqual(bad_cls.status_code, 422)
 
         # C. Update HCP
         upd_res = self.client.put(

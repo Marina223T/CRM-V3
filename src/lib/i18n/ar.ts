@@ -520,7 +520,7 @@ export const ar: Partial<Record<TranslationKey, string>> = {
   'visitPlan.title': 'خطة الزيارات',
   'visitPlan.subtitle': 'تحسين تسلسل المسارات، مواعيد الزيارات، وجدولة التنقل.',
   'visitPlan.emptyState': 'تم مزامنة المسار والتنقل مع خرائط جوجل GPS',
-  'visitPlan.todayRoute': 'مسار اليوم المجدول · الثلاثاء، 24 أكتوبر',
+  'visitPlan.todayRoute': 'مسار اليوم المجدول',
   'visitPlan.confirmedStops': '3 محطات مؤكدة · الوقت المتوقع للقيادة: 45 دقيقة',
 
   // Common additions
@@ -563,7 +563,6 @@ export const ar: Partial<Record<TranslationKey, string>> = {
   'invoices.toolbar.thisMonth': 'هذا الشهر',
   'invoices.toolbar.lastMonth': 'الشهر الماضي',
   'invoices.toolbar.allSources': 'كل المصادر',
-  'invoices.toolbar.telegram': 'تليجرام',
   'invoices.toolbar.webUpload': 'رفع من الموقع',
 
   // Invoice Upload Modal
@@ -809,15 +808,7 @@ export const ar: Partial<Record<TranslationKey, string>> = {
   'profile.eyebrow': 'المندوب الميداني',
   'profile.title': 'ملفي الشخصي',
   'profile.story': 'التفضيلات الشخصية، تنبيهات التوزيع الفوري، وبيانات اعتماد المساحة.',
-  'profile.telegramLinkedToast': 'تم ربط إشعارات تليجرام بنجاح',
-  'profile.telegramUnlinkedToast': 'تم إلغاء ربط إشعارات تليجرام',
-  'profile.telegramTitle': 'إشعارات تليجرام',
-  'profile.telegramDesc': 'استقبل تنبيهات التوزيع الفورية، تذكيرات زيارات الأطباء، وإشعارات الدفعات المنتهية على تليجرام.',
   'profile.statusLabel': 'الحالة:',
-  'profile.telegramHandleLinked': '(@{handle} مرتبط)',
-  'profile.telegramNotConnected': '(غير متصل)',
-  'profile.unlinkTelegram': 'إلغاء ربط تليجرام',
-  'profile.linkTelegram': 'ربط تليجرام',
   'profile.themeTitle': 'مظهر الواجهة',
   'profile.currentlyUsing': 'تستخدم حالياً {theme}',
   'profile.switchToTheme': 'التبديل لوضع {theme}',

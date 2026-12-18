@@ -3,7 +3,7 @@ import { RefreshCw } from 'lucide-react'
 import { Button } from '@/ui/design-system/components/Button'
 import { StandardModal } from '@/ui/design-system/components/Modal'
 import { useT } from '@/lib/i18n'
-import { inventoryClient, warehouseClient, type WarehouseItem } from '@/lib/inventory/inventory-service'
+import { inventoryClient, warehouseClient, type StockBalanceItem, type WarehouseItem } from '@/lib/inventory/inventory-service'
 import { productService, type ProductItem } from '@/lib/products/product-service'
 
 export type StockActionType = 'receive' | 'adjustment' | 'transfer'
@@ -33,6 +33,8 @@ export function StockActionModal({
 
   const [batchNo, setBatchNo] = useState('')
   const [expiryDate, setExpiryDate] = useState('')
+  const [availableBatches, setAvailableBatches] = useState<StockBalanceItem[]>([])
+  const [selectedBatchId, setSelectedBatchId] = useState<string>('')
   const [qty, setQty] = useState<number>(100)
   const [reason, setReason] = useState('')
   const [notes, setNotes] = useState('')
@@ -70,6 +72,44 @@ export function StockActionModal({
       isMounted = false
     }
   }, [actionType])
+
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      await Promise.resolve()
+      if (cancelled) return
+      if (!actionType || actionType === 'receive' || !selectedProductId || !selectedWarehouseId) {
+        setAvailableBatches([])
+        setSelectedBatchId('')
+        return
+      }
+      try {
+        const res = await inventoryClient.listBalances({
+          productId: selectedProductId,
+          warehouseId: selectedWarehouseId,
+          pageSize: 100,
+        })
+        if (cancelled) return
+        const batches = (res.items || [])
+          .filter((b) => Boolean(b.batch_id))
+          .sort((a, b) => {
+            if (!a.expiry_date && !b.expiry_date) return 0
+            if (!a.expiry_date) return 1
+            if (!b.expiry_date) return -1
+            return a.expiry_date.localeCompare(b.expiry_date)
+          })
+        setAvailableBatches(batches)
+        setSelectedBatchId((prev) =>
+          prev && batches.some((b) => b.batch_id === prev) ? prev : batches[0]?.batch_id || ''
+        )
+      } catch {
+        if (!cancelled) setAvailableBatches([])
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [actionType, selectedProductId, selectedWarehouseId])
 
   if (!actionType) return null
 
@@ -147,6 +187,7 @@ export function StockActionModal({
         await inventoryClient.adjustStock({
           productId: selectedProductId,
           warehouseId: selectedWarehouseId,
+          batchId: selectedBatchId || undefined,
           newQuantity: qty,
           reason: reason.trim(),
           notes: notes.trim() || undefined,
@@ -174,6 +215,7 @@ export function StockActionModal({
           sourceWarehouseId: selectedWarehouseId,
           destinationWarehouseId: destinationWarehouseId,
           productId: selectedProductId,
+          batchId: selectedBatchId || undefined,
           quantity: qty,
           reason: reason.trim() || 'Warehouse transfer',
           notes: notes.trim() || undefined,
@@ -308,6 +350,35 @@ export function StockActionModal({
                       {w.name} ({w.code})
                     </option>
                   ))}
+              </select>
+            </div>
+          )}
+
+          {/* FEFO Batch Selector for Adjustment & Transfer */}
+          {(actionType === 'adjustment' || actionType === 'transfer') && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              <label style={{ fontSize: '13px', fontWeight: 600 }}>
+                Batch (FEFO Order)
+              </label>
+              <select
+                value={selectedBatchId}
+                onChange={(e) => setSelectedBatchId(e.target.value)}
+                disabled={saving}
+                className="input-select"
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: '8px',
+                  border: '1px solid var(--border-soft)',
+                  backgroundColor: 'var(--surface)',
+                  color: 'var(--body-text)',
+                }}
+              >
+                <option value="">All / Unbatched Aggregate</option>
+                {availableBatches.map((b) => (
+                  <option key={b.id} value={b.batch_id || ''}>
+                    {b.batch_number} · Exp {b.expiry_date || 'N/A'} · Avail {Number(b.available_quantity).toLocaleString()} {b.base_unit}
+                  </option>
+                ))}
               </select>
             </div>
           )}

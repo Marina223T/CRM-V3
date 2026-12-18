@@ -1,6 +1,7 @@
 import importlib
 import sys
 import unittest
+from unittest.mock import patch
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -49,8 +50,17 @@ class TestAuthAndAccountLifecycleAPI(unittest.TestCase):
         # Reset rate limiter to prevent cross-test contamination
         from app.core.rate_limiter import limiter
         limiter.reset()
+        self._email_patchers = [
+            patch("app.services.auth_service.EmailService.send_verification_otp", return_value=None),
+            patch("app.services.auth_service.EmailService.send_password_reset", return_value=None),
+            patch("app.services.admin_service.EmailService.send_invitation", return_value=None),
+        ]
+        for p in self._email_patchers:
+            p.start()
 
     def tearDown(self):
+        for p in getattr(self, "_email_patchers", []):
+            p.stop()
         self.db.close()
 
     # ─────────────────────────────────────────────────────────────

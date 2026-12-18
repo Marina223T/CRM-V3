@@ -2,7 +2,7 @@ import uuid
 from datetime import date, datetime
 from decimal import Decimal
 from typing import List, Optional
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 # ─── Warehouse Schemas ────────────────────────────────────────────────────────
@@ -136,6 +136,8 @@ class StockBalanceItem(BaseModel):
     expiry_date: Optional[date] = None
     quantity: Decimal
     reserved_quantity: Decimal
+    quarantine_quantity: Decimal = Decimal("0.0000")
+    damaged_quantity: Decimal = Decimal("0.0000")
     available_quantity: Decimal
     base_unit: str
     min_threshold: Decimal
@@ -149,6 +151,8 @@ class ProductWarehouseStockItem(BaseModel):
     warehouse_code: str
     quantity: Decimal
     reserved_quantity: Decimal
+    quarantine_quantity: Decimal = Decimal("0.0000")
+    damaged_quantity: Decimal = Decimal("0.0000")
     available_quantity: Decimal
     base_unit: str
 
@@ -308,6 +312,12 @@ class ReconciliationItem(BaseModel):
     materialized_balance: Decimal
     ledger_derived_balance: Decimal
     discrepancy: Decimal
+    quarantine_materialized: Decimal = Decimal("0.0000")
+    quarantine_ledger: Decimal = Decimal("0.0000")
+    quarantine_discrepancy: Decimal = Decimal("0.0000")
+    damaged_materialized: Decimal = Decimal("0.0000")
+    damaged_ledger: Decimal = Decimal("0.0000")
+    damaged_discrepancy: Decimal = Decimal("0.0000")
     is_balanced: bool
 
 
@@ -315,3 +325,89 @@ class ReconciliationReport(BaseModel):
     total_checked: int
     discrepancies_count: int
     items: List[ReconciliationItem]
+
+
+# ─── Rep Stock Allocation Schemas ─────────────────────────────────────────────
+
+class RepStockAllocationCreate(BaseModel):
+    rep_id: uuid.UUID
+    source_warehouse_id: uuid.UUID
+    product_id: uuid.UUID
+    batch_id: Optional[uuid.UUID] = None
+    quantity: Decimal = Field(..., gt=0)
+    reason: str = Field(..., min_length=2, max_length=500)
+    notes: Optional[str] = None
+    idempotency_key: Optional[str] = Field(None, max_length=100)
+
+    @field_validator("quantity")
+    @classmethod
+    def validate_positive_integer_quantity(cls, v: Decimal) -> Decimal:
+        if v <= 0 or v != v.to_integral_value():
+            raise ValueError("Allocation quantity must be a positive whole integer.")
+        return v
+
+
+class RepStockBalanceItem(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    rep_id: uuid.UUID
+    rep_name: Optional[str] = None
+    rep_email: Optional[str] = None
+    product_id: uuid.UUID
+    product_name: Optional[str] = None
+    product_code: Optional[str] = None
+    batch_id: uuid.UUID
+    batch_number: Optional[str] = None
+    expiry_date: Optional[date] = None
+    quantity: Decimal
+    reserved_quantity: Decimal
+    available_quantity: Decimal
+    base_unit: str
+    updated_at: datetime
+
+
+class RepStockBalanceListResponse(BaseModel):
+    items: List[RepStockBalanceItem]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+
+
+class RepStockAllocationItem(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    allocation_number: str
+    rep_id: uuid.UUID
+    rep_name: Optional[str] = None
+    allocated_by_id: uuid.UUID
+    allocated_by_name: Optional[str] = None
+    source_warehouse_id: uuid.UUID
+    source_warehouse_name: Optional[str] = None
+    product_id: uuid.UUID
+    product_name: Optional[str] = None
+    product_code: Optional[str] = None
+    batch_id: uuid.UUID
+    batch_number: Optional[str] = None
+    expiry_date: Optional[date] = None
+    stock_movement_id: uuid.UUID
+    quantity: Decimal
+    base_unit: str
+    reason: str
+    notes: Optional[str] = None
+    created_at: datetime
+
+
+class RepStockAllocationBatchResponse(BaseModel):
+    items: List[RepStockAllocationItem]
+    total_quantity: Decimal
+
+
+class RepStockAllocationListResponse(BaseModel):
+    items: List[RepStockAllocationItem]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int

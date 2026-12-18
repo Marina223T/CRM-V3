@@ -21,10 +21,12 @@ from typing import Any, Dict, List, Optional, Tuple
 ZERO = Decimal("0.00")
 HUNDRED = Decimal("100")
 LINE_TOL = Decimal("0.50")
+MAX_LINE_QUANTITY = Decimal("100000")
 REVIEW_CONF_THRESHOLD = 70.0
 CRITICAL_FIELD_CONF_THRESHOLD = 80.0
 
-_LOCATION_RE = re.compile(r"^[A-Z]-\d{1,3}-\d{1,3}$")
+# Supplier-agnostic location code: supports rack-bin (A-12-3) and compact shelf codes (Z21T, ثZ21)
+_LOCATION_RE = re.compile(r"^[A-Za-z\u0600-\u06FF][A-Za-z0-9\-]{1,15}$")
 _BATCH_RE = re.compile(r"^[A-Za-z0-9\-/]{3,20}$")
 _SUPPLIER_CODE_RE = re.compile(r"^\d{3,6}$")
 _PRINT_TIME_RE = re.compile(r"^(?:[01]?\d|2[0-3]):[0-5]\d:[0-5]\d(?:\s*(?:AM|PM|ص|م))?$", re.IGNORECASE)
@@ -77,6 +79,10 @@ def check_line(line: Any) -> List[str]:
     if extra is None:
         extra = {}
     missing = extra.get("missing_fields")
+    if extra.get("quantity_out_of_range"):
+        raw_q = extra.get("raw_quantity", "?")
+        problems.append(f"line {n}: quantity '{raw_q}' is out of domain bounds [1, {MAX_LINE_QUANTITY}]")
+        return problems
     if missing:
         problems.append(f"line {n}: missing {', '.join(missing)}")
         return problems
@@ -85,8 +91,9 @@ def check_line(line: Any) -> List[str]:
     if qty is None or price is None or total is None:
         problems.append(f"line {n}: incomplete numeric fields")
         return problems
-    if qty <= 0:
-        problems.append(f"line {n}: quantity <= 0 ({qty})")
+    if qty <= 0 or qty > MAX_LINE_QUANTITY:
+        problems.append(f"line {n}: quantity '{qty}' is out of domain bounds [1, {MAX_LINE_QUANTITY}]")
+        return problems
     if price <= 0:
         problems.append(f"line {n}: unit_price <= 0 ({price})")
 
@@ -143,6 +150,17 @@ def totals_reconcile(data: Any) -> Dict[str, Any]:
     Tries every plausible way the printed grand total can be built from the lines:
     sum(lines) [+ tax] [- header discount] [+ charges]. Returns the matching recipe or None.
     """
+    for l in data.lines:
+        l_ex = getattr(l, "extra_fields", None) or {}
+        lq = _d(getattr(l, "quantity", None))
+        if l_ex.get("quantity_out_of_range") or (lq is not None and (lq <= 0 or lq > MAX_LINE_QUANTITY)):
+            return {
+                "checked": False,
+                "ok": None,
+                "recipe": None,
+                "sum_lines": None,
+                "refused_reason": "critical_field_out_of_range",
+            }
     total = _d(data.total_amount)
     line_totals = [_d(l.line_total) for l in data.lines]
     if total is None or not data.lines or any(t is None for t in line_totals):
@@ -154,11 +172,27 @@ def totals_reconcile(data: Any) -> Dict[str, Any]:
     chg = _d(data.additional_charges)
     tol = _invoice_tolerance(total)
 
+    # Compute total discount already reflected inside line_totals (sum(qty*price) - sum(line_totals))
+    sum_gross = ZERO
+    has_all_gross = True
+    for l in data.lines:
+        lq = _d(getattr(l, "quantity", None))
+        lp = _d(getattr(l, "unit_price", None))
+        if lq is None or lp is None or lq <= ZERO or lp < ZERO:
+            has_all_gross = False
+            break
+        sum_gross += (lq * lp).quantize(Decimal("0.01"))
+    line_disc_applied = max(ZERO, (sum_gross - base).quantize(Decimal("0.01"))) if has_all_gross else ZERO
+
+    vat_inclusive = bool((getattr(data, "extra_fields", None) or {}).get("vat_inclusive_lines"))
     options = []
-    if tax is not None and tax != 0:
+    if tax is not None and tax != 0 and not vat_inclusive:
         options.append(("+tax", tax))
     if disc is not None and disc != 0:
         options.append(("-discount", -disc))
+        if line_disc_applied > ZERO and disc > line_disc_applied + tol:
+            extra_header_disc = (disc - line_disc_applied).quantize(Decimal("0.01"))
+            options.append(("-extra_header_discount", -extra_header_disc))
     if chg is not None and chg != 0:
         options.append(("+charges", chg))
 
@@ -176,10 +210,28 @@ def totals_reconcile(data: Any) -> Dict[str, Any]:
     assert best is not None
     unused_nonzero: List[str] = []
     used_set = set(best[1])
-    if tax is not None and tax != 0 and "+tax" not in used_set:
+    if tax is not None and tax != 0 and not vat_inclusive and "+tax" not in used_set:
         unused_nonzero.append(f"tax_amount ({tax})")
-    if disc is not None and disc != 0 and "-discount" not in used_set:
+
+    # A non-zero header discount_total is legitimately accounted for if:
+    # 1) it was deducted as an extra header discount (-discount or -extra_header_discount), OR
+    # 2) it equals the sum of line-level discounts already deducted inside sum_lines (no double-counting).
+    disc_explained_by_lines = (
+        disc is not None
+        and disc != 0
+        and line_disc_applied > ZERO
+        and abs(disc - line_disc_applied) <= tol
+        and best[0] <= tol
+    )
+    if (
+        disc is not None
+        and disc != 0
+        and "-discount" not in used_set
+        and "-extra_header_discount" not in used_set
+        and not disc_explained_by_lines
+    ):
         unused_nonzero.append(f"discount_total ({disc})")
+
     if chg is not None and chg != 0 and "+charges" not in used_set:
         unused_nonzero.append(f"additional_charges ({chg})")
 
@@ -219,20 +271,23 @@ def validate_invoice(
         errors.append("no line items extracted")
 
     bad_lines = 0
+    line_error_indices: List[int] = []
     for line in data.lines:
         probs = check_line(line)
         if probs:
             bad_lines += 1
-            errors.extend(probs)
+            for p_msg in probs:
+                line_error_indices.append(len(errors))
+                errors.append(p_msg)
         exp = getattr(line, "expiry_date", None)
         if isinstance(exp, date) and exp < date.today():
             warnings.append(f"line {line.line_number}: expiry {exp.isoformat()} is in the past")
         loc = getattr(line, "location", None)
         if loc and not _LOCATION_RE.match(str(loc).strip()):
-            format_issues.append(f"line {line.line_number} location '{loc}' fails format ^[A-Z]-\\d{{1,3}}-\\d{{1,3}}$")
+            format_issues.append(f"line {line.line_number} location '{loc}' has invalid location format")
             ex = getattr(line, "extra_fields", None)
             if isinstance(ex, dict):
-                ex.setdefault("cell_warnings", {})["location"] = f"location '{loc}' fails ^[A-Z]-\\d{{1,3}}-\\d{{1,3}}$"
+                ex.setdefault("cell_warnings", {})["location"] = f"location '{loc}' has invalid location format"
                 ex["needs_review"] = True
         raw_row = str((getattr(line, "extra_fields", None) or {}).get("raw_row_text") or "")
         if getattr(line, "expiry_date", None) is None and re.search(r"\b\d{1,2}/\d{4}\b", raw_row):
@@ -259,11 +314,51 @@ def validate_invoice(
     for fi in format_issues:
         warnings.append(f"format check: {fi}")
 
+    # Self-proving VAT-inclusive line check:
+    # Accept ONLY when a single rate r = header_tax / header_subtotal fits EVERY line within LINE_TOL.
+    if bad_lines > 0 and data.lines:
+        htax_v = _d(getattr(data, "tax_amount", None))
+        hsub_v = _d(getattr(data, "subtotal", None))
+        if htax_v is not None and htax_v > ZERO and hsub_v is not None and hsub_v > ZERO:
+            vat_rate = htax_v / hsub_v
+            if ZERO < vat_rate < Decimal("0.50"):
+                all_vat_fit = True
+                for ln_v in data.lines:
+                    q_v = _d(getattr(ln_v, "quantity", None))
+                    p_v = _d(getattr(ln_v, "unit_price", None))
+                    t_v = _d(getattr(ln_v, "line_total", None))
+                    if q_v is None or p_v is None or t_v is None or q_v <= ZERO or p_v <= ZERO:
+                        all_vat_fit = False
+                        break
+                    g_v = (q_v * p_v).quantize(Decimal("0.01"))
+                    d_v = _d(getattr(ln_v, "discount", None)) or ZERO
+                    # Try net * (1 + vat_rate) against line_total
+                    matched_vat = False
+                    for _, d_cand in _discount_candidates(ln_v, g_v):
+                        net_v = g_v - d_cand
+                        if abs((net_v * (Decimal("1") + vat_rate)).quantize(Decimal("0.01")) - t_v) <= LINE_TOL:
+                            matched_vat = True
+                            break
+                    if not matched_vat and abs(((g_v - d_v) * (Decimal("1") + vat_rate)).quantize(Decimal("0.01")) - t_v) <= LINE_TOL:
+                        matched_vat = True
+                    if not matched_vat:
+                        all_vat_fit = False
+                        break
+                if all_vat_fit:
+                    if isinstance(getattr(data, "extra_fields", None), dict):
+                        data.extra_fields["vat_inclusive_lines"] = True
+                        data.extra_fields["vat_rate"] = f"{(vat_rate * HUNDRED).quantize(Decimal('0.01'))}%"
+                    for idx_rm in sorted(line_error_indices, reverse=True):
+                        errors.pop(idx_rm)
+                    bad_lines = 0
+
     if data.total_amount is None:
         warnings.append("grand total not found")
 
     rec = totals_reconcile(data)
-    if rec["checked"]:
+    if rec.get("refused_reason") == "critical_field_out_of_range":
+        errors.append("summary totals refused: critical numeric field out of range")
+    elif rec["checked"]:
         if not rec["ok"]:
             errors.append(
                 f"grand total {data.total_amount} does not match lines "

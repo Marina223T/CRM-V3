@@ -20,11 +20,22 @@ import { StatusPill } from '@/ui/design-system/components/StatusPill'
 import { Toast } from '@/ui/design-system/components/Toast'
 import { StockToolbar, type StockFiltersState } from './components/StockToolbar'
 import { StockActionModal, type StockActionType } from './components/StockActionModal'
+import { RepAllocationModal } from './components/RepAllocationModal'
+import { ReverseMovementModal } from './components/ReverseMovementModal'
+import { StockMovementsTable } from './components/StockMovementsTable'
+import { canAllocateToRepRole } from './components/rep-allocation-helpers'
 import { StockListItem } from './components/StockListItem'
-import { inventoryClient, type StockBalanceItem } from '@/lib/inventory/inventory-service'
+import {
+  inventoryClient,
+  type ReconciliationReport,
+  type RepStockAllocationItem,
+  type RepStockBalanceItem,
+  type StockBalanceItem,
+  type StockMovementItem,
+} from '@/lib/inventory/inventory-service'
 import { productService, type ProductItem } from '@/lib/products/product-service'
 import { useLiveResource } from '@/lib/hooks/use-live-resource'
-import { showSuccessToast } from '@/lib/feedback/mutation-feedback'
+import { showErrorToast, showSuccessToast } from '@/lib/feedback/mutation-feedback'
 import { useT } from '@/lib/i18n'
 import type { UserRole } from '@/lib/auth/types'
 import type { StockProductRecord } from './mock-data'
@@ -60,6 +71,7 @@ export default function StockPage({
     location: 'All locations',
   })
 
+  const [showZeroBalances, setShowZeroBalances] = useState(false)
   const {
     data: stockBundle,
     loading,
@@ -71,6 +83,7 @@ export default function StockPage({
         inventoryClient.listBalances({
           search: searchQuery || undefined,
           stockStatus: activeFilters.expiryStatus !== 'All expiry statuses' ? activeFilters.expiryStatus : undefined,
+          includeZero: showZeroBalances,
           pageSize: 100,
         }),
         productService.fetchProducts({
@@ -82,16 +95,81 @@ export default function StockPage({
       return { balances: balRes.items, products: prodRes.items }
     },
     ['stock', 'warehouses', 'products', 'invoices', 'sell-in'],
-    [searchQuery, activeFilters.expiryStatus],
+    [searchQuery, activeFilters.expiryStatus, showZeroBalances],
     { errorFallback: 'Failed to load stock balances' },
   )
 
   const balances = useMemo(() => stockBundle?.balances || [], [stockBundle])
   const allProducts = useMemo(() => stockBundle?.products || [], [stockBundle])
 
-  // Action modal
+  // Action modal & Ledger Movements / Reconciliation / Rep Stock
   const [activeAction, setActiveAction] = useState<StockActionType | null>(null)
+  const [repAllocOpen, setRepAllocOpen] = useState(false)
   const [toastMessage, setToastMessage] = useState<string | null>(null)
+  const [showMovements, setShowMovements] = useState(false)
+  const [movements, setMovements] = useState<StockMovementItem[]>([])
+  const [movementsLoading, setMovementsLoading] = useState(false)
+  const [movementToReverse, setMovementToReverse] = useState<StockMovementItem | null>(null)
+  const [reconcileReport, setReconcileReport] = useState<ReconciliationReport | null>(null)
+  const [showRepStock, setShowRepStock] = useState(false)
+  const [repBalances, setRepBalances] = useState<RepStockBalanceItem[]>([])
+  const [repAllocations, setRepAllocations] = useState<RepStockAllocationItem[]>([])
+  const [repStockLoading, setRepStockLoading] = useState(false)
+  const [repStockError, setRepStockError] = useState<string | null>(null)
+
+  const loadRepStock = useCallback(async () => {
+    setRepStockLoading(true)
+    setRepStockError(null)
+    try {
+      const [balRes, allocRes] = await Promise.all([
+        inventoryClient.listRepBalances({ pageSize: 50 }),
+        inventoryClient.listRepAllocations({ pageSize: 50 }),
+      ])
+      setRepBalances(balRes.items || [])
+      setRepAllocations(allocRes.items || [])
+    } catch (err: any) {
+      setRepStockError(err?.message || 'Failed to load representative stock')
+    } finally {
+      setRepStockLoading(false)
+    }
+  }, [])
+
+  const loadMovements = useCallback(async () => {
+    setMovementsLoading(true)
+    try {
+      const res = await inventoryClient.listMovements({ pageSize: 50 })
+      setMovements(res.items || [])
+    } catch (err: any) {
+      showErrorToast(err?.message || 'Failed to load stock movements')
+    } finally {
+      setMovementsLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (showMovements) loadMovements()
+  }, [showMovements, loadMovements])
+
+  const handleReconcile = async () => {
+    try {
+      const res = await inventoryClient.getReconciliation()
+      setReconcileReport(res)
+      showSuccessToast(
+        res.discrepancies_count === 0
+          ? 'Inventory ledger is balanced'
+          : `Found ${res.discrepancies_count} ledger discrepancies`
+      )
+    } catch (err: any) {
+      showErrorToast(err?.message || 'Failed to reconcile ledger')
+    }
+  }
+
+  const handleReverseSuccess = useCallback(() => {
+    setMovementToReverse(null)
+    showSuccessToast('Stock movement reversed')
+    void loadMovements()
+    void fetchBalances()
+  }, [fetchBalances, loadMovements])
 
   const showToast = (msg: string) => {
     showSuccessToast(msg)
@@ -164,7 +242,12 @@ export default function StockPage({
         updated_at: p.updated_at,
       }))
 
-    return [...filteredBalances, ...zeroRows]
+    return [...filteredBalances, ...zeroRows].sort((a, b) => {
+      if (!a.expiry_date && !b.expiry_date) return 0
+      if (!a.expiry_date) return 1
+      if (!b.expiry_date) return -1
+      return a.expiry_date.localeCompare(b.expiry_date)
+    })
   }, [balances, allProducts, activeFilters])
 
   // Grouped products for Cards view mode
@@ -233,38 +316,56 @@ export default function StockPage({
 
   const canMutate = role === 'admin' || role === 'business_unit_manager' || role === 'first_line_manager'
 
+  const hasPrimaryGroup = canMutate || canAllocateToRepRole(role)
+
   return (
     <section className="content">
-      <div className="page-intro" style={{ marginBottom: '32px', flexWrap: 'wrap' }}>
-        <div style={{ flex: '1 1 360px', minWidth: 0 }}>
-          <span className="eyebrow">
-            <Package /> {t('stock.eyebrow')}
-          </span>
-          <h1>{t('stock.title')}</h1>
-          <p className="story">{t('stock.story')}</p>
-        </div>
+      <header className="stock-page-header">
+        <span className="eyebrow">
+          <Package /> {t('stock.eyebrow')}
+        </span>
+        <h1>{t('stock.title')}</h1>
+        <p className="story">{t('stock.story')}</p>
+      </header>
 
-        {/* Action Buttons */}
-        <div
-          style={{
-            display: 'flex',
-            columnGap: '28px',
-            rowGap: '24px',
-            flexWrap: 'wrap',
-            alignItems: 'center',
-            flex: '0 1 560px',
-            maxWidth: '100%',
-          }}
-        >
-          <Button variant="secondary" onClick={() => fetchBalances()} disabled={loading} title="Refresh balances">
-            <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
-          </Button>
-          <Button variant="secondary" onClick={() => setActiveAction('receive')}>
-            <ArrowDownLeft size={15} /> Receive stock
-          </Button>
-          <Button variant="secondary" onClick={() => setActiveAction('transfer')}>
-            <Send size={15} /> Transfer to rep
-          </Button>
+      {/* Action Toolbar */}
+      <div className="stock-action-toolbar" role="toolbar" aria-label="Stock actions">
+        {hasPrimaryGroup && (
+          <div className="stock-action-group" role="group" aria-label="Primary stock actions">
+            {canMutate && (
+              <Button variant="primary" onClick={() => setActiveAction('receive')}>
+                <ArrowDownLeft size={15} /> Receive stock
+              </Button>
+            )}
+            {canAllocateToRepRole(role) && (
+              <Button variant="secondary" onClick={() => setRepAllocOpen(true)} data-testid="transfer-to-rep-btn">
+                <Send size={15} /> Transfer to rep
+              </Button>
+            )}
+            {canMutate && (
+              <Button variant="secondary" onClick={() => setActiveAction('transfer')} data-testid="warehouse-transfer-btn">
+                <RefreshCw size={15} /> Warehouse transfer
+              </Button>
+            )}
+          </div>
+        )}
+
+        <div className="stock-action-group" role="group" aria-label="Secondary stock actions">
+          {role !== 'marketing_manager' && (
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setShowRepStock((v) => {
+                  const next = !v
+                  if (next) void loadRepStock()
+                  return next
+                })
+              }}
+              data-testid="toggle-rep-stock-btn"
+            >
+              <Boxes size={15} /> {showRepStock ? 'Hide Rep Stock' : 'Rep Stock'}
+            </Button>
+          )}
           <Button
             variant="secondary"
             onClick={() => {
@@ -274,14 +375,40 @@ export default function StockPage({
           >
             <ShoppingBag size={15} /> Record sell-out
           </Button>
-          <Button variant="secondary" onClick={() => setActiveAction('adjustment')}>
-            <Sliders size={15} /> Adjustment
-          </Button>
-          {canMutate && (
-            <Button variant="primary" onClick={() => onAdd?.()}>
-              <Plus size={16} /> Add product
+          {role === 'admin' && (
+            <Button variant="secondary" onClick={() => setActiveAction('adjustment')}>
+              <Sliders size={15} /> Adjustment
             </Button>
           )}
+        </div>
+
+        <div className="stock-action-group" role="group" aria-label="Ledger and catalog actions">
+          <Button variant="secondary" onClick={() => setShowMovements((v) => !v)}>
+            <Layers size={15} /> {showMovements ? 'Hide Movements' : 'Movements & Ledger'}
+          </Button>
+          <Button variant={showZeroBalances ? 'primary' : 'secondary'} onClick={() => setShowZeroBalances((v) => !v)}>
+            {showZeroBalances ? 'Hide Zero Stock' : 'Include Zero Stock'}
+          </Button>
+          {role === 'admin' && (
+            <Button variant="secondary" onClick={handleReconcile}>
+              <ShieldCheck size={15} /> Reconcile Ledger
+            </Button>
+          )}
+          {canMutate && (
+            <Button variant="secondary" onClick={() => onAdd?.()}>
+              <Plus size={15} /> Add product
+            </Button>
+          )}
+          <Button
+            variant="secondary"
+            className="stock-refresh-btn"
+            onClick={() => fetchBalances()}
+            disabled={loading}
+            title="Refresh balances"
+            aria-label="Refresh balances"
+          >
+            <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+          </Button>
         </div>
       </div>
 
@@ -554,6 +681,16 @@ export default function StockPage({
                             ({Number(item.reserved_quantity).toLocaleString()} reserved)
                           </span>
                         )}
+                        {Number(item.quarantine_quantity || 0) > 0 && (
+                          <span style={{ fontSize: '11.5px', color: '#d97706' }}>
+                            ({Number(item.quarantine_quantity).toLocaleString()} quarantine)
+                          </span>
+                        )}
+                        {Number(item.damaged_quantity || 0) > 0 && (
+                          <span style={{ fontSize: '11.5px', color: '#dc2626' }}>
+                            ({Number(item.damaged_quantity).toLocaleString()} damaged)
+                          </span>
+                        )}
                       </div>
                     </td>
                     <td style={{ whiteSpace: 'nowrap' }}>
@@ -568,6 +705,106 @@ export default function StockPage({
       )}
 
       {/* Stock Action Modal */}
+      {reconcileReport && (
+        <div className="panel" style={{ marginTop: '16px', padding: '14px 18px', borderColor: reconcileReport.discrepancies_count === 0 ? 'var(--emerald)' : '#dc2626' }}>
+          <strong>Ledger Reconciliation:</strong> Checked {reconcileReport.total_checked} rows ·{' '}
+          {reconcileReport.discrepancies_count === 0 ? 'All balanced (0 discrepancies)' : `${reconcileReport.discrepancies_count} discrepancies found`}
+        </div>
+      )}
+
+      {showMovements && (
+        <StockMovementsTable
+          movements={movements}
+          loading={movementsLoading}
+          role={role}
+          onRefresh={() => void loadMovements()}
+          onRequestReverse={(movement) => setMovementToReverse(movement)}
+        />
+      )}
+
+      {showRepStock && role !== 'marketing_manager' && (
+        <div className="panel" style={{ marginTop: '16px', padding: '16px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+            <strong>{role === 'rep' ? 'My Allocated Stock & History' : 'Representative Stock Balances & Allocations'}</strong>
+            <Button variant="secondary" onClick={() => void loadRepStock()} disabled={repStockLoading}>
+              <RefreshCw size={14} /> Refresh
+            </Button>
+          </div>
+          {repStockError ? (
+            <p style={{ color: '#dc2626', fontSize: '13px' }}>{repStockError}</p>
+          ) : repStockLoading ? (
+            <p style={{ color: 'var(--muted-text)' }}>Loading representative stock...</p>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              {repBalances.length === 0 ? (
+                <p style={{ color: 'var(--muted-text)', fontSize: '13px' }}>No representative stock balances found.</p>
+              ) : (
+                <div style={{ overflowX: 'auto' }}>
+                  <table className="data-table" style={{ width: '100%', fontSize: '13px' }}>
+                    <thead>
+                      <tr>
+                        <th>Representative</th>
+                        <th>Product</th>
+                        <th>Batch</th>
+                        <th>Expiry</th>
+                        <th>Allocated Qty</th>
+                        <th>Available</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {repBalances.map((rb) => (
+                        <tr key={rb.id}>
+                          <td>{rb.rep_name || rb.rep_id}</td>
+                          <td>{rb.product_code ? `${rb.product_code} — ${rb.product_name}` : rb.product_name}</td>
+                          <td>{rb.batch_number || '—'}</td>
+                          <td>{rb.expiry_date || '—'}</td>
+                          <td>{Number(rb.quantity).toLocaleString()} {rb.base_unit}</td>
+                          <td>{Number(rb.available_quantity).toLocaleString()} {rb.base_unit}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {repAllocations.length > 0 && (
+                <div style={{ overflowX: 'auto' }}>
+                  <strong style={{ display: 'block', fontSize: '13px', marginBottom: '8px' }}>Recent Rep Allocations</strong>
+                  <table className="data-table" style={{ width: '100%', fontSize: '12px' }}>
+                    <thead>
+                      <tr>
+                        <th>Ref</th>
+                        <th>Rep</th>
+                        <th>Source Warehouse</th>
+                        <th>Product</th>
+                        <th>Batch</th>
+                        <th>Qty</th>
+                        <th>Allocated By</th>
+                        <th>Reason</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {repAllocations.map((al) => (
+                        <tr key={al.id}>
+                          <td>{al.allocation_number}</td>
+                          <td>{al.rep_name || al.rep_id}</td>
+                          <td>{al.source_warehouse_name || al.source_warehouse_id}</td>
+                          <td>{al.product_code ? `${al.product_code} — ${al.product_name}` : al.product_name}</td>
+                          <td>{al.batch_number || '—'}</td>
+                          <td>{Number(al.quantity).toLocaleString()} {al.base_unit}</td>
+                          <td>{al.allocated_by_name || '—'}</td>
+                          <td>{al.reason}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       <StockActionModal
         actionType={activeAction}
         onClose={() => setActiveAction(null)}
@@ -576,6 +813,24 @@ export default function StockPage({
         }}
         role={role as any}
         currentUserName={currentUserName}
+      />
+
+      <RepAllocationModal
+        isOpen={repAllocOpen}
+        role={role}
+        onClose={() => setRepAllocOpen(false)}
+        onSuccess={(msg) => {
+          showToast(msg)
+          void fetchBalances()
+          if (showRepStock) void loadRepStock()
+          if (showMovements) void loadMovements()
+        }}
+      />
+
+      <ReverseMovementModal
+        movement={movementToReverse}
+        onClose={() => setMovementToReverse(null)}
+        onSuccess={handleReverseSuccess}
       />
 
       {/* Toast Notification */}

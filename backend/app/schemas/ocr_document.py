@@ -1,5 +1,5 @@
 """
-Phase 2K — OCR Invoice Automation & Telegram Schemas
+Phase 2K — OCR Invoice Automation Schemas
 """
 
 from __future__ import annotations
@@ -165,6 +165,7 @@ class InvoiceDocumentResponse(BaseModel):
     distributor_id: Optional[uuid.UUID] = None
     distributor_name: Optional[str] = None
     created_draft_invoice_id: Optional[uuid.UUID] = None
+    created_draft_invoice_status: Optional[str] = None
     overall_confidence: Optional[Decimal] = None
     validation_errors: List[str] = []
     validation_warnings: List[str] = []
@@ -190,6 +191,7 @@ class InvoiceDocumentDetailResponse(InvoiceDocumentResponse):
     lines: List[InvoiceDocumentLineResponse] = []
     jobs: List[OCRProcessingJobResponse] = []
     review_logs: List[InvoiceDocumentReviewLogResponse] = []
+    approval_validation: Optional[Dict[str, Any]] = None
 
 
 class InvoiceDocumentReviewRequest(BaseModel):
@@ -205,7 +207,16 @@ class CreateDraftInvoiceRequest(BaseModel):
     order_id: Optional[uuid.UUID] = None
 
 
-class TelegramLinkTokenResponse(BaseModel):
-    linking_token: str
-    expires_at: datetime
-    bot_username: Optional[str] = None
+class ConfirmOcrInvoiceRequest(BaseModel):
+    updates: Optional[Dict[str, Any]] = None
+
+
+class ConfirmOcrInvoiceResponse(BaseModel):
+    status: str
+    already_created: bool = False
+    invoice_id: uuid.UUID
+    invoice_number: str
+    invoice_status: str
+    document_id: uuid.UUID
+    document_status: str
+    message: str

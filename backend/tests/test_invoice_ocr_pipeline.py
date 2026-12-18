@@ -102,20 +102,18 @@ class TestInvoiceOCRPipeline:
         finally:
             db.close()
 
-    def test_07_telegram_upload_passes_background_tasks(self):
+    def test_07_website_upload_passes_background_tasks(self):
         db = SessionLocal()
         try:
             user = _get_or_create_test_admin(db)
             bg = MagicMock()
             doc = DocumentIntakeService.save_uploaded_document(
                 db=db,
-                file_bytes=b"%PDF-1.4\n%tg_" + uuid.uuid4().hex.encode() + b"\n",
-                filename="tg_test.pdf",
+                file_bytes=b"%PDF-1.4\n%web_" + uuid.uuid4().hex.encode() + b"\n",
+                filename="web_test.pdf",
                 mime_type="application/pdf",
                 user_id=user.id,
-                source="telegram",
-                telegram_chat_id=123456,
-                telegram_message_id=789,
+                source="website",
                 auto_process=True,
                 background_tasks=bg,
             )

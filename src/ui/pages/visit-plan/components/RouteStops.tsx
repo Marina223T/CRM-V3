@@ -3,7 +3,7 @@ import { MapPin } from 'lucide-react'
 import { StatusPill } from '@/ui/design-system/components/StatusPill'
 import { EmptyState } from '@/ui/design-system/components/EmptyState'
 import { useLiveResource } from '@/lib/hooks/use-live-resource'
-import { fetchVisitPlans } from '@/lib/visit-plans/visit-plans-service'
+import { fetchVisitPlans, getTodayCairoIso } from '@/lib/visit-plans/visit-plans-service'
 import type { UserRole } from '@/lib/auth/types'
 import { useT } from '@/lib/i18n'
 
@@ -20,6 +20,7 @@ export function RouteStops({}: RouteStopsProps = {}) {
   const visitPlans = visitPlansData || []
 
   const displayedStops = useMemo(() => {
+    const todayCairo = getTodayCairoIso()
     const activePlans = visitPlans.filter((p) => p.status === 'approved')
     const list: Array<{
       id: string
@@ -33,6 +34,7 @@ export function RouteStops({}: RouteStopsProps = {}) {
 
     for (const plan of activePlans) {
       for (const s of plan.items || []) {
+        if ((s.planned_date || '').slice(0, 10) !== todayCairo) continue
         list.push({
           id: s.id,
           client: s.hcp_name || s.hco_name || '—',

@@ -29,17 +29,17 @@ function getEntityLabel(item: ClientRecord, lang: 'en' | 'ar'): string {
 export function ClientListItem({ item, onClick, onEdit, canEdit = true }: ClientListItemProps) {
   const { t, lang } = useT()
 
+  const isHco = item.clientCategory === 'hco' || item.type === 'pharmacy'
+  const isPharmacy = item.hcoType === 'pharmacy' || item.hcpType === 'pharmacist' || item.type === 'pharmacy'
+
   const displayName = lang === 'ar' ? (item.name_ar || item.name) : item.name
   let displayMeta = item.meta
   if (lang === 'ar') {
     const spec = (item.specialty && SPECIALTY_AR[item.specialty]) || item.specialty
     const reg = (item.region && CLIENT_REGION_AR[item.region]) || item.region
-    const cls = (item.classification && CLASSIFICATION_AR[item.classification]) || item.classification
+    const cls = !isHco && item.classification ? (CLASSIFICATION_AR[item.classification] || item.classification) : null
     displayMeta = [spec, reg, cls].filter(Boolean).join(' · ')
   }
-
-  const isHco = item.clientCategory === 'hco' || item.type === 'pharmacy'
-  const isPharmacy = item.hcoType === 'pharmacy' || item.hcpType === 'pharmacist' || item.type === 'pharmacy'
 
   return (
     <div

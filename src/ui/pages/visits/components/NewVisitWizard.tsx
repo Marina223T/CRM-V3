@@ -22,8 +22,9 @@ import { StandardModal } from '@/ui/design-system/components/Modal'
 import { Stepper } from '@/ui/design-system/components/Stepper'
 import { crmService, type ClientUnifiedItem } from '@/lib/crm/crm-service'
 import { productService, type ProductItem } from '@/lib/products/product-service'
-import { warehouseClient, type WarehouseItem } from '@/lib/inventory/inventory-service'
+import { warehouseClient, inventoryClient, type WarehouseItem, type RepStockBalanceItem } from '@/lib/inventory/inventory-service'
 import { visitService } from '@/lib/visits/visit-service'
+import { emitDataChanged } from '@/lib/feedback/mutation-feedback'
 import { useT } from '@/lib/i18n'
 import { saveVisitImage } from '@/lib/storage/visitImageDb'
 import type { UserRole } from '@/lib/auth/types'
@@ -142,6 +143,9 @@ export function NewVisitWizard({
   const [apiClients, setApiClients] = useState<ClientUnifiedItem[]>([])
   const [apiProducts, setApiProducts] = useState<ProductItem[]>([])
   const [apiWarehouses, setApiWarehouses] = useState<WarehouseItem[]>([])
+  const [repBalances, setRepBalances] = useState<RepStockBalanceItem[]>([])
+  const [repBalancesLoading, setRepBalancesLoading] = useState(false)
+  const [repBalancesError, setRepBalancesError] = useState<string | null>(null)
 
   useEffect(() => {
     let active = true
@@ -223,7 +227,48 @@ export function NewVisitWizard({
   const effectiveRepName = role === 'rep' ? currentUserName : (selectedClient?.repName || currentUserName)
   const availableJointReps: Array<{ id: string; name: string; role: string; displayLabel?: string; displayLabel_ar?: string }> = []
 
-  const getAvailableSampleStock = (_productName: string) => 0
+  const responsibleRepId = useMemo(() => {
+    if (selectedClient?.rep_id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(selectedClient.rep_id)) {
+      return selectedClient.rep_id
+    }
+    return undefined
+  }, [selectedClient?.rep_id])
+
+  useEffect(() => {
+    let active = true
+    if (!responsibleRepId && role !== 'rep') {
+      setRepBalances([])
+      setRepBalancesError(null)
+      return
+    }
+    setRepBalancesLoading(true)
+    setRepBalancesError(null)
+    inventoryClient
+      .listRepBalances({ repId: responsibleRepId, pageSize: 100 })
+      .then((res) => {
+        if (!active) return
+        setRepBalances(res.items || [])
+      })
+      .catch((err: unknown) => {
+        if (!active) return
+        setRepBalances([])
+        setRepBalancesError(err instanceof Error ? err.message : 'Failed to load allocated sample balance')
+      })
+      .finally(() => {
+        if (active) setRepBalancesLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [responsibleRepId, role])
+
+  const getAvailableSampleStock = (productName: string) => {
+    const prod = apiProducts.find((ap) => ap.name.toLowerCase() === productName.toLowerCase())
+    if (!prod) return 0
+    return repBalances
+      .filter((b) => b.product_id === prod.id)
+      .reduce((sum, b) => sum + Math.max(0, Number(b.available_quantity ?? (Number(b.quantity) - Number(b.reserved_quantity || 0)))), 0)
+  }
 
   const doctorClinics: DoctorClinicLocation[] = []
 
@@ -493,8 +538,8 @@ export function NewVisitWizard({
         presentation_image_key: imageId,
       })
 
-      if (apiWarehouses.length > 0 && totalSamples > 0) {
-        const targetWarehouseId = apiWarehouses[0].id
+      if (totalSamples > 0) {
+        const targetWarehouseId = apiWarehouses[0]?.id || null
         for (const pName of selectedProducts) {
           const qty = samples[pName] || 0
           const found = apiProducts.find((ap) => ap.name.toLowerCase() === pName.toLowerCase())
@@ -503,6 +548,7 @@ export function NewVisitWizard({
               hcp_id: selectedClient.id,
               product_id: found.id,
               warehouse_id: targetWarehouseId,
+              rep_id: created.rep_id || responsibleRepId || null,
               package_quantity: qty,
               visit_id: created.id,
               notes: `Sample delivered during visit ${created.visit_code || created.id}`,
@@ -511,6 +557,7 @@ export function NewVisitWizard({
         }
       }
 
+      emitDataChanged('visits', 'visit-plans', 'stock', 'dashboard', 'reports')
       setSavedVisitId(created.id)
       setCurrentStep(5)
       onSave?.()
@@ -826,6 +873,16 @@ export function NewVisitWizard({
             <span style={{ fontSize: '13px', color: 'var(--muted-text)' }}>
               {t('visits.new.samplesHint')}
             </span>
+            {repBalancesLoading && (
+              <span style={{ fontSize: '12px', color: 'var(--muted-text)' }}>
+                {lang === 'ar' ? 'جاري تحميل رصيد العينات المخصص...' : 'Loading allocated sample balance...'}
+              </span>
+            )}
+            {repBalancesError && (
+              <span style={{ fontSize: '12px', color: 'var(--rose-text)' }}>
+                {repBalancesError}
+              </span>
+            )}
 
             {selectedProducts.map((p) => {
               const currentQty = samples[p] || 0

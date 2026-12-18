@@ -209,11 +209,11 @@ class SampleTransaction(Base):
         index=True,
     )
 
-    # Issuing warehouse
+    # Optional source warehouse reference (samples are deducted from RepStockBalance)
     warehouse_id = Column(
         UUID(as_uuid=True),
         ForeignKey("warehouses.id", ondelete="RESTRICT"),
-        nullable=False,
+        nullable=True,
         index=True,
     )
 

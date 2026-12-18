@@ -1,20 +1,79 @@
 'use client'
 
+import { useState, useEffect } from 'react'
 import { Bell, FileText, BadgeDollarSign, Warehouse as WarehouseIcon, Activity, ShieldAlert, Volume2 } from 'lucide-react'
 import { useT } from '@/lib/i18n'
 import { useUserPreferences, updatePreferences } from '@/lib/preferences/userPreferences'
+import { notificationApi, type ApiNotificationPreferences } from '@/lib/notifications/notification-service'
 
 export interface NotificationsPrefSectionProps {
   onAction?: (msg: string) => void
 }
 
+const KEY_TO_API: Record<string, keyof Omit<ApiNotificationPreferences, 'updated_at'>> = {
+  notifyInvoices: 'notify_invoices',
+  notifyCollections: 'notify_collections',
+  notifyWarehouses: 'notify_warehouses',
+  notifySellOut: 'notify_sell_out',
+  notifySystem: 'notify_system',
+  toastNotifications: 'toast_notifications',
+}
+
 export function NotificationsPrefSection({ onAction }: NotificationsPrefSectionProps) {
   const { t, lang } = useT()
   const prefs = useUserPreferences()
+  const [loading, setLoading] = useState(true)
+  const [savingKey, setSavingKey] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
 
-  const handleToggle = (key: keyof typeof prefs, val: boolean, label: string) => {
-    updatePreferences({ [key]: val })
-    onAction?.(lang === 'ar' ? `تم تحديث تفضيل: ${label}` : `Updated preference: ${label}`)
+  useEffect(() => {
+    let active = true
+    notificationApi
+      .getPreferences()
+      .then((res) => {
+        if (!active) return
+        updatePreferences({
+          notifyInvoices: res.notify_invoices,
+          notifyCollections: res.notify_collections,
+          notifyWarehouses: res.notify_warehouses,
+          notifySellOut: res.notify_sell_out,
+          notifySystem: res.notify_system,
+          toastNotifications: res.toast_notifications,
+        })
+      })
+      .catch((err: unknown) => {
+        if (!active) return
+        setError(err instanceof Error ? err.message : 'Failed to load notification preferences')
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  const handleToggle = async (key: keyof typeof prefs, val: boolean, label: string) => {
+    const apiField = KEY_TO_API[key]
+    if (!apiField || savingKey) return
+    setSavingKey(key)
+    setError(null)
+    try {
+      const saved = await notificationApi.updatePreferences({ [apiField]: val })
+      updatePreferences({
+        notifyInvoices: saved.notify_invoices,
+        notifyCollections: saved.notify_collections,
+        notifyWarehouses: saved.notify_warehouses,
+        notifySellOut: saved.notify_sell_out,
+        notifySystem: saved.notify_system,
+        toastNotifications: saved.toast_notifications,
+      })
+      onAction?.(lang === 'ar' ? `تم حفظ تفضيل: ${label}` : `Saved preference: ${label}`)
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to save notification preference')
+    } finally {
+      setSavingKey(null)
+    }
   }
 
   const items = [
@@ -91,13 +150,23 @@ export function NotificationsPrefSection({ onAction }: NotificationsPrefSectionP
               borderRadius: '6px',
               fontSize: '11px',
               fontWeight: 700,
-              background: 'rgba(16, 185, 129, 0.1)',
-              color: 'var(--emerald, #10b981)',
+              background: savingKey ? 'rgba(245, 158, 11, 0.12)' : 'rgba(16, 185, 129, 0.1)',
+              color: savingKey ? 'var(--amber, #d97706)' : 'var(--emerald, #10b981)',
             }}
           >
-            {lang === 'ar' ? 'تفضيل حي فعال' : 'Live Preference'}
+            {loading
+              ? (lang === 'ar' ? 'جاري التحميل...' : 'Loading...')
+              : savingKey
+              ? (lang === 'ar' ? 'جاري الحفظ...' : 'Saving...')
+              : (lang === 'ar' ? 'محفوظ في قاعدة البيانات' : 'Database Synced')}
           </span>
         </div>
+
+        {error && (
+          <div style={{ padding: '10px 12px', borderRadius: '8px', background: 'rgba(225,29,72,0.08)', border: '1px solid rgba(225,29,72,0.25)', color: 'var(--rose, #e11d48)', fontSize: '12.5px' }}>
+            {error}
+          </div>
+        )}
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
           {items.map((item) => {

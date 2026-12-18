@@ -168,9 +168,9 @@ export function SystemInfoSection({ onAction }: SystemInfoSectionProps) {
               desc: lang === 'ar' ? 'يتطلب ربط واجهات API وخوادم PostgreSQL/ERP في المراحل القادمة' : 'Planned for upcoming cloud backend and PostgreSQL service integration',
             },
             {
-              title: lang === 'ar' ? 'إشعارات تيليجرام وخدمات البريد الفعلي' : 'Telegram Bot Webhooks & Push Services',
+              title: lang === 'ar' ? 'خدمات البريد الفعلي والإشعارات' : 'SMTP Email & Push Services',
               type: 'backend',
-              desc: lang === 'ar' ? 'يتطلب خادم وسيط ومفاتيح API لـ Telegram Bot و Push Gateway' : 'Requires external bot server and WebPush service credentials',
+              desc: lang === 'ar' ? 'يتطلب إعدادات خادم البريد SMTP لإرسال التحقق والإشعارات' : 'Requires SMTP server configuration for email verification and alerts',
             },
           ].map((item, idx) => (
             <div

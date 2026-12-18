@@ -20,7 +20,6 @@ from app.models.ocr_document import (
     InvoiceDocumentLine,
     InvoiceDocumentReviewLog,
     OCRProcessingJob,
-    TelegramAccountLink,
 )
 from app.models.product import Product
 from app.models.sell_out import Distributor
@@ -34,7 +33,6 @@ from app.services.ocr_engine import (
     _arabic_label_normalize,
 )
 from app.services.ocr_patches import EGP_EVIDENCE, OCR_CACHE, cache_key
-from app.services.telegram_service import TelegramService
 
 PNG_BYTES_BASE = b"\x89PNG\r\n\x1a\n" + b"\x00" * 100
 
@@ -335,59 +333,6 @@ class TestOCRSafetyAndRouting:
                 assert [j["attempt_number"] for j in jobs] == [1, 2]
         finally:
             app.dependency_overrides.pop(get_current_user, None)
-            db.close()
-
-    def test_f_telegram_document_follows_same_validation_and_routing(self):
-        db = SessionLocal()
-        try:
-            user = _get_or_create_admin(db)
-            tg_uid = int(uuid.uuid4().int % 1_000_000_000)
-            link = db.query(TelegramAccountLink).filter(TelegramAccountLink.user_id == user.id).first()
-            if not link:
-                link = TelegramAccountLink(user_id=user.id, telegram_user_id=tg_uid, is_verified=True)
-                db.add(link)
-            else:
-                link.telegram_user_id = tg_uid
-                link.is_verified = True
-            db.commit()
-
-            order_num = f"TG-{uuid.uuid4().hex[:6]}"
-            stub = _stub_wrong_line_extracted(order_num)
-            png = _unique_png()
-            sent_messages = []
-
-            async def _fake_send(chat_id, text):
-                sent_messages.append(text)
-
-            async def _fake_dl(file_id):
-                return png
-
-            update = {
-                "update_id": int(uuid.uuid4().int % 1_000_000_000),
-                "message": {
-                    "message_id": 42,
-                    "chat": {"id": 999999},
-                    "from": {"id": tg_uid, "username": "test_rep"},
-                    "document": {"file_id": "file123", "file_name": "tg_inv.png", "mime_type": "image/png"},
-                },
-            }
-
-            with (
-                patch.object(OCREngine, "extract_document", return_value=stub),
-                patch.object(TelegramService, "_send_message", side_effect=_fake_send),
-                patch.object(TelegramService, "_download_telegram_file", side_effect=_fake_dl),
-            ):
-                res = asyncio.run(TelegramService.process_telegram_update(db, update))
-
-            assert res["status"] == "success"
-            doc = db.query(InvoiceDocument).filter(InvoiceDocument.id == uuid.UUID(res["document_id"])).first()
-            assert doc is not None
-            assert doc.source == "telegram"
-            assert doc.status == "needs_review"
-            assert doc.extra_fields["needs_review"] is True
-            assert any("line 1" in e for e in doc.validation_errors)
-            assert any("Needs Review" in m or "مراجعة يدوية" in m for m in sent_messages)
-        finally:
             db.close()
 
     def test_g_arabic_label_replacer_and_egp_regex(self):

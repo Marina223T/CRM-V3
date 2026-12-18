@@ -5,7 +5,7 @@ import { Check } from 'lucide-react'
 import { Avatar } from '@/ui/design-system/components/Avatar'
 import { FilterDropdown } from '@/ui/design-system/components/FilterDropdown'
 import { useT } from '@/lib/i18n'
-import { reportsApi } from '@/lib/reports/reports-service'
+import { reportsApi, type ReportQueryParams } from '@/lib/reports/reports-service'
 import type { UserRole } from '@/lib/auth/types'
 
 export interface ReportFiltersState {
@@ -13,6 +13,46 @@ export interface ReportFiltersState {
   regions: string[]
   reps: string[]
   products: string[]
+}
+
+const MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+]
+
+export function buildReportApiParams(filters: ReportFiltersState): ReportQueryParams {
+  const params: ReportQueryParams = {}
+  const m = (filters.month || '').trim()
+  if (m && m !== 'All Time') {
+    const monthMatch = m.match(/^([A-Za-z]+)\s+(\d{4})$/)
+    if (monthMatch) {
+      const mIdx = MONTH_NAMES.findIndex((n) => n.toLowerCase() === monthMatch[1].toLowerCase())
+      const yr = parseInt(monthMatch[2], 10)
+      if (mIdx >= 0 && !isNaN(yr)) {
+        const lastDay = new Date(yr, mIdx + 1, 0).getDate()
+        const mm = String(mIdx + 1).padStart(2, '0')
+        params.start_date = `${yr}-${mm}-01T00:00:00`
+        params.end_date = `${yr}-${mm}-${String(lastDay).padStart(2, '0')}T23:59:59`
+      }
+    } else if (m.startsWith('Q3 2026')) {
+      params.start_date = '2026-07-01T00:00:00'
+      params.end_date = '2026-09-30T23:59:59'
+    } else if (m.startsWith('Q2 2026')) {
+      params.start_date = '2026-04-01T00:00:00'
+      params.end_date = '2026-06-30T23:59:59'
+    } else if (m === 'YTD 2026') {
+      params.start_date = '2026-01-01T00:00:00'
+      params.end_date = '2026-12-31T23:59:59'
+    }
+  }
+  const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+  if (filters.products.length === 1 && uuidRe.test(filters.products[0])) {
+    params.product_id = filters.products[0]
+  }
+  if (filters.reps.length === 1 && uuidRe.test(filters.reps[0])) {
+    params.rep_id = filters.reps[0]
+  }
+  return params
 }
 
 export interface ReportFiltersProps {
@@ -26,6 +66,9 @@ export interface ReportFiltersProps {
 }
 
 const ALL_MONTHS = [
+  'All Time',
+  'December 2026',
+  'November 2026',
   'October 2026',
   'September 2026',
   'August 2026',

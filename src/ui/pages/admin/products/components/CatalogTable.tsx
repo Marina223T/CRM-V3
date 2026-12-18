@@ -1,13 +1,12 @@
 'use client'
 
-import { useState, useEffect, useCallback } from 'react'
-import { Pencil, Check, X, Settings2, Search, RefreshCw, AlertCircle, Package } from 'lucide-react'
+import { useState, useEffect, useCallback, useMemo } from 'react'
+import { Pencil, Check, X, Settings2, Search, RefreshCw, AlertCircle, Package, Plus, Eye } from 'lucide-react'
 import { StatusPill } from '@/ui/design-system/components/StatusPill'
 import { Button } from '@/ui/design-system/components/Button'
 import { Toast } from '@/ui/design-system/components/Toast'
 import { FieldError } from '@/ui/design-system/components/FieldError'
 import { EmptyState } from '@/ui/design-system/components/EmptyState'
-import { StandardModal } from '@/ui/design-system/components/Modal'
 import { useAuth } from '@/lib/auth'
 import { useT } from '@/lib/i18n'
 import { formatCurrency } from '@/lib/format'
@@ -17,6 +16,8 @@ import {
   type ProductCategoryItem,
 } from '@/lib/products/product-service'
 import { useLiveRefresh } from '@/lib/hooks/use-live-resource'
+import { ProductDetailModal } from './ProductDetailModal'
+import { filterProductsByStatus, type ProductStatusFilter } from '../product-catalog-helpers'
 
 export function CatalogTable() {
   const { t, lang } = useT()
@@ -27,9 +28,13 @@ export function CatalogTable() {
   const [loading, setLoading] = useState<boolean>(true)
   const [error, setError] = useState<string | null>(null)
 
-  // Filters
+  // Filters & Pagination
   const [searchQuery, setSearchQuery] = useState<string>('')
   const [selectedCategory, setSelectedCategory] = useState<string>('all')
+  const [statusFilter, setStatusFilter] = useState<ProductStatusFilter>('active')
+  const [page, setPage] = useState<number>(1)
+  const pageSize = 25
+  const [totalProducts, setTotalProducts] = useState<number>(0)
 
   // Inline editing state
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -37,11 +42,10 @@ export function CatalogTable() {
   const [inlineError, setInlineError] = useState<string | null>(null)
   const [isSubmittingInline, setIsSubmittingInline] = useState<boolean>(false)
 
-  // Edit product form state
-  const [modalProduct, setModalProduct] = useState<ProductItem | null>(null)
-  const [modalPrice, setModalPrice] = useState<string>('')
-  const [modalError, setModalError] = useState<string | null>(null)
-  const [isSubmittingModal, setIsSubmittingModal] = useState<boolean>(false)
+  // Product Detail / Create / Edit Modal state
+  const [detailOpen, setDetailOpen] = useState(false)
+  const [detailMode, setDetailMode] = useState<'view' | 'edit' | 'create'>('view')
+  const [detailProductId, setDetailProductId] = useState<string | null>(null)
 
   // Toast notification
   const [toastMessage, setToastMessage] = useState<string | null>(null)
@@ -65,18 +69,26 @@ export function CatalogTable() {
         productService.fetchProducts({
           search: searchQuery.trim() || undefined,
           categoryId: selectedCategory !== 'all' ? selectedCategory : undefined,
-          activeOnly: true,
+          activeOnly: statusFilter === 'active',
+          page,
+          pageSize,
         }),
         productService.fetchCategories({ activeOnly: true }),
       ])
       setProducts(prodRes.items)
+      setTotalProducts(prodRes.total)
       setCategories(catList)
     } catch (err: any) {
       setError(err.message || 'Failed to load products from database')
     } finally {
       setLoading(false)
     }
-  }, [searchQuery, selectedCategory])
+  }, [searchQuery, selectedCategory, statusFilter, page])
+
+  const visibleProducts = useMemo(
+    () => filterProductsByStatus(products, statusFilter),
+    [products, statusFilter]
+  )
 
   useEffect(() => {
     loadData()
@@ -133,55 +145,25 @@ export function CatalogTable() {
     }
   }
 
-  // --- Edit Product Form Modal Handlers ---
+  // --- Product Detail / Create / Edit Modal Handlers ---
+  const handleOpenViewModal = (item: ProductItem) => {
+    setDetailProductId(item.id)
+    setDetailMode('view')
+    setDetailOpen(true)
+  }
+
   const handleOpenEditModal = (item: ProductItem) => {
     if (!isAdmin && !canEditPrices) return
-    setModalProduct(item)
-    setModalPrice(String(item.current_price ?? ''))
-    setModalError(null)
+    setDetailProductId(item.id)
+    setDetailMode('edit')
+    setDetailOpen(true)
   }
 
-  const handleCloseEditModal = () => {
-    setModalProduct(null)
-    setModalPrice('')
-    setModalError(null)
-  }
-
-  const handleSaveEditModal = async () => {
-    if (!modalProduct) return
-    if (!canEditPrices) {
-      setModalError('Not allowed: Only authorized users can change prices')
-      return
-    }
-
-    const num = Number(modalPrice)
-    if (modalPrice.trim() === '' || isNaN(num) || num < 0) {
-      setModalError('Price is required and must be 0 or greater')
-      return
-    }
-
-    setIsSubmittingModal(true)
-    try {
-      const updatedPrice = await productService.updateProductPrice(modalProduct.id, {
-        price: num,
-      })
-
-      setProducts((prev) =>
-        prev.map((p) =>
-          p.id === modalProduct.id ? { ...p, current_price: updatedPrice.price } : p
-        )
-      )
-      handleCloseEditModal()
-      showToast(
-        lang === 'ar'
-          ? `تم تحديث سعر ${modalProduct.name} بنجاح`
-          : `Price changed for ${modalProduct.name} to ${formatCurrency(updatedPrice.price)}`
-      )
-    } catch (err: any) {
-      setModalError(err.message || 'Failed to update price')
-    } finally {
-      setIsSubmittingModal(false)
-    }
+  const handleOpenCreateModal = () => {
+    if (!isAdmin) return
+    setDetailProductId(null)
+    setDetailMode('create')
+    setDetailOpen(true)
   }
 
   return (
@@ -249,9 +231,27 @@ export function CatalogTable() {
               </option>
             ))}
           </select>
+
+          <select
+            className="input"
+            aria-label={lang === 'ar' ? 'تصفية حسب الحالة' : 'Filter by status'}
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as ProductStatusFilter)}
+            style={{ maxWidth: '160px', fontSize: '13px' }}
+          >
+            <option value="active">{lang === 'ar' ? 'النشطة فقط' : 'Active only'}</option>
+            <option value="inactive">{lang === 'ar' ? 'المؤرشفة / غير النشطة' : 'Inactive / Archived'}</option>
+            <option value="all">{lang === 'ar' ? 'كل المنتجات' : 'All products'}</option>
+          </select>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          {isAdmin && (
+            <Button variant="primary" onClick={handleOpenCreateModal}>
+              <Plus style={{ width: '14px', height: '14px', marginInlineEnd: '4px' }} />
+              {lang === 'ar' ? 'إضافة منتج' : 'Add Product'}
+            </Button>
+          )}
           <Button variant="secondary" onClick={loadData} disabled={loading}>
             <RefreshCw
               style={{
@@ -307,11 +307,11 @@ export function CatalogTable() {
       )}
 
       {/* Empty state */}
-      {!loading && !error && products.length === 0 && (
+      {!loading && !error && visibleProducts.length === 0 && (
         <EmptyState
           icon={Package}
           message={
-            searchQuery || selectedCategory !== 'all'
+            searchQuery || selectedCategory !== 'all' || statusFilter !== 'active'
               ? lang === 'ar'
                 ? 'لا توجد نتائج تطابق معايير البحث المحددة.'
                 : 'No products match the selected filters.'
@@ -323,9 +323,9 @@ export function CatalogTable() {
       )}
 
       {/* Product List */}
-      {products.length > 0 && (
+      {visibleProducts.length > 0 && (
         <div className="collection-list">
-          {products.map((item) => {
+          {visibleProducts.map((item) => {
             const isInlineEditing = editingId === item.id
 
             return (
@@ -342,11 +342,27 @@ export function CatalogTable() {
                 }}
               >
                 {/* Product Info */}
-                <div style={{ flex: 1, minWidth: '220px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => handleOpenViewModal(item)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault()
+                      handleOpenViewModal(item)
+                    }
+                  }}
+                  style={{ flex: 1, minWidth: '220px', cursor: 'pointer' }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                     <strong style={{ fontSize: '15px' }}>
-                      {item.code} · {lang === 'ar' && item.name_ar ? item.name_ar : item.name}
+                      {item.code} · {item.name}
                     </strong>
+                    {item.name_ar && (
+                      <span dir="rtl" style={{ fontSize: '13px', color: 'var(--muted-text)' }}>
+                        ({item.name_ar})
+                      </span>
+                    )}
                     <StatusPill status={item.is_active ? 'Active' : 'Archived'} />
                   </div>
                   <div
@@ -361,6 +377,8 @@ export function CatalogTable() {
                   >
                     <span>
                       {item.category_name || (lang === 'ar' ? 'غير مصنف' : 'Uncategorized')}
+                      {item.dosage_form ? ` · ${item.dosage_form}` : ''}
+                      {item.strength ? ` · ${item.strength}` : ''}
                       {item.standard_pack ? ` · ${item.standard_pack}` : ''}
                     </span>
                     {item.generic_name && (
@@ -501,6 +519,27 @@ export function CatalogTable() {
                           <button
                             type="button"
                             className="icon-button"
+                            onClick={() => handleOpenViewModal(item)}
+                            title={lang === 'ar' ? 'تفاصيل المنتج' : 'Product details'}
+                            aria-label={lang === 'ar' ? 'تفاصيل المنتج' : 'Product details'}
+                            style={{
+                              width: '32px',
+                              height: '32px',
+                              borderRadius: '8px',
+                              border: '1px solid var(--border-soft)',
+                              background: 'var(--surface)',
+                              cursor: 'pointer',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              color: 'var(--muted-text)',
+                            }}
+                          >
+                            <Eye style={{ width: '14px', height: '14px' }} />
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-button"
                             onClick={() => handleOpenEditModal(item)}
                             title={t('admin.catalog.editProductFormulation')}
                             aria-label={t('admin.catalog.editProductFormulation')}
@@ -552,142 +591,41 @@ export function CatalogTable() {
         </div>
       )}
 
-      {/* Edit Product Modal Form */}
-      {modalProduct && canEditPrices && (
-        <StandardModal
-          isOpen={Boolean(modalProduct)}
-          onClose={handleCloseEditModal}
-          kicker={t('admin.catalog.editProductEyebrow')}
-          title={modalProduct.name}
-          size="sm"
-          closeDisabled={isSubmittingModal}
-          footer={
-            <>
-              <Button variant="secondary" type="button" onClick={handleCloseEditModal} disabled={isSubmittingModal}>
-                {t('common.cancel')}
-              </Button>
-              <Button variant="primary" type="button" onClick={handleSaveEditModal} disabled={isSubmittingModal}>
-                <Check data-icon="inline-start" /> {t('admin.catalog.saveChanges')}
-              </Button>
-            </>
-          }
-        >
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <div>
-                <label
-                  style={{
-                    display: 'block',
-                    fontSize: '12px',
-                    fontWeight: 600,
-                    color: 'var(--muted-text)',
-                    marginBottom: '4px',
-                  }}
-                >
-                  {t('admin.catalog.productCodeCategory')}
-                </label>
-                <input
-                  type="text"
-                  disabled
-                  value={`${modalProduct.code} · ${modalProduct.category_name || 'Uncategorized'}`}
-                  style={{
-                    width: '100%',
-                    padding: '8px 12px',
-                    borderRadius: '8px',
-                    border: '1px solid var(--border-soft)',
-                    background: 'var(--surface-raised)',
-                    color: 'var(--muted-text)',
-                    fontSize: '13px',
-                  }}
-                />
-              </div>
-
-              <div>
-                <label
-                  style={{
-                    display: 'block',
-                    fontSize: '12px',
-                    fontWeight: 600,
-                    color: 'var(--muted-text)',
-                    marginBottom: '4px',
-                  }}
-                >
-                  {t('admin.catalog.standardPack')}
-                </label>
-                <input
-                  type="text"
-                  disabled
-                  value={modalProduct.standard_pack || '—'}
-                  style={{
-                    width: '100%',
-                    padding: '8px 12px',
-                    borderRadius: '8px',
-                    border: '1px solid var(--border-soft)',
-                    background: 'var(--surface-raised)',
-                    color: 'var(--muted-text)',
-                    fontSize: '13px',
-                  }}
-                />
-              </div>
-
-              <div>
-                <label
-                  style={{
-                    display: 'block',
-                    fontSize: '12px',
-                    fontWeight: 600,
-                    color: 'var(--heading-text)',
-                    marginBottom: '4px',
-                  }}
-                >
-                  {t('admin.catalog.priceEgp')}
-                </label>
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    borderRadius: '8px',
-                    border: `1px solid ${modalError ? 'var(--rose-text)' : 'var(--border-soft)'}`,
-                    background: 'var(--surface)',
-                    overflow: 'hidden',
-                  }}
-                >
-                  <span
-                    style={{
-                      padding: '8px 12px',
-                      background: 'var(--surface-raised)',
-                      borderRight: '1px solid var(--border-soft)',
-                      color: 'var(--muted-text)',
-                      fontSize: '13px',
-                      fontWeight: 700,
-                    }}
-                  >
-                    {modalProduct.currency || 'EGP'}
-                  </span>
-                  <input
-                    type="number"
-                    min="0"
-                    step="any"
-                    value={modalPrice}
-                    onChange={(e) => setModalPrice(e.target.value)}
-                    disabled={isSubmittingModal}
-                    style={{
-                      border: 'none',
-                      outline: 'none',
-                      padding: '8px 12px',
-                      flex: 1,
-                      background: 'transparent',
-                      color: 'var(--heading-text)',
-                      fontSize: '14px',
-                      fontWeight: 600,
-                    }}
-                    autoFocus
-                  />
-                </div>
-                {modalError && <FieldError message={modalError} />}
-              </div>
-            </div>
-        </StandardModal>
+      {/* Pagination */}
+      {totalProducts > pageSize && (
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '14px', fontSize: '13px', color: 'var(--muted-text)' }}>
+          <span>
+            Page {page} of {Math.max(1, Math.ceil(totalProducts / pageSize))} ({totalProducts} total)
+          </span>
+          <div style={{ display: 'flex', gap: '8px' }}>
+            <Button variant="secondary" onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={page <= 1 || loading}>
+              Previous
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={() => setPage((p) => p + 1)}
+              disabled={page >= Math.ceil(totalProducts / pageSize) || loading}
+            >
+              Next
+            </Button>
+          </div>
+        </div>
       )}
+
+      {/* Product Detail / Create / Edit Modal */}
+      <ProductDetailModal
+        isOpen={detailOpen}
+        mode={detailMode}
+        productId={detailProductId}
+        categories={categories}
+        isAdmin={isAdmin}
+        canEditPrices={canEditPrices}
+        onClose={() => setDetailOpen(false)}
+        onSaved={(msg) => {
+          showToast(msg)
+          void loadData()
+        }}
+      />
 
       {/* Toast Notification */}
       {toastMessage && (

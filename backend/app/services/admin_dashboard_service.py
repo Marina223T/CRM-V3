@@ -754,11 +754,19 @@ def get_recent_activities(db: Session) -> List[AdminDashboardRecentActivity]:
     """Real recent operational activities: latest issued invoices and completed visits."""
     activities: List[AdminDashboardRecentActivity] = []
 
+    from app.models.hco import HCO
+
     # Latest 3 eligible invoices
     invs = (
         db.execute(
-            select(Invoice, Distributor.name.label("dist_name"), User.full_name.label("creator_name"))
+            select(
+                Invoice,
+                Distributor.name.label("dist_name"),
+                HCO.name.label("hco_name"),
+                User.full_name.label("creator_name"),
+            )
             .outerjoin(Distributor, Distributor.id == Invoice.distributor_id)
+            .outerjoin(HCO, HCO.id == Invoice.hco_id)
             .join(User, User.id == Invoice.created_by_id)
             .where(Invoice.status.in_(ELIGIBLE_INVOICE_STATUSES))
             .order_by(Invoice.issue_date.desc(), Invoice.created_at.desc())
@@ -766,7 +774,15 @@ def get_recent_activities(db: Session) -> List[AdminDashboardRecentActivity]:
         )
         .all()
     )
-    for inv, dist_name, creator in invs:
+    for inv, dist_name, hco_name, creator in invs:
+        if dist_name:
+            cp_detail = f"Distributor: {dist_name}"
+        elif hco_name:
+            cp_detail = f"HCO: {hco_name}"
+        elif inv.customer_name:
+            cp_detail = f"Customer: {inv.customer_name}"
+        else:
+            cp_detail = "Customer: N/A"
         activities.append(
             AdminDashboardRecentActivity(
                 id=f"inv-{inv.id}",
@@ -777,7 +793,7 @@ def get_recent_activities(db: Session) -> List[AdminDashboardRecentActivity]:
                 actor=creator or "Admin",
                 badge_text=f"{float(inv.total_amount):,.0f} EGP",
                 badge_variant="blue",
-                detail=f"Distributor: {dist_name}",
+                detail=cp_detail,
             )
         )
 

@@ -7,7 +7,14 @@ from sqlalchemy import and_, exists, func, or_
 from sqlalchemy.orm import Session, aliased
 
 from app.api.deps import get_current_user, get_db, require_admin
-from app.models.inventory import Batch, StockBalance, StockMovement, WarehouseTransfer
+from app.models.inventory import (
+    Batch,
+    RepStockAllocation,
+    RepStockBalance,
+    StockBalance,
+    StockMovement,
+    WarehouseTransfer,
+)
 from app.models.product import Product
 from app.models.user import User
 from app.models.warehouse import Warehouse
@@ -16,6 +23,10 @@ from app.schemas.inventory import (
     ProductStockSummary,
     ProductWarehouseStockItem,
     ReconciliationReport,
+    RepStockAllocationBatchResponse,
+    RepStockAllocationCreate,
+    RepStockAllocationListResponse,
+    RepStockBalanceListResponse,
     StockBalanceItem,
     StockMovementAdjustmentCreate,
     StockMovementIssueCreate,
@@ -26,7 +37,7 @@ from app.schemas.inventory import (
     WarehouseTransferItem,
     WarehouseTransferListResponse,
 )
-from app.services.inventory_service import InventoryService, WarehouseService
+from app.services.inventory_service import InventoryService, RepAllocationService, WarehouseService
 
 router = APIRouter(prefix="/inventory", tags=["Inventory & Stock"])
 
@@ -37,6 +48,7 @@ def list_balances(
     warehouse_id: Optional[uuid.UUID] = Query(None),
     search: Optional[str] = Query(None),
     stock_status: Optional[str] = Query(None),
+    include_zero: bool = Query(False, description="Include zero-quantity stock balances"),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=100),
     db: Session = Depends(get_db),
@@ -69,7 +81,7 @@ def list_balances(
             )
         )
 
-    # Filter out zero-stock entries and redundant batchless aggregate rows when batch rows exist
+    # Filter out zero-stock entries (unless include_zero=True) and redundant batchless aggregate rows when batch rows exist
     sb_batch = aliased(StockBalance)
     has_batch_row = exists().where(
         and_(
@@ -78,10 +90,10 @@ def list_balances(
             sb_batch.batch_id.is_not(None),
         )
     )
-    query = query.filter(
-        StockBalance.quantity > 0,
-        or_(StockBalance.batch_id.is_not(None), ~has_batch_row),
-    )
+    filters_list = [or_(StockBalance.batch_id.is_not(None), ~has_batch_row)]
+    if not include_zero:
+        filters_list.append(StockBalance.quantity > 0)
+    query = query.filter(*filters_list)
 
     total = query.count()
     balances = (
@@ -129,6 +141,8 @@ def list_balances(
             "expiry_date": b.batch.expiry_date if b.batch else None,
             "quantity": b.quantity,
             "reserved_quantity": b.reserved_quantity,
+            "quarantine_quantity": b.quarantine_quantity,
+            "damaged_quantity": b.damaged_quantity,
             "available_quantity": available,
             "base_unit": b.base_unit,
             "min_threshold": b.min_threshold,
@@ -189,11 +203,15 @@ def get_product_stock_summary(
                 "warehouse_code": b.warehouse.code if b.warehouse else "",
                 "quantity": Decimal("0"),
                 "reserved_quantity": Decimal("0"),
+                "quarantine_quantity": Decimal("0"),
+                "damaged_quantity": Decimal("0"),
                 "available_quantity": Decimal("0"),
                 "base_unit": b.base_unit,
             }
         wh_map[b.warehouse_id]["quantity"] += b.quantity
         wh_map[b.warehouse_id]["reserved_quantity"] += b.reserved_quantity
+        wh_map[b.warehouse_id]["quarantine_quantity"] += b.quarantine_quantity
+        wh_map[b.warehouse_id]["damaged_quantity"] += b.damaged_quantity
         wh_map[b.warehouse_id]["available_quantity"] += (b.quantity - b.reserved_quantity)
 
     return {
@@ -562,3 +580,155 @@ def get_reconciliation_report(
     current_user: User = Depends(require_admin),
 ):
     return InventoryService.reconcile_ledger(db=db, warehouse_id=warehouse_id)
+
+
+# ─── Rep Stock Allocation Endpoints ──────────────────────────────────────────
+
+def _serialize_rep_allocation(a: RepStockAllocation) -> dict:
+    return {
+        "id": a.id,
+        "allocation_number": a.allocation_number,
+        "rep_id": a.rep_id,
+        "rep_name": a.rep.full_name if a.rep else None,
+        "allocated_by_id": a.allocated_by_id,
+        "allocated_by_name": a.allocated_by.full_name if a.allocated_by else None,
+        "source_warehouse_id": a.source_warehouse_id,
+        "source_warehouse_name": a.source_warehouse.name if a.source_warehouse else None,
+        "product_id": a.product_id,
+        "product_name": a.product.name if a.product else None,
+        "product_code": a.product.code if a.product else None,
+        "batch_id": a.batch_id,
+        "batch_number": a.batch.batch_number if a.batch else None,
+        "expiry_date": a.batch.expiry_date if a.batch else None,
+        "stock_movement_id": a.stock_movement_id,
+        "quantity": a.quantity,
+        "base_unit": a.base_unit,
+        "reason": a.reason,
+        "notes": a.notes,
+        "created_at": a.created_at,
+    }
+
+
+@router.get("/rep-balances", response_model=RepStockBalanceListResponse)
+def list_rep_balances(
+    rep_id: Optional[uuid.UUID] = Query(None),
+    product_id: Optional[uuid.UUID] = Query(None),
+    search: Optional[str] = Query(None),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=100),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    visible_reps = RepAllocationService.visible_rep_ids(db, current_user)
+    if rep_id is not None and visible_reps is not None and rep_id not in visible_reps:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: representative stock balance is outside your scope.",
+        )
+
+    q = (
+        db.query(RepStockBalance)
+        .join(User, RepStockBalance.rep_id == User.id)
+        .join(Product, RepStockBalance.product_id == Product.id)
+        .join(Batch, RepStockBalance.batch_id == Batch.id)
+    )
+    if visible_reps is not None:
+        if not visible_reps:
+            return {"items": [], "total": 0, "page": page, "page_size": page_size, "total_pages": 0}
+        q = q.filter(RepStockBalance.rep_id.in_(visible_reps))
+    if rep_id is not None:
+        q = q.filter(RepStockBalance.rep_id == rep_id)
+    if product_id is not None:
+        q = q.filter(RepStockBalance.product_id == product_id)
+    if search:
+        pat = f"%{search.strip()}%"
+        q = q.filter(
+            or_(
+                User.full_name.ilike(pat),
+                Product.name.ilike(pat),
+                Product.code.ilike(pat),
+                Batch.batch_number.ilike(pat),
+            )
+        )
+
+    total = q.count()
+    rows = q.order_by(Batch.expiry_date.asc(), Product.name.asc()).offset((page - 1) * page_size).limit(page_size).all()
+    items = [
+        {
+            "id": r.id,
+            "rep_id": r.rep_id,
+            "rep_name": r.rep.full_name if r.rep else None,
+            "rep_email": r.rep.email if r.rep else None,
+            "product_id": r.product_id,
+            "product_name": r.product.name if r.product else None,
+            "product_code": r.product.code if r.product else None,
+            "batch_id": r.batch_id,
+            "batch_number": r.batch.batch_number if r.batch else None,
+            "expiry_date": r.batch.expiry_date if r.batch else None,
+            "quantity": r.quantity,
+            "reserved_quantity": r.reserved_quantity,
+            "available_quantity": r.quantity - r.reserved_quantity,
+            "base_unit": r.base_unit,
+            "updated_at": r.updated_at,
+        }
+        for r in rows
+    ]
+    total_pages = (total + page_size - 1) // page_size if total > 0 else 0
+    return {"items": items, "total": total, "page": page, "page_size": page_size, "total_pages": total_pages}
+
+
+@router.get("/rep-allocations", response_model=RepStockAllocationListResponse)
+def list_rep_allocations(
+    rep_id: Optional[uuid.UUID] = Query(None),
+    product_id: Optional[uuid.UUID] = Query(None),
+    warehouse_id: Optional[uuid.UUID] = Query(None),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=100),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    visible_reps = RepAllocationService.visible_rep_ids(db, current_user)
+    if rep_id is not None and visible_reps is not None and rep_id not in visible_reps:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: representative allocation history is outside your scope.",
+        )
+
+    q = db.query(RepStockAllocation)
+    if visible_reps is not None:
+        if not visible_reps:
+            return {"items": [], "total": 0, "page": page, "page_size": page_size, "total_pages": 0}
+        q = q.filter(RepStockAllocation.rep_id.in_(visible_reps))
+    if rep_id is not None:
+        q = q.filter(RepStockAllocation.rep_id == rep_id)
+    if product_id is not None:
+        q = q.filter(RepStockAllocation.product_id == product_id)
+    if warehouse_id is not None:
+        q = q.filter(RepStockAllocation.source_warehouse_id == warehouse_id)
+
+    total = q.count()
+    rows = q.order_by(RepStockAllocation.created_at.desc()).offset((page - 1) * page_size).limit(page_size).all()
+    total_pages = (total + page_size - 1) // page_size if total > 0 else 0
+    return {
+        "items": [_serialize_rep_allocation(a) for a in rows],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "total_pages": total_pages,
+    }
+
+
+@router.post("/rep-allocations", response_model=RepStockAllocationBatchResponse, status_code=status.HTTP_201_CREATED)
+def create_rep_allocation(
+    data: RepStockAllocationCreate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    ip = request.client.host if request.client else None
+    allocs = RepAllocationService.allocate_stock(db=db, data=data, actor=current_user, ip=ip)
+    total_qty = sum((a.quantity for a in allocs), Decimal("0"))
+    return {
+        "items": [_serialize_rep_allocation(a) for a in allocs],
+        "total_quantity": total_qty,
+    }

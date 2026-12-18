@@ -26,6 +26,8 @@ import {
   apiApproveVisitPlan,
   apiRejectVisitPlan,
   apiSubmitVisitPlan,
+  canReviewVisitPlan,
+  formatTodayCairoRouteLabel,
   type ApiVisitPlan,
 } from '@/lib/visit-plans/visit-plans-service'
 import { useLiveRefresh } from '@/lib/hooks/use-live-resource'
@@ -58,12 +60,13 @@ function mapApiPlanToUi(p: ApiVisitPlan): VisitPlan {
     name: p.title || `${p.period_start} — ${p.period_end}`,
     repId: p.rep_id,
     repName: p.rep_name || 'Rep',
-    startDate: p.period_start,
-    endDate: p.period_end,
+    startDate: (p.period_start || '').slice(0, 10),
+    endDate: (p.period_end || '').slice(0, 10),
     frequency: 'weekly',
     period: `${p.period_start} to ${p.period_end}`,
     territory: '',
     status: statusMap[p.status] || 'Draft',
+    notes: p.notes || undefined,
     targetClients: p.items.map((it) => it.hcp_name || it.hcp_id),
     plannedProducts: [],
     adherenceScore:
@@ -77,10 +80,11 @@ function mapApiPlanToUi(p: ApiVisitPlan): VisitPlan {
     stops: p.items.map((it, idx) => ({
       id: it.id,
       order: idx + 1,
+      clientId: it.hcp_id,
       hcpName: it.hcp_name || it.hcp_id,
       hcoName: it.hco_name || '',
-      plannedDate: it.planned_date,
-      plannedTime: it.planned_time || '',
+      plannedDate: (it.planned_date || '').slice(0, 10),
+      plannedTime: (it.planned_time || '').slice(0, 5),
       objective: it.objective || '',
       status: it.status === 'completed' ? 'Completed' : 'Planned',
     })),
@@ -172,10 +176,15 @@ export default function VisitPlanPage({
     return plan.repName.toLowerCase() === currentUserName.toLowerCase()
   }
 
+  const canReviewPlan = (plan: VisitPlan): boolean =>
+    canReviewVisitPlan(role, plan.repId, currentUserId, plan.repName, currentUserName)
+
+  const todayRouteLabel = useMemo(() => formatTodayCairoRouteLabel(lang), [lang])
+
   const pendingApprovalPlans = queuePlans
 
   const handleApprove = async (plan: VisitPlan) => {
-    if (isOwnPlan(plan)) {
+    if (role !== 'admin' && isOwnPlan(plan)) {
       notify(lang === 'ar' ? 'لا يمكن للمندوب اعتماد خطته الخاصة' : 'A representative cannot approve their own plan')
       return
     }
@@ -189,7 +198,7 @@ export default function VisitPlanPage({
   }
 
   const handleOpenRejectModal = (plan: VisitPlan) => {
-    if (isOwnPlan(plan)) {
+    if (role !== 'admin' && isOwnPlan(plan)) {
       notify(lang === 'ar' ? 'لا يمكن للمندوب رفض خطته الخاصة' : 'A representative cannot reject their own plan')
       return
     }
@@ -352,9 +361,6 @@ export default function VisitPlanPage({
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
                     <div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
-                        <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--ocean)' }}>
-                          {plan.id}
-                        </span>
                         <strong style={{ fontSize: '15px' }}>{plan.name}</strong>
                       </div>
                       <span style={{ fontSize: '12px', color: 'var(--muted-text)' }}>
@@ -365,7 +371,7 @@ export default function VisitPlanPage({
                       <StatusPill status={plan.status} />
 
                       {/* Manager Approval Controls */}
-                      {plan.status === 'Pending Approval' && isManager && !isOwnPlan(plan) && (
+                      {plan.status === 'Pending Approval' && canReviewPlan(plan) && (
                         <div style={{ display: 'flex', gap: '6px' }}>
                           <Button
                             variant="primary"
@@ -389,7 +395,7 @@ export default function VisitPlanPage({
                       )}
 
                       {/* Rep self-approval restriction notification */}
-                      {plan.status === 'Pending Approval' && isOwnPlan(plan) && (
+                      {plan.status === 'Pending Approval' && !canReviewPlan(plan) && (
                         <span style={{ fontSize: '11px', color: '#d97706', fontWeight: 600 }}>
                           ⏳ {lang === 'ar' ? 'بانتظار اعتماد المدير' : 'Pending manager review'}
                         </span>
@@ -474,7 +480,7 @@ export default function VisitPlanPage({
 
           <div style={{ marginTop: '24px' }}>
             <h4 style={{ margin: '0 0 12px', fontSize: '14px', color: 'var(--muted-text)' }}>
-              {t('visitPlan.todayRoute')}
+              {t('visitPlan.todayRoute')} · {todayRouteLabel}
             </h4>
             <RouteStops
               role={role}
@@ -520,9 +526,6 @@ export default function VisitPlanPage({
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '8px' }}>
                     <div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
-                        <span style={{ fontSize: '11px', fontWeight: 700, color: '#7c3aed' }}>
-                          {plan.id}
-                        </span>
                         <strong style={{ fontSize: '15px' }}>{plan.name}</strong>
                       </div>
                       <div style={{ fontSize: '12px', color: 'var(--muted-text)', display: 'flex', gap: '12px', flexWrap: 'wrap' }}>

@@ -20,8 +20,17 @@ import {
 import { Button } from '@/ui/design-system/components/Button'
 import { StandardModal } from '@/ui/design-system/components/Modal'
 import { useT } from '@/lib/i18n'
+import { emitDataChanged, showSuccessToast } from '@/lib/feedback/mutation-feedback'
 import { crmService } from '@/lib/crm/crm-service'
 import { sellOutApi } from '@/lib/sell-out/sell-out-service'
+import {
+  applyCustomerAccountSelection,
+  getLineItemValidationErrors,
+  hasSelectedCustomerAccount,
+  isEligibleInvoicingClient,
+  resolveCustomerAccountForPayload,
+  validateConfirmInvoiceModal,
+} from '@/lib/ocr/ocr-review-helpers'
 import {
   recalculateInvoiceTotals,
   createEmptyInvoiceItem,
@@ -68,7 +77,7 @@ export function UploadInvoiceModal({
     if (!isOpen) return
     let cancelled = false
     Promise.allSettled([
-      crmService.fetchUnifiedClients({ limit: 200 }),
+      crmService.fetchUnifiedClients({ category: 'hco', limit: 200 }),
       sellOutApi.listDistributors({ is_active: true, page_size: 200 }),
       ocrApi.listCustomers(),
       ocrApi.listEmployees(),
@@ -87,6 +96,12 @@ export function UploadInvoiceModal({
           seen.add(w.id)
           merged.push({ id: w.id, name: w.warehouse_name, distributorId: w.distributor_id, type: 'Warehouse', kind: 'warehouse' })
         }
+        for (const h of (ocrCustRes.value.hcos || []) as Array<{ id: string; name: string; name_ar?: string | null; hco_type?: string | null }>) {
+          if (!h?.id || seen.has(h.id)) continue
+          if (h.hco_type && h.hco_type.toLowerCase() !== 'pharmacy') continue
+          seen.add(h.id)
+          merged.push({ id: h.id, name: h.name, name_ar: h.name_ar || undefined, type: (h.hco_type || 'HCO').toUpperCase(), kind: 'hco' })
+        }
       }
       if (distsRes.status === 'fulfilled') {
         for (const d of distsRes.value || []) {
@@ -98,8 +113,9 @@ export function UploadInvoiceModal({
       if (clientsRes.status === 'fulfilled') {
         for (const c of clientsRes.value.items || []) {
           if (!c?.id || seen.has(c.id)) continue
+          if (!isEligibleInvoicingClient(c)) continue
           seen.add(c.id)
-          merged.push({ id: c.id, name: c.name, name_ar: c.name_ar || undefined, type: c.client_category?.toUpperCase(), kind: 'hco' })
+          merged.push({ id: c.id, name: c.name, name_ar: c.name_ar || undefined, type: (c.entity_type || c.client_category || 'HCO').toUpperCase(), kind: 'hco' })
         }
       }
       setDbCustomers(merged)
@@ -171,14 +187,18 @@ export function UploadInvoiceModal({
     return recalculateInvoiceTotals(items)
   }, [items])
 
+  const lineIssues = useMemo(() => getLineItemValidationErrors(items), [items])
+
   const liveValidationState = useMemo(
     () => ({
       hasTotal: Number.isFinite(grandTotal) && grandTotal > 0,
       hasOrderNumber: orderNumber.trim().length > 0,
       hasCustomer: Boolean(selectedCustomerId || selectedHcoId || selectedWarehouseId),
       hasIncompleteLines,
+      hasLineMathMismatch: lineIssues.length > 0,
+      lineCount: items.length,
     }),
-    [grandTotal, orderNumber, selectedCustomerId, selectedHcoId, selectedWarehouseId, hasIncompleteLines]
+    [grandTotal, orderNumber, selectedCustomerId, selectedHcoId, selectedWarehouseId, hasIncompleteLines, lineIssues.length, items.length]
   )
   const liveValidationErrors = useMemo(
     () => filterLiveOcrMessages(ocrValidationErrors, liveValidationState),
@@ -187,6 +207,41 @@ export function UploadInvoiceModal({
   const liveValidationWarnings = useMemo(
     () => filterLiveOcrMessages(ocrValidationWarnings, liveValidationState),
     [ocrValidationWarnings, liveValidationState]
+  )
+
+  const customerResolution = useMemo(
+    () =>
+      resolveCustomerAccountForPayload(
+        { selectedCustomerId, selectedWarehouseId, selectedHcoId },
+        dbCustomers
+      ),
+    [selectedCustomerId, selectedWarehouseId, selectedHcoId, dbCustomers]
+  )
+
+  const confirmValidation = useMemo(
+    () =>
+      validateConfirmInvoiceModal({
+        isAuthorized,
+        ocrDocumentId,
+        orderNumber,
+        hasAccount: customerResolution.hasAccount,
+        itemsCount: items.length,
+        hasIncompleteLines,
+        lineIssues,
+        liveValidationErrors,
+        grandTotal,
+      }),
+    [
+      isAuthorized,
+      ocrDocumentId,
+      orderNumber,
+      customerResolution.hasAccount,
+      items.length,
+      hasIncompleteLines,
+      lineIssues,
+      liveValidationErrors,
+      grandTotal,
+    ]
   )
 
   if (!isOpen) return null
@@ -570,10 +625,10 @@ export function UploadInvoiceModal({
   }
 
   const handleExportSingleExcel = () => {
-    const activeCustomer = dbCustomers.find((c) => c.id === (selectedWarehouseId || selectedCustomerId))
+    const activeCustomer = dbCustomers.find((c) => c.id === (selectedWarehouseId || selectedHcoId || selectedCustomerId))
     exportSingleInvoiceToExcel({
       id: orderNumber.trim() || 'INV-DRAFT',
-      customerId: selectedCustomerId || '',
+      customerId: selectedCustomerId || selectedHcoId || '',
       originalAmount: grandTotal,
       name: orderNumber.trim() || 'INV-DRAFT',
       meta: '',
@@ -606,54 +661,21 @@ export function UploadInvoiceModal({
     setErrorMessage(null)
     if (isSubmitting) return
 
-    if (!isAuthorized) {
-      setErrorMessage(lang === 'ar' ? 'غير مصرح: دور المستخدم لا يملك صلاحية رفع أو إنشاء فواتير.' : 'Unauthorized: Your role does not have permission to upload or create invoices.')
-      return
-    }
-
-    if (!ocrDocumentId) {
-      setErrorMessage(lang === 'ar' ? 'معرف مستند OCR غير موجود.' : 'Missing OCR document identifier.')
-      return
-    }
-
-    if (!orderNumber.trim()) {
-      setErrorMessage(lang === 'ar' ? 'رقم الطلب مطلوب.' : 'Order number (رقم الطلب) is required.')
-      return
-    }
-
-    const activeCustomer = dbCustomers.find((c) => c.id === (selectedWarehouseId || selectedCustomerId))
-    const effectiveDistributorId =
-      activeCustomer?.kind === 'warehouse'
-        ? activeCustomer.distributorId || selectedCustomerId
-        : selectedCustomerId || activeCustomer?.id || ''
-
-    if (!effectiveDistributorId) {
+    if (!confirmValidation.valid) {
       setErrorMessage(
-        lang === 'ar'
-          ? 'يرجى تحديد حساب العميل / الموزع المرتبط بالفاتورة (مطلوب للتحصيل).'
-          : 'Please select a valid Customer / Distributor account (required for invoicing and Cash-In).'
+        confirmValidation.error ||
+          (lang === 'ar' ? 'يرجى استكمال الحقول المطلوبة قبل الحفظ.' : 'Please resolve the validation blockers before saving.')
       )
       return
     }
 
-    if (hasIncompleteLines) {
-      setErrorMessage(
-        lang === 'ar'
-          ? 'توجد بنود غير مكتملة (كمية أو سعر أو إجمالي مفقود). يرجى إكمالها قبل الاعتماد والحفظ.'
-          : 'Cannot confirm while line items have missing quantity, unit price, or total.'
-      )
-      return
-    }
+    if (!ocrDocumentId) return
 
-    if (liveValidationErrors.length > 0) {
-      setErrorMessage(liveValidationErrors[0])
-      return
-    }
-
-    if (!Number.isFinite(grandTotal) || grandTotal <= 0) {
-      setErrorMessage(lang === 'ar' ? 'المبلغ الإجمالي للفاتورة يجب أن يكون أكبر من صفر.' : 'Invoice grand total must be greater than zero.')
-      return
-    }
+    const {
+      effectiveDistributorId,
+      effectiveWarehouseId,
+      effectiveHcoId,
+    } = customerResolution
 
     setIsSubmitting(true)
 
@@ -664,10 +686,10 @@ export function UploadInvoiceModal({
         employee_id: employeeId || null,
         employee_name: employeeName.trim() || null,
         whatsapp: whatsapp.trim() || null,
-        customer_name: customerName.trim() || activeCustomer?.name || null,
+        customer_name: customerName.trim() || null,
         distributor_id: effectiveDistributorId,
-        distributor_warehouse_id: selectedWarehouseId || null,
-        hco_id: selectedHcoId || null,
+        distributor_warehouse_id: effectiveWarehouseId,
+        hco_id: effectiveHcoId,
         previous_account_balance: previousAccountBalance !== '' ? Number(previousAccountBalance) : null,
         current_account_balance: currentAccountBalance !== '' ? Number(currentAccountBalance) : null,
         currency: currency || 'EGP',
@@ -692,22 +714,16 @@ export function UploadInvoiceModal({
         })),
       }
 
-      // 1. Persist reviewed corrections in backend
-      await ocrApi.reviewDocument(ocrDocumentId, 'correct', updatesPayload)
-
-      // 2. If user is authorized reviewer/manager, explicitly approve and create commercial Draft Invoice
-      if (isManagerRole) {
-        if (backendStatus !== 'approved') {
-          await ocrApi.reviewDocument(ocrDocumentId, 'approve')
-        }
-        const draftRes = await ocrApi.createDraftInvoice(
-          ocrDocumentId,
-          effectiveDistributorId,
-          null,
-          selectedHcoId || null,
-          selectedWarehouseId || null
-        )
-      }
+      // Persist reviewed corrections and create a Pending ('draft') Invoice in a single atomic, idempotent step.
+      // Approval/Issuing remains a separate Admin-only action in the Invoices module.
+      const confirmRes = await ocrApi.confirmInvoice(ocrDocumentId, updatesPayload)
+      emitDataChanged('invoices', 'sell-in')
+      showSuccessToast(
+        confirmRes.message ||
+          (lang === 'ar'
+            ? `تم إنشاء الفاتورة المعلقة (${confirmRes.invoice_number}) بنجاح.`
+            : `Pending invoice (${confirmRes.invoice_number}) created successfully.`)
+      )
 
       handleClose()
       onSave()
@@ -746,6 +762,24 @@ export function UploadInvoiceModal({
                 {errorMessage}
               </div>
             )}
+            {confirmValidation.blockers.length > 0 && !errorMessage && (
+              <div
+                role="status"
+                style={{
+                  padding: '8px 12px',
+                  borderRadius: '8px',
+                  background: 'rgba(245, 158, 11, 0.1)',
+                  border: '1px solid rgba(245, 158, 11, 0.35)',
+                  color: '#b45309',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                }}
+              >
+                {lang === 'ar'
+                  ? `الاعتماد محجوب: ${confirmValidation.blockers[0]}`
+                  : `Approval blocked: ${confirmValidation.blockers[0]}`}
+              </div>
+            )}
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
               <Button variant="secondary" type="button" onClick={requestClose} disabled={isSubmitting}>
                 {lang === 'ar' ? 'إلغاء' : 'Cancel'}
@@ -754,7 +788,7 @@ export function UploadInvoiceModal({
                 variant="primary"
                 type="button"
                 onClick={handleConfirmInvoice}
-                disabled={isSubmitting || !isAuthorized || hasIncompleteLines || liveValidationErrors.length > 0}
+                disabled={isSubmitting || !isAuthorized}
                 loading={isSubmitting}
               >
                 <CheckCircle2 size={16} data-icon="inline-start" />
@@ -1437,38 +1471,29 @@ export function UploadInvoiceModal({
                         <label style={{ fontSize: '14px', fontWeight: 600, color: 'var(--heading-text)' }}>
                           {lang === 'ar' ? 'العميل / الحساب (تحصيل النقدية) *' : 'Customer / Account (Cash-In) *'}
                         </label>
-                        <span style={{ fontSize: '12px', color: selectedCustomerId ? '#16a34a' : '#d97706', fontWeight: 600 }}>
-                          {selectedCustomerId ? (lang === 'ar' ? 'مطابق' : 'Verified') : (lang === 'ar' ? 'غير مطابق' : 'Unmatched')}
+                        <span style={{ fontSize: '12px', color: hasSelectedCustomerAccount({ selectedCustomerId, selectedWarehouseId, selectedHcoId }) ? '#16a34a' : '#d97706', fontWeight: 600 }}>
+                          {hasSelectedCustomerAccount({ selectedCustomerId, selectedWarehouseId, selectedHcoId })
+                            ? (lang === 'ar' ? 'مطابق' : 'Verified')
+                            : (lang === 'ar' ? 'غير مطابق' : 'Unmatched')}
                         </span>
                       </div>
                       <select
+                        aria-label="CRM Customer Account"
                         dir="auto"
                         value={selectedWarehouseId || selectedHcoId || selectedCustomerId}
                         onChange={(e) => {
                           setIsDirty(true)
-                          const val = e.target.value
-                          const found = dbCustomers.find((c) => c.id === val)
-                          if (found?.kind === 'warehouse') {
-                            setSelectedWarehouseId(val)
-                            setSelectedCustomerId(found.distributorId || '')
-                            setSelectedHcoId('')
-                          } else if (found?.kind === 'hco') {
-                            setSelectedHcoId(val)
-                            setSelectedWarehouseId('')
-                            setSelectedCustomerId('')
-                          } else {
-                            setSelectedCustomerId(val)
-                            setSelectedWarehouseId('')
-                            setSelectedHcoId('')
-                          }
-                          setCustomerName(found ? found.name : '')
+                          const next = applyCustomerAccountSelection(e.target.value, dbCustomers)
+                          setSelectedCustomerId(next.selectedCustomerId)
+                          setSelectedWarehouseId(next.selectedWarehouseId)
+                          setSelectedHcoId(next.selectedHcoId)
                         }}
                         style={{
                           width: '100%',
                           minHeight: '42px',
                           padding: '10px 12px',
                           borderRadius: '8px',
-                          border: !selectedCustomerId ? '1px solid #f59e0b' : '1px solid var(--border-soft, #cbd5e1)',
+                          border: !hasSelectedCustomerAccount({ selectedCustomerId, selectedWarehouseId, selectedHcoId }) ? '1px solid #f59e0b' : '1px solid var(--border-soft, #cbd5e1)',
                           fontSize: '14px',
                           background: 'var(--surface)',
                           color: 'var(--heading-text)',
@@ -1476,7 +1501,7 @@ export function UploadInvoiceModal({
                       >
                         <option value="">
                           {customerName
-                            ? (lang === 'ar' ? `-- غير مطابق (المستخرج: ${customerName}) --` : `-- Unmatched (Extracted: ${customerName}) --`)
+                            ? (lang === 'ar' ? `-- اختر الحساب (النص المستخرج: ${customerName}) --` : `-- Select CRM Account (Extracted: ${customerName}) --`)
                             : (lang === 'ar' ? '-- اختر العميل (غير محدد) --' : '-- Unmatched / Select Customer --')}
                         </option>
                         {dbCustomers.map((cust) => (
@@ -1485,6 +1510,11 @@ export function UploadInvoiceModal({
                           </option>
                         ))}
                       </select>
+                      {customerName && (
+                        <span dir="auto" style={{ fontSize: '11px', color: 'var(--muted-text)', display: 'block', marginTop: '4px' }}>
+                          {lang === 'ar' ? `الاسم المستخرج (مرجع): ${customerName}` : `OCR Extracted (Reference): ${customerName}`}
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1543,12 +1573,14 @@ export function UploadInvoiceModal({
                             </td>
                           </tr>
                         ) : (
-                          items.map((item) => (
+                          items.map((item) => {
+                            const rowIssue = lineIssues.find((li) => li.lineId === item.id)
+                            return (
                             <tr
                               key={item.id}
                               style={{
                                 borderBottom: '1px solid var(--border-subtle, #f1f5f9)',
-                                background: item.isUncertain ? 'rgba(245, 158, 11, 0.05)' : 'transparent',
+                                background: rowIssue || item.isUncertain ? 'rgba(245, 158, 11, 0.05)' : 'transparent',
                               }}
                             >
                               {/* 1. الصنف */}
@@ -1582,6 +1614,11 @@ export function UploadInvoiceModal({
                                       : `Incomplete (missing: ${(item.missingFields || []).join(', ')}) — Needs review`}
                                   </span>
                                 )}
+                                {rowIssue && !item.isIncomplete && (
+                                  <span style={{ fontSize: '12px', color: '#dc2626', fontWeight: 600, display: 'block', marginTop: '4px' }}>
+                                    {rowIssue.message}
+                                  </span>
+                                )}
                               </td>
                               {/* 2. الكمية */}
                               <td style={{ padding: '8px 6px' }}>
@@ -1594,6 +1631,7 @@ export function UploadInvoiceModal({
                                   onChange={(e) => handleItemChange(item.id, 'quantity', e.target.value === '' ? null : Math.max(0, parseFloat(e.target.value)))}
                                   style={{
                                     width: '100%',
+                                    minWidth: '72px',
                                     minHeight: '40px',
                                     padding: '8px 6px',
                                     borderRadius: '6px',
@@ -1687,6 +1725,7 @@ export function UploadInvoiceModal({
                                   onChange={(e) => handleItemChange(item.id, 'batchNumber', e.target.value)}
                                   style={{
                                     width: '100%',
+                                    minWidth: '72px',
                                     minHeight: '40px',
                                     padding: '8px 6px',
                                     borderRadius: '6px',
@@ -1713,6 +1752,7 @@ export function UploadInvoiceModal({
                                   onChange={(e) => handleItemChange(item.id, 'expiryDate', e.target.value)}
                                   style={{
                                     width: '100%',
+                                    minWidth: '72px',
                                     minHeight: '40px',
                                     padding: '8px 6px',
                                     borderRadius: '6px',
@@ -1740,7 +1780,8 @@ export function UploadInvoiceModal({
                                 </button>
                               </td>
                             </tr>
-                          ))
+                            )
+                          })
                         )}
                       </tbody>
                     </table>

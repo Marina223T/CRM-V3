@@ -201,6 +201,10 @@ class PaddleWorkerAdapter:
             with _WORKER_LOCK:
                 proc = _get_or_start_worker()
                 data = _send(proc, {"image_path": tmp_path, "lang": lang}, float(timeout_s))
+                if "error" in data and "primitive" in str(data["error"]).lower():
+                    _kill_worker()
+                    proc = _get_or_start_worker()
+                    data = _send(proc, {"image_path": tmp_path, "lang": lang}, float(timeout_s))
                 if "error" in data:
                     raise RuntimeError(data["error"])
                 data["worker_info"] = worker_info()
@@ -211,6 +215,52 @@ class PaddleWorkerAdapter:
                     normalize_paddle_arabic_visual_order(tok["text"]) if lang == "ar" else tok["text"]
                 )
             return data
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+
+    @staticmethod
+    def recognize_crops(
+        file_bytes: bytes,
+        boxes: List[List[float]],
+        suffix: str = ".png",
+        lang: str = "en",
+        timeout_s: int = 45,
+    ) -> List[Dict[str, Any]]:
+        if not boxes:
+            return []
+        if not settings.PADDLE_TEST_ENABLED and settings.OCR_ENGINE not in ("paddle", "hybrid"):
+            return []
+        if not PADDLE_PYTHON.exists() or not PADDLE_WORKER.exists():
+            return []
+
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+                tmp.write(file_bytes)
+                tmp_path = tmp.name
+
+            with _WORKER_LOCK:
+                proc = _get_or_start_worker()
+                data = _send(
+                    proc,
+                    {"cmd": "rec_crops", "image_path": tmp_path, "boxes": boxes, "lang": lang},
+                    float(timeout_s),
+                )
+                if "error" in data and "primitive" in str(data["error"]).lower():
+                    _kill_worker()
+                    proc = _get_or_start_worker()
+                    data = _send(
+                        proc,
+                        {"cmd": "rec_crops", "image_path": tmp_path, "boxes": boxes, "lang": lang},
+                        float(timeout_s),
+                    )
+                if "error" in data:
+                    raise RuntimeError(data["error"])
+            return list(data.get("results") or [])
         finally:
             if tmp_path and os.path.exists(tmp_path):
                 try:

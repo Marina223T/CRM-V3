@@ -5,7 +5,7 @@ import { Button } from '@/ui/design-system/components/Button'
 import { FieldError } from '@/ui/design-system/components/FieldError'
 import { useT } from '@/lib/i18n'
 import { getSystemCurrentYearMonth, getRecentMonthOptions } from '@/lib/dateUtils'
-import { ALL_MOCK_REPS } from '@/ui/design-system/components/RecordFormDrawer'
+import { fetchEligibleUsers, type EligibleUserOption } from '@/lib/crm/eligible-users'
 import { sellOutApi, type DistributorWarehouseRecord } from '@/lib/sell-out/sell-out-service'
 import { productService } from '@/lib/products/product-service'
 import type { WarehouseSellOutReport, SellOutReportItem } from '@/types/domain'
@@ -36,6 +36,7 @@ export interface RecordWarehouseSellOutDrawerProps {
   role?: 'admin' | 'rep' | string
   availableWarehouses?: DistributorWarehouseRecord[]
   availableProducts?: Array<{ id: string; name: string; name_ar?: string }>
+  availableReps?: EligibleUserOption[]
 }
 
 interface ProductLineItem {
@@ -54,12 +55,15 @@ export function RecordWarehouseSellOutDrawer({
   role = 'admin',
   availableWarehouses: propsWarehouses,
   availableProducts: propsProducts,
+  availableReps: propsReps,
 }: RecordWarehouseSellOutDrawerProps) {
   const { t, lang } = useT()
   const [warehouses, setWarehouses] = useState<DistributorWarehouseRecord[]>(propsWarehouses || [])
   const [catalogProducts, setCatalogProducts] = useState<Array<{ id: string; name: string; name_ar?: string }>>(
     propsProducts || []
   )
+  const [eligibleReps, setEligibleReps] = useState<EligibleUserOption[]>(propsReps || [])
+  const [repsError, setRepsError] = useState<string | null>(null)
   const [isLoadingMeta, setIsLoadingMeta] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
@@ -106,6 +110,19 @@ export function RecordWarehouseSellOutDrawer({
         } else {
           setCatalogProducts(propsProducts)
         }
+        if (!propsReps || propsReps.length === 0) {
+          if (role !== 'rep') {
+            try {
+              const users = await fetchEligibleUsers(role)
+              setEligibleReps(users)
+              setRepsError(null)
+            } catch (err: any) {
+              setRepsError(err?.message || 'Failed to load representatives.')
+            }
+          }
+        } else {
+          setEligibleReps(propsReps)
+        }
       } catch (err) {
         console.error('Failed to load sell-out form metadata:', err)
       } finally {
@@ -114,7 +131,7 @@ export function RecordWarehouseSellOutDrawer({
     }
 
     loadMeta()
-  }, [isOpen, propsWarehouses, propsProducts])
+  }, [isOpen, propsWarehouses, propsProducts, propsReps, role])
 
   // Prefill or reset on open
   useEffect(() => {
@@ -136,7 +153,7 @@ export function RecordWarehouseSellOutDrawer({
       if (warehouses.length > 0) {
         setWarehouseId(warehouses[0].id)
       }
-      setRepId(ALL_MOCK_REPS[0]?.id || '')
+      setRepId('')
       setNotes('')
       const firstProd = catalogProducts[0]
       setItems([
@@ -236,7 +253,7 @@ export function RecordWarehouseSellOutDrawer({
 
     try {
       const selectedWh = warehouses.find((w) => w.id === warehouseId)
-      const selectedRep = ALL_MOCK_REPS.find((r) => r.id === repId)
+      const selectedRep = eligibleReps.find((r) => r.id === repId)
 
       const cleanItems = items.map((it) => {
         const prod = catalogProducts.find((p) => p.name === it.productName || p.id === it.productId)
@@ -319,7 +336,7 @@ export function RecordWarehouseSellOutDrawer({
       <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
 
         {/* Reporting Month & Warehouse */}
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: role !== 'rep' ? '1fr 1fr 1fr' : '1fr 1fr', gap: '12px' }}>
           <label style={labelStyle}>
             {t('sellOut.drawer.monthSelect')} *
             <select
@@ -345,7 +362,11 @@ export function RecordWarehouseSellOutDrawer({
               disabled={isLoadingMeta || warehouses.length === 0}
             >
               {warehouses.length === 0 ? (
-                <option value="">No external warehouses found</option>
+                <option value="">
+                  {lang === 'ar'
+                    ? 'لا توجد مراكز توزيع خارجية مسجلة'
+                    : 'No external distributor hubs registered'}
+                </option>
               ) : (
                 warehouses.map((w) => (
                   <option key={w.id} value={w.id}>
@@ -356,6 +377,31 @@ export function RecordWarehouseSellOutDrawer({
             </select>
             {errors.warehouse && <FieldError message={errors.warehouse} />}
           </label>
+
+          {role !== 'rep' && (
+            <label style={labelStyle}>
+              Representative
+              <select
+                value={repId}
+                onChange={(e) => setRepId(e.target.value)}
+                style={inputStyle}
+                disabled={isLoadingMeta}
+              >
+                <option value="">{isLoadingMeta ? 'Loading...' : `Self (${currentUserName})`}</option>
+                {existingReport?.repId && !eligibleReps.some((r) => r.id === existingReport.repId) && (
+                  <option value={existingReport.repId}>
+                    {existingReport.repName || existingReport.repId} (Current)
+                  </option>
+                )}
+                {eligibleReps.map((rep) => (
+                  <option key={rep.id} value={rep.id}>
+                    {rep.name} — {rep.roleLabel}
+                  </option>
+                ))}
+              </select>
+              {repsError && <FieldError message={repsError} />}
+            </label>
+          )}
         </div>
 
         {/* Multi-Product Entry Section */}

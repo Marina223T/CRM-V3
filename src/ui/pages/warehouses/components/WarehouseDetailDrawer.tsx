@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import {
   Warehouse as WarehouseIcon,
   MapPin,
@@ -13,13 +13,24 @@ import {
   Layers,
   ChevronDown,
   ChevronUp,
+  UserPlus,
+  Trash2,
+  Users,
+  AlertCircle,
 } from 'lucide-react'
 import { StandardModal } from '@/ui/design-system/components/Modal'
 import { StatusPill } from '@/ui/design-system/components/StatusPill'
 import { Button } from '@/ui/design-system/components/Button'
 import { useT } from '@/lib/i18n'
 import { formatDate } from '@/lib/format'
-import type { Warehouse, WarehouseProductStock } from '@/types/domain'
+import { showErrorToast, showSuccessToast } from '@/lib/feedback/mutation-feedback'
+import { fetchEligibleUsers, formatUserRoleLabel, type EligibleUserOption } from '@/lib/crm/eligible-users'
+import { inventoryClient, warehouseClient, type WarehouseUserAssignmentItem } from '@/lib/inventory/inventory-service'
+import type { Warehouse } from '@/types/domain'
+import {
+  groupWarehouseBalancesByProduct,
+  type WarehouseProductSummary,
+} from './warehouse-stock-helpers'
 
 export interface WarehouseDetailDrawerProps {
   warehouse: Warehouse | null
@@ -38,8 +49,118 @@ export function WarehouseDetailDrawer({
 }: WarehouseDetailDrawerProps) {
   const { t, lang } = useT()
   const [expandedProduct, setExpandedProduct] = useState<string | null>(null)
+  const [assignments, setAssignments] = useState<WarehouseUserAssignmentItem[]>([])
+  const [assignmentsLoading, setAssignmentsLoading] = useState(false)
+  const [assignmentsError, setAssignmentsError] = useState<string | null>(null)
+  const [eligibleUsers, setEligibleUsers] = useState<EligibleUserOption[]>([])
+  const [usersLoading, setUsersLoading] = useState(false)
+  const [selectedUserId, setSelectedUserId] = useState('')
+  const [roleInWarehouse, setRoleInWarehouse] = useState<'operator' | 'manager' | 'viewer'>('operator')
+  const [mutatingAssignment, setMutatingAssignment] = useState(false)
+  const [assignmentActionError, setAssignmentActionError] = useState<string | null>(null)
+  const [productStocks, setProductStocks] = useState<WarehouseProductSummary[]>([])
+  const [stockLoading, setStockLoading] = useState(false)
+  const [stockError, setStockError] = useState<string | null>(null)
+
+  const warehouseId = warehouse?.id
+  const loadAssignments = useCallback(async () => {
+    if (!warehouseId) return
+    setAssignmentsLoading(true)
+    setAssignmentsError(null)
+    try {
+      const detail = await warehouseClient.get(warehouseId)
+      setAssignments(detail.user_assignments || [])
+    } catch (err: any) {
+      setAssignmentsError(err?.message || 'Failed to load warehouse user assignments.')
+    } finally {
+      setAssignmentsLoading(false)
+    }
+  }, [warehouseId])
+
+  useEffect(() => {
+    if (!isOpen || !warehouseId) return
+    let cancelled = false
+    void (async () => {
+      await Promise.resolve()
+      if (cancelled) return
+      setExpandedProduct(null)
+      setStockLoading(true)
+      setStockError(null)
+      const [, stockResult] = await Promise.allSettled([
+        loadAssignments(),
+        inventoryClient.listBalances({ warehouseId, pageSize: 100 }),
+      ])
+      if (cancelled) return
+      if (stockResult.status === 'fulfilled') {
+        setProductStocks(groupWarehouseBalancesByProduct(stockResult.value.items || [], warehouseId))
+      } else {
+        const reason = stockResult.reason
+        setStockError(reason instanceof Error ? reason.message : 'Failed to load warehouse stock balances.')
+        setProductStocks([])
+      }
+      setStockLoading(false)
+      if (!canEdit || cancelled) return
+      setUsersLoading(true)
+      try {
+        const users = await fetchEligibleUsers('admin')
+        if (!cancelled) setEligibleUsers(users)
+      } catch {
+        // Error surfaced on assign attempt if user list couldn't load
+      } finally {
+        if (!cancelled) setUsersLoading(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [isOpen, warehouseId, canEdit, loadAssignments])
 
   if (!warehouse) return null
+
+  const availableUsersToAssign = eligibleUsers.filter(
+    (u) => !assignments.some((a) => a.user_id === u.id)
+  )
+
+  const handleAssignUser = async () => {
+    if (!selectedUserId) {
+      setAssignmentActionError('Please select a user to assign.')
+      return
+    }
+    if (assignments.some((a) => a.user_id === selectedUserId)) {
+      setAssignmentActionError('This user is already assigned to this warehouse.')
+      return
+    }
+    setMutatingAssignment(true)
+    setAssignmentActionError(null)
+    try {
+      await warehouseClient.assignUser(warehouse.id, selectedUserId, roleInWarehouse)
+      showSuccessToast('User assigned to warehouse')
+      setSelectedUserId('')
+      await loadAssignments()
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to assign user.'
+      setAssignmentActionError(msg)
+      showErrorToast(msg)
+    } finally {
+      setMutatingAssignment(false)
+    }
+  }
+
+  const handleUnassignUser = async (userId: string) => {
+    setMutatingAssignment(true)
+    setAssignmentActionError(null)
+    try {
+      await warehouseClient.unassignUser(warehouse.id, userId)
+      showSuccessToast('User removed from warehouse')
+      await loadAssignments()
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to remove user assignment.'
+      setAssignmentActionError(msg)
+      showErrorToast(msg)
+    } finally {
+      setMutatingAssignment(false)
+    }
+  }
 
   const displayName = lang === 'ar' ? warehouse.name_ar : warehouse.name
   const displayArea = lang === 'ar' ? warehouse.area_ar : warehouse.area
@@ -301,6 +422,187 @@ export function WarehouseDetailDrawer({
           </div>
         </div>
 
+        {/* Assigned Warehouse Users */}
+        <div
+          style={{
+            padding: '16px',
+            borderRadius: '16px',
+            background: 'var(--surface)',
+            border: '1px solid var(--border-soft)',
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              marginBottom: '12px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <Users size={18} style={{ color: 'var(--navy, #1B3554)' }} />
+              <strong style={{ fontSize: '15px', color: 'var(--heading-text)' }}>
+                Assigned Users
+              </strong>
+            </div>
+            <span
+              style={{
+                fontSize: '12px',
+                fontWeight: 600,
+                color: 'var(--muted-text)',
+                padding: '2px 8px',
+                borderRadius: '99px',
+                background: 'var(--surface-raised)',
+              }}
+            >
+              {assignments.length}
+            </span>
+          </div>
+
+          {canEdit && (
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: '1fr auto auto',
+                gap: '8px',
+                marginBottom: '12px',
+                alignItems: 'center',
+              }}
+            >
+              <select
+                value={selectedUserId}
+                onChange={(e) => {
+                  setSelectedUserId(e.target.value)
+                  setAssignmentActionError(null)
+                }}
+                disabled={usersLoading || mutatingAssignment}
+                aria-label="Select user to assign"
+                style={{
+                  padding: '8px 10px',
+                  borderRadius: '8px',
+                  border: '1px solid var(--border-input, var(--border-soft))',
+                  background: 'var(--input-bg, var(--surface-raised))',
+                  color: 'var(--input-text, var(--heading-text))',
+                  fontSize: '13px',
+                }}
+              >
+                <option value="">
+                  {usersLoading
+                    ? 'Loading eligible users...'
+                    : availableUsersToAssign.length === 0
+                      ? 'No unassigned eligible users'
+                      : 'Select user to assign...'}
+                </option>
+                {availableUsersToAssign.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.name} ({u.roleLabel})
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={roleInWarehouse}
+                onChange={(e) => setRoleInWarehouse(e.target.value as 'operator' | 'manager' | 'viewer')}
+                disabled={mutatingAssignment}
+                aria-label="Role in warehouse"
+                style={{
+                  padding: '8px 10px',
+                  borderRadius: '8px',
+                  border: '1px solid var(--border-input, var(--border-soft))',
+                  background: 'var(--input-bg, var(--surface-raised))',
+                  color: 'var(--input-text, var(--heading-text))',
+                  fontSize: '13px',
+                }}
+              >
+                <option value="operator">Operator</option>
+                <option value="manager">Manager</option>
+                <option value="viewer">Viewer</option>
+              </select>
+
+              <Button
+                variant="primary"
+                type="button"
+                onClick={handleAssignUser}
+                disabled={mutatingAssignment || !selectedUserId}
+              >
+                <UserPlus data-icon="inline-start" size={14} />
+                Assign
+              </Button>
+            </div>
+          )}
+
+          {assignmentActionError && (
+            <div
+              style={{
+                padding: '8px 10px',
+                marginBottom: '10px',
+                borderRadius: '8px',
+                background: 'rgba(239, 68, 68, 0.08)',
+                border: '1px solid rgba(239, 68, 68, 0.25)',
+                color: '#ef4444',
+                fontSize: '12px',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+              }}
+            >
+              <AlertCircle size={14} />
+              <span>{assignmentActionError}</span>
+            </div>
+          )}
+
+          {assignmentsLoading ? (
+            <p style={{ color: 'var(--muted-text)', fontSize: '13px', textAlign: 'center', padding: '12px' }}>
+              Loading assigned users...
+            </p>
+          ) : assignmentsError ? (
+            <p style={{ color: '#ef4444', fontSize: '13px', textAlign: 'center', padding: '12px' }}>
+              {assignmentsError}
+            </p>
+          ) : assignments.length === 0 ? (
+            <p style={{ color: 'var(--muted-text)', fontSize: '13px', textAlign: 'center', padding: '12px' }}>
+              No users assigned to this warehouse yet.
+            </p>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              {assignments.map((a) => (
+                <div
+                  key={a.id}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '10px 12px',
+                    borderRadius: '10px',
+                    background: 'var(--surface-raised)',
+                    border: '1px solid var(--border-soft)',
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: '13px', color: 'var(--heading-text)' }}>
+                      {a.user_name || a.user_email || a.user_id}
+                    </div>
+                    <div style={{ fontSize: '11.5px', color: 'var(--muted-text)' }}>
+                      {formatUserRoleLabel(a.user_role)} · Warehouse role: {a.role_in_warehouse}
+                      {a.user_email ? ` · ${a.user_email}` : ''}
+                    </div>
+                  </div>
+                  {canEdit && (
+                    <Button
+                      variant="secondary"
+                      type="button"
+                      onClick={() => handleUnassignUser(a.user_id)}
+                      disabled={mutatingAssignment}
+                    >
+                      <Trash2 size={14} />
+                    </Button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
         {/* Stored Products & Quantities Breakdown */}
         <div
           style={{
@@ -334,23 +636,45 @@ export function WarehouseDetailDrawer({
                 background: 'var(--surface-raised)',
               }}
             >
-              {warehouse.products.length} {t('warehouses.detail.batchesCount')}
+              {productStocks.reduce((sum, item) => sum + item.batches.length, 0)} {t('warehouses.detail.batchesCount')}
             </span>
           </div>
 
-          {warehouse.products.length === 0 ? (
+          {stockLoading ? (
+            <p style={{ color: 'var(--muted-text)', fontSize: '13px', textAlign: 'center', padding: '16px' }}>
+              {lang === 'ar' ? 'جاري تحميل أرصدة المخزون...' : 'Loading warehouse stock...'}
+            </p>
+          ) : stockError ? (
+            <div
+              role="alert"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                padding: '12px',
+                borderRadius: '10px',
+                background: 'rgba(239, 68, 68, 0.08)',
+                border: '1px solid rgba(239, 68, 68, 0.25)',
+                color: 'var(--rose-text, #ef4444)',
+                fontSize: '13px',
+              }}
+            >
+              <AlertCircle size={16} />
+              <span>{stockError}</span>
+            </div>
+          ) : productStocks.length === 0 ? (
             <p style={{ color: 'var(--muted-text)', fontSize: '13px', textAlign: 'center', padding: '16px' }}>
               {t('warehouses.detail.noProducts')}
             </p>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-              {warehouse.products.map((item: WarehouseProductStock) => {
-                const isExpanded = expandedProduct === item.productName
-                const prodName = lang === 'ar' && item.productName_ar ? item.productName_ar : item.productName
+              {productStocks.map((item) => {
+                const isExpanded = expandedProduct === item.productId || productStocks.length === 1
+                const prodTitle = item.productCode ? `${item.productCode} — ${item.productName}` : item.productName
 
                 return (
                   <div
-                    key={item.productName}
+                    key={item.productId}
                     style={{
                       borderRadius: '12px',
                       border: '1px solid var(--border-soft)',
@@ -361,7 +685,7 @@ export function WarehouseDetailDrawer({
                   >
                     {/* Product Summary Row */}
                     <div
-                      onClick={() => toggleProductExpand(item.productName)}
+                      onClick={() => toggleProductExpand(item.productId)}
                       role="button"
                       tabIndex={0}
                       style={{
@@ -375,17 +699,17 @@ export function WarehouseDetailDrawer({
                     >
                       <div>
                         <strong style={{ fontSize: '14px', color: 'var(--heading-text)', display: 'block' }}>
-                          {prodName}
+                          {prodTitle}
                         </strong>
                         <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
-                          {item.category} · {t('warehouses.detail.minThreshold')}: {item.minThreshold.toLocaleString()}
+                          {item.category} · {lang === 'ar' ? 'المتاح:' : 'Available:'} {item.totalAvailableQuantity.toLocaleString()} {t('salesOrders.units')} · {t('warehouses.detail.minThreshold')}: {item.minThreshold.toLocaleString()}
                         </span>
                       </div>
 
                       <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
                         <div style={{ textAlign: 'end' }}>
                           <strong style={{ fontSize: '14px', color: 'var(--heading-text)', display: 'block' }}>
-                            {item.quantity.toLocaleString()}
+                            {item.totalQuantity.toLocaleString()} {t('salesOrders.units')}
                           </strong>
                           <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
                             {item.batches.length} {t('warehouses.detail.batchesCount')}
@@ -413,11 +737,13 @@ export function WarehouseDetailDrawer({
                         </span>
                         {item.batches.map((batch) => (
                           <div
-                            key={batch.batchNumber}
+                            key={batch.batchId}
                             style={{
                               display: 'flex',
                               alignItems: 'center',
                               justifyContent: 'space-between',
+                              flexWrap: 'wrap',
+                              gap: '8px',
                               fontSize: '12px',
                               padding: '6px 8px',
                               borderRadius: '6px',
@@ -428,12 +754,15 @@ export function WarehouseDetailDrawer({
                               {batch.batchNumber}
                             </span>
                             <span style={{ color: 'var(--muted-text)' }}>
-                              {t('warehouses.detail.expiry')}: {formatDate(batch.expiryDate, lang)}
+                              {t('warehouses.detail.expiry')}: {batch.expiryDate ? formatDate(batch.expiryDate, lang) : '—'}
                             </span>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                               <strong style={{ color: 'var(--heading-text)' }}>
                                 {batch.quantity.toLocaleString()} {t('salesOrders.units')}
                               </strong>
+                              <span style={{ color: 'var(--muted-text)' }}>
+                                ({lang === 'ar' ? 'متاح:' : 'Avail:'} {batch.availableQuantity.toLocaleString()})
+                              </span>
                               <StatusPill status={batch.status} />
                             </div>
                           </div>

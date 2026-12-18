@@ -6,16 +6,25 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, status
 from sqlalchemy import and_, exists, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased, selectinload
 
 from app.models.audit_log import AuditLog
-from app.models.inventory import Batch, StockBalance, StockMovement, WarehouseTransfer
+from app.models.inventory import (
+    Batch,
+    RepStockAllocation,
+    RepStockBalance,
+    StockBalance,
+    StockMovement,
+    WarehouseTransfer,
+)
 from app.models.product import Product
 from app.models.product_packaging import ProductPackaging
 from app.models.user import User
 from app.models.warehouse import Warehouse, WarehouseUserAssignment
 from app.schemas.inventory import (
     BatchCreate,
+    RepStockAllocationCreate,
     StockMovementAdjustmentCreate,
     StockMovementIssueCreate,
     StockMovementReceiptCreate,
@@ -726,6 +735,11 @@ class InventoryService:
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Cannot issue expired batch (expired on {batch.expiry_date}).",
                 )
+            if batch.status in ("quarantined", "damaged", "expired"):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Cannot issue batch '{batch.batch_number}' with status '{batch.status}'.",
+                )
 
         base_qty, base_unit = InventoryService.convert_to_base_units(
             db, product.id, data.packaging_id, data.quantity
@@ -837,6 +851,11 @@ class InventoryService:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Batch is invalid.")
             if batch.expiry_date <= date.today():
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot transfer expired batch.")
+            if batch.status in ("quarantined", "damaged", "expired"):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Cannot transfer batch '{batch.batch_number}' with status '{batch.status}'.",
+                )
 
         base_qty, base_unit = InventoryService.convert_to_base_units(
             db, product.id, data.packaging_id, data.quantity
@@ -1078,6 +1097,13 @@ class InventoryService:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot reverse a reversal movement.")
 
         inverse_qty = -orig.quantity
+        target_field = (
+            "quarantine_quantity"
+            if orig.movement_type == "return_quarantine_receipt"
+            else "damaged_quantity"
+            if orig.movement_type == "return_damaged"
+            else "quantity"
+        )
 
         # Adjust balances under lock
         if orig.destination_warehouse_id:
@@ -1085,19 +1111,26 @@ class InventoryService:
                 db, orig.destination_warehouse_id, orig.product_id, batch_id=orig.batch_id, create_if_missing=False
             )
             if dst_bal:
-                if dst_bal.quantity < orig.quantity and orig.quantity > 0:
+                cur_val = getattr(dst_bal, target_field)
+                if cur_val < orig.quantity and orig.quantity > 0:
                     raise HTTPException(
                         status_code=status.HTTP_400_BAD_REQUEST,
-                        detail="Cannot reverse: insufficient balance in destination warehouse.",
+                        detail=f"Cannot reverse: insufficient {target_field} in destination warehouse.",
                     )
-                dst_bal.quantity -= orig.quantity
+                setattr(dst_bal, target_field, cur_val - orig.quantity)
+                # Return disposition reversals restore quarantine_quantity on the same warehouse balance
+                if orig.movement_type in ("return_release_saleable", "return_damaged"):
+                    dst_bal.quarantine_quantity += orig.quantity
                 dst_bal.updated_at = datetime.now(timezone.utc)
                 if orig.batch_id is not None:
                     dst_tot = InventoryService.lock_and_get_balance(
                         db, orig.destination_warehouse_id, orig.product_id, batch_id=None, create_if_missing=False
                     )
                     if dst_tot:
-                        dst_tot.quantity = max(Decimal("0.0000"), dst_tot.quantity - orig.quantity)
+                        tot_val = getattr(dst_tot, target_field)
+                        setattr(dst_tot, target_field, max(Decimal("0.0000"), tot_val - orig.quantity))
+                        if orig.movement_type in ("return_release_saleable", "return_damaged"):
+                            dst_tot.quarantine_quantity += orig.quantity
                         dst_tot.updated_at = datetime.now(timezone.utc)
 
         if orig.source_warehouse_id:
@@ -1105,14 +1138,29 @@ class InventoryService:
                 db, orig.source_warehouse_id, orig.product_id, batch_id=orig.batch_id, create_if_missing=True
             )
             # Inverse of negative issue quantity is positive restore
-            src_bal.quantity += abs(orig.quantity)
+            setattr(src_bal, target_field, getattr(src_bal, target_field) + abs(orig.quantity))
             src_bal.updated_at = datetime.now(timezone.utc)
             if orig.batch_id is not None:
                 src_tot = InventoryService.lock_and_get_balance(
                     db, orig.source_warehouse_id, orig.product_id, batch_id=None, create_if_missing=True
                 )
-                src_tot.quantity += abs(orig.quantity)
+                setattr(src_tot, target_field, getattr(src_tot, target_field) + abs(orig.quantity))
                 src_tot.updated_at = datetime.now(timezone.utc)
+
+        if orig.movement_type == "rep_allocation":
+            alloc = db.query(RepStockAllocation).filter(RepStockAllocation.stock_movement_id == orig.id).first()
+            if alloc:
+                rep_bal = RepAllocationService._lock_or_create_rep_balance(
+                    db, alloc.rep_id, alloc.product_id, alloc.batch_id, alloc.base_unit
+                )
+                rep_avail = rep_bal.quantity - rep_bal.reserved_quantity
+                if rep_avail < abs(orig.quantity):
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"Reversal blocked: representative only has {rep_avail} {rep_bal.base_unit} available.",
+                    )
+                rep_bal.quantity -= abs(orig.quantity)
+                rep_bal.updated_at = datetime.now(timezone.utc)
 
         reversal = StockMovement(
             movement_type="reversal",
@@ -1155,63 +1203,114 @@ class InventoryService:
         return reversal
 
     @staticmethod
+    def select_fefo_batches(
+        db: Session,
+        warehouse_id: uuid.UUID,
+        product_id: uuid.UUID,
+        required_base_qty: Decimal,
+    ) -> List[Tuple[StockBalance, Decimal]]:
+        """
+        FEFO (First-Expired, First-Out) backend allocation across healthy,
+        non-expired batch balances with available > 0, locked FOR UPDATE.
+        Excludes quarantined, damaged, and expired batches and ignores
+        quarantine_quantity / damaged_quantity.
+        """
+        today = date.today()
+        rows = (
+            db.query(StockBalance)
+            .join(Batch, StockBalance.batch_id == Batch.id)
+            .filter(
+                StockBalance.warehouse_id == warehouse_id,
+                StockBalance.product_id == product_id,
+                StockBalance.batch_id.is_not(None),
+                Batch.expiry_date > today,
+                Batch.status == "healthy",
+                (StockBalance.quantity - StockBalance.reserved_quantity) > Decimal("0.0000"),
+            )
+            .order_by(Batch.expiry_date.asc(), StockBalance.id.asc())
+            .with_for_update()
+            .all()
+        )
+        allocations: List[Tuple[StockBalance, Decimal]] = []
+        remaining = required_base_qty
+        for bal in rows:
+            if remaining <= Decimal("0.0000"):
+                break
+            avail = bal.quantity - bal.reserved_quantity
+            take = min(avail, remaining)
+            if take > Decimal("0.0000"):
+                allocations.append((bal, take))
+                remaining -= take
+
+        if remaining > Decimal("0.0001"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Insufficient FEFO saleable stock (short by {remaining}).",
+            )
+        return allocations
+
+    @staticmethod
     def reconcile_ledger(db: Session, warehouse_id: Optional[uuid.UUID] = None) -> Dict[str, Any]:
         """
-        Calculates ledger-derived balances from immutable stock movements
-        and compares against materialized StockBalance rows.
-        Returns full discrepancy report.
+        Independently reconciles saleable, quarantine, and damaged stock balances
+        against immutable StockMovement ledger rows (including reversals).
         """
-        # Sum all movements by warehouse, product, and batch
-        # 1. Incoming: destination_warehouse_id
-        in_q = (
-            db.query(
-                StockMovement.destination_warehouse_id.label("wh_id"),
-                StockMovement.product_id,
-                StockMovement.batch_id,
-                func.sum(func.abs(StockMovement.quantity)).label("total_in"),
-            )
-            .filter(
-                StockMovement.destination_warehouse_id.is_not(None),
-                StockMovement.quantity > 0,
-            )
-            .group_by(
-                StockMovement.destination_warehouse_id,
-                StockMovement.product_id,
-                StockMovement.batch_id,
-            )
-        )
+        mv_q = db.query(StockMovement)
         if warehouse_id:
-            in_q = in_q.filter(StockMovement.destination_warehouse_id == warehouse_id)
-
-        # 2. Outgoing: source_warehouse_id
-        out_q = (
-            db.query(
-                StockMovement.source_warehouse_id.label("wh_id"),
-                StockMovement.product_id,
-                StockMovement.batch_id,
-                func.sum(func.abs(StockMovement.quantity)).label("total_out"),
+            mv_q = mv_q.filter(
+                or_(
+                    StockMovement.destination_warehouse_id == warehouse_id,
+                    StockMovement.source_warehouse_id == warehouse_id,
+                )
             )
-            .filter(
-                StockMovement.source_warehouse_id.is_not(None),
-                StockMovement.quantity < 0,
-            )
-            .group_by(
-                StockMovement.source_warehouse_id,
-                StockMovement.product_id,
-                StockMovement.batch_id,
-            )
-        )
-        if warehouse_id:
-            out_q = out_q.filter(StockMovement.source_warehouse_id == warehouse_id)
+        movements = mv_q.all()
+        mv_by_id = {m.id: m for m in movements}
 
-        ledger_map: Dict[Tuple[uuid.UUID, uuid.UUID, Optional[uuid.UUID]], Decimal] = {}
-        for row in in_q.all():
-            key = (row.wh_id, row.product_id, row.batch_id)
-            ledger_map[key] = ledger_map.get(key, Decimal("0")) + Decimal(str(row.total_in))
+        saleable_map: Dict[Tuple[uuid.UUID, uuid.UUID, Optional[uuid.UUID]], Decimal] = {}
+        quarantine_map: Dict[Tuple[uuid.UUID, uuid.UUID, Optional[uuid.UUID]], Decimal] = {}
+        damaged_map: Dict[Tuple[uuid.UUID, uuid.UUID, Optional[uuid.UUID]], Decimal] = {}
 
-        for row in out_q.all():
-            key = (row.wh_id, row.product_id, row.batch_id)
-            ledger_map[key] = ledger_map.get(key, Decimal("0")) - Decimal(str(row.total_out))
+        def _add(m: Dict[Tuple[uuid.UUID, uuid.UUID, Optional[uuid.UUID]], Decimal], wh: uuid.UUID, prod: uuid.UUID, batch: Optional[uuid.UUID], val: Decimal):
+            k = (wh, prod, batch)
+            m[k] = m.get(k, Decimal("0")) + val
+
+        for m in movements:
+            qty = Decimal(str(m.quantity))
+            mtype = m.movement_type
+            orig_type = mv_by_id[m.reversed_movement_id].movement_type if m.reversed_movement_id and m.reversed_movement_id in mv_by_id else None
+
+            if mtype == "return_quarantine_receipt":
+                if m.destination_warehouse_id and (not warehouse_id or m.destination_warehouse_id == warehouse_id):
+                    _add(quarantine_map, m.destination_warehouse_id, m.product_id, m.batch_id, qty)
+            elif mtype == "return_release_saleable":
+                wh = m.destination_warehouse_id or m.source_warehouse_id
+                if wh and (not warehouse_id or wh == warehouse_id):
+                    _add(saleable_map, wh, m.product_id, m.batch_id, qty)
+                    _add(quarantine_map, wh, m.product_id, m.batch_id, -qty)
+            elif mtype == "return_damaged":
+                wh = m.destination_warehouse_id or m.source_warehouse_id
+                if wh and (not warehouse_id or wh == warehouse_id):
+                    _add(damaged_map, wh, m.product_id, m.batch_id, qty)
+                    _add(quarantine_map, wh, m.product_id, m.batch_id, -qty)
+            elif mtype == "reversal" and orig_type in ("return_quarantine_receipt", "return_release_saleable", "return_damaged"):
+                wh = m.source_warehouse_id or m.destination_warehouse_id
+                if wh and (not warehouse_id or wh == warehouse_id):
+                    if orig_type == "return_quarantine_receipt":
+                        _add(quarantine_map, wh, m.product_id, m.batch_id, qty)
+                    elif orig_type == "return_release_saleable":
+                        _add(saleable_map, wh, m.product_id, m.batch_id, qty)
+                        _add(quarantine_map, wh, m.product_id, m.batch_id, -qty)
+                    elif orig_type == "return_damaged":
+                        _add(damaged_map, wh, m.product_id, m.batch_id, qty)
+                        _add(quarantine_map, wh, m.product_id, m.batch_id, -qty)
+            else:
+                # Standard saleable movements (receipt, issue, transfer, adjustment, opening_balance, reversal)
+                if m.destination_warehouse_id and qty > 0 and (not warehouse_id or m.destination_warehouse_id == warehouse_id):
+                    _add(saleable_map, m.destination_warehouse_id, m.product_id, m.batch_id, abs(qty))
+                if m.source_warehouse_id and qty < 0 and (not warehouse_id or m.source_warehouse_id == warehouse_id):
+                    _add(saleable_map, m.source_warehouse_id, m.product_id, m.batch_id, -abs(qty))
+                if m.destination_warehouse_id and qty < 0 and not m.source_warehouse_id and (not warehouse_id or m.destination_warehouse_id == warehouse_id):
+                    _add(saleable_map, m.destination_warehouse_id, m.product_id, m.batch_id, qty)
 
         # Check against authoritative materialized balances (exclude redundant batch_id=None aggregate rows)
         sb_batch = aliased(StockBalance)
@@ -1230,15 +1329,23 @@ class InventoryService:
 
         items = []
         discrepancies_count = 0
-        all_keys = set(ledger_map.keys())
 
         for b in bal_q.all():
             key = (b.warehouse_id, b.product_id, b.batch_id)
-            all_keys.discard(key)
-            ledger_val = ledger_map.get(key, Decimal("0"))
-            materialized_val = b.quantity
-            diff = materialized_val - ledger_val
-            is_balanced = abs(diff) < Decimal("0.0001")
+            sale_ledger = saleable_map.get(key, Decimal("0"))
+            sale_diff = b.quantity - sale_ledger
+
+            quar_ledger = quarantine_map.get(key, Decimal("0"))
+            quar_diff = b.quarantine_quantity - quar_ledger
+
+            dmg_ledger = damaged_map.get(key, Decimal("0"))
+            dmg_diff = b.damaged_quantity - dmg_ledger
+
+            is_balanced = (
+                abs(sale_diff) < Decimal("0.0001")
+                and abs(quar_diff) < Decimal("0.0001")
+                and abs(dmg_diff) < Decimal("0.0001")
+            )
             if not is_balanced:
                 discrepancies_count += 1
 
@@ -1249,9 +1356,15 @@ class InventoryService:
                 "product_name": b.product.name if b.product else "",
                 "batch_id": b.batch_id,
                 "batch_number": b.batch.batch_number if b.batch else None,
-                "materialized_balance": materialized_val,
-                "ledger_derived_balance": ledger_val,
-                "discrepancy": diff,
+                "materialized_balance": b.quantity,
+                "ledger_derived_balance": sale_ledger,
+                "discrepancy": sale_diff,
+                "quarantine_materialized": b.quarantine_quantity,
+                "quarantine_ledger": quar_ledger,
+                "quarantine_discrepancy": quar_diff,
+                "damaged_materialized": b.damaged_quantity,
+                "damaged_ledger": dmg_ledger,
+                "damaged_discrepancy": dmg_diff,
                 "is_balanced": is_balanced,
             })
 
@@ -1260,3 +1373,328 @@ class InventoryService:
             "discrepancies_count": discrepancies_count,
             "items": items,
         }
+
+
+class RepAllocationService:
+    """Service for Rep Stock Allocations, hierarchy scoping, and Rep balances."""
+
+    @staticmethod
+    def visible_rep_ids(db: Session, actor: User) -> Optional[set[uuid.UUID]]:
+        """
+        Returns None for Admin (company-wide visibility), or exact allowed Rep UUIDs:
+        - BUM: active Reps in same business_unit
+        - FLM: active Reps directly managed by actor (manager_id == actor.id)
+        - Rep: {actor.id}
+        - Other roles: empty set
+        """
+        if actor.role == "admin":
+            return None
+        if actor.role == "business_unit_manager":
+            if not actor.business_unit:
+                return set()
+            rows = (
+                db.query(User.id)
+                .filter(
+                    User.role == "rep",
+                    User.is_active.is_(True),
+                    User.business_unit == actor.business_unit,
+                )
+                .all()
+            )
+            return {r[0] for r in rows}
+        if actor.role == "first_line_manager":
+            rows = (
+                db.query(User.id)
+                .filter(
+                    User.role == "rep",
+                    User.is_active.is_(True),
+                    User.manager_id == actor.id,
+                )
+                .all()
+            )
+            return {r[0] for r in rows}
+        if actor.role == "rep":
+            return {actor.id}
+        return set()
+
+    @staticmethod
+    def _assert_can_allocate(db: Session, actor: User, rep: User, warehouse_id: uuid.UUID) -> None:
+        if actor.role not in ("admin", "business_unit_manager", "first_line_manager"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only Admin, Business Unit Managers, or First-Line Managers can allocate stock to reps.",
+            )
+        if rep.role != "rep" or not rep.is_active or rep.approval_status != "approved":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Recipient must be an active, approved Medical Representative.",
+            )
+
+        # Verify warehouse access for non-Admin managers
+        accessible_wh = WarehouseService.get_accessible_warehouse_ids(db, actor)
+        if accessible_wh is not None and warehouse_id not in accessible_wh:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: source warehouse is outside your authorized scope.",
+            )
+
+        if actor.role == "admin":
+            return
+
+        if actor.role == "business_unit_manager":
+            if not actor.business_unit or rep.business_unit != actor.business_unit:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Access denied: recipient representative is outside your business unit.",
+                )
+            return
+
+        if actor.role == "first_line_manager":
+            if rep.manager_id != actor.id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Access denied: recipient representative does not report to you.",
+                )
+
+    @staticmethod
+    def _lock_or_create_rep_balance(
+        db: Session,
+        rep_id: uuid.UUID,
+        product_id: uuid.UUID,
+        batch_id: uuid.UUID,
+        base_unit: str,
+    ) -> RepStockBalance:
+        bal = (
+            db.query(RepStockBalance)
+            .filter(
+                RepStockBalance.rep_id == rep_id,
+                RepStockBalance.product_id == product_id,
+                RepStockBalance.batch_id == batch_id,
+            )
+            .with_for_update()
+            .first()
+        )
+        if not bal:
+            bal = RepStockBalance(
+                rep_id=rep_id,
+                product_id=product_id,
+                batch_id=batch_id,
+                quantity=Decimal("0.0000"),
+                reserved_quantity=Decimal("0.0000"),
+                base_unit=base_unit or "unit",
+            )
+            db.add(bal)
+            db.flush()
+        return bal
+
+    @staticmethod
+    def allocate_stock(
+        db: Session,
+        data: RepStockAllocationCreate,
+        actor: User,
+        ip: Optional[str] = None,
+    ) -> List[RepStockAllocation]:
+        if data.idempotency_key:
+            existing = (
+                db.query(RepStockAllocation)
+                .options(
+                    selectinload(RepStockAllocation.rep),
+                    selectinload(RepStockAllocation.allocated_by),
+                    selectinload(RepStockAllocation.source_warehouse),
+                    selectinload(RepStockAllocation.product),
+                    selectinload(RepStockAllocation.batch),
+                )
+                .filter(
+                    or_(
+                        RepStockAllocation.idempotency_key == data.idempotency_key,
+                        RepStockAllocation.idempotency_key.like(f"{data.idempotency_key}:%"),
+                    )
+                )
+                .order_by(RepStockAllocation.created_at.asc())
+                .all()
+            )
+            if existing:
+                return existing
+
+        rep = db.query(User).filter(User.id == data.rep_id).first()
+        if not rep:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Recipient representative not found.")
+
+        RepAllocationService._assert_can_allocate(db, actor, rep, data.source_warehouse_id)
+
+        wh = db.query(Warehouse).filter(Warehouse.id == data.source_warehouse_id).first()
+        if not wh or not wh.is_active:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Source warehouse is invalid or inactive.")
+
+        product = db.query(Product).filter(Product.id == data.product_id).first()
+        if not product or not product.is_active:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Product is invalid or inactive.")
+
+        req_qty = Decimal(str(data.quantity))
+        if req_qty <= 0 or req_qty != req_qty.to_integral_value():
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Allocation quantity must be a positive whole integer.",
+            )
+        slices: List[Tuple[StockBalance, Decimal]] = []
+
+        if data.batch_id is not None:
+            batch = db.query(Batch).filter(Batch.id == data.batch_id, Batch.product_id == product.id).first()
+            if not batch:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Selected batch is invalid for this product.")
+            if batch.expiry_date <= date.today():
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Cannot allocate expired batch (expired on {batch.expiry_date}).",
+                )
+            if batch.status in ("quarantined", "damaged", "expired"):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Cannot allocate batch '{batch.batch_number}' with status '{batch.status}'.",
+                )
+            src_bal = InventoryService.lock_and_get_balance(
+                db, wh.id, product.id, batch_id=batch.id, create_if_missing=False
+            )
+            if not src_bal:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="No stock balance found for selected batch in source warehouse.",
+                )
+            avail = src_bal.quantity - src_bal.reserved_quantity
+            if avail < req_qty:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Insufficient available stock ({avail} {src_bal.base_unit} available, requested {req_qty}).",
+                )
+            slices.append((src_bal, req_qty))
+        else:
+            slices = InventoryService.select_fefo_batches(db, wh.id, product.id, req_qty)
+
+        tot_balance = InventoryService.lock_and_get_balance(
+            db, wh.id, product.id, batch_id=None, create_if_missing=False
+        )
+
+        created_allocs: List[RepStockAllocation] = []
+        try:
+            for idx, (src_bal, take_qty) in enumerate(slices):
+                if take_qty != take_qty.to_integral_value():
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Cannot allocate fractional batch quantity; inventory quantities must be whole integers.",
+                    )
+                src_bal.quantity -= take_qty
+                src_bal.updated_at = datetime.now(timezone.utc)
+                if tot_balance is not None:
+                    tot_balance.quantity = max(Decimal("0.0000"), tot_balance.quantity - take_qty)
+                    tot_balance.updated_at = datetime.now(timezone.utc)
+
+                alloc_num = f"RSA-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
+                mv_idem = f"{data.idempotency_key}:{idx}" if data.idempotency_key else None
+
+                mv = StockMovement(
+                    movement_type="rep_allocation",
+                    product_id=product.id,
+                    batch_id=src_bal.batch_id,
+                    packaging_id=None,
+                    source_warehouse_id=wh.id,
+                    destination_warehouse_id=None,
+                    package_quantity=-take_qty,
+                    quantity=-take_qty,
+                    base_unit=src_bal.base_unit or "unit",
+                    reference_number=alloc_num,
+                    idempotency_key=f"mv:{mv_idem}" if mv_idem else None,
+                    reason=data.reason.strip(),
+                    notes=data.notes,
+                    actor_id=actor.id,
+                )
+                db.add(mv)
+                db.flush()
+
+                rep_bal = RepAllocationService._lock_or_create_rep_balance(
+                    db, rep.id, product.id, src_bal.batch_id, src_bal.base_unit or "unit"
+                )
+                rep_bal.quantity += take_qty
+                rep_bal.updated_at = datetime.now(timezone.utc)
+
+                alloc = RepStockAllocation(
+                    allocation_number=alloc_num,
+                    rep_id=rep.id,
+                    allocated_by_id=actor.id,
+                    source_warehouse_id=wh.id,
+                    product_id=product.id,
+                    batch_id=src_bal.batch_id,
+                    stock_movement_id=mv.id,
+                    quantity=take_qty,
+                    base_unit=src_bal.base_unit or "unit",
+                    reason=data.reason.strip(),
+                    notes=data.notes,
+                    idempotency_key=mv_idem,
+                )
+                db.add(alloc)
+                db.flush()
+                created_allocs.append(alloc)
+
+                log_action(
+                    db=db,
+                    action="REP_STOCK_ALLOCATION",
+                    actor_id=actor.id,
+                    target_type="rep_stock_allocation",
+                    target_id=str(alloc.id),
+                    new_value={
+                        "allocation_number": alloc_num,
+                        "rep_id": str(rep.id),
+                        "source_warehouse_id": str(wh.id),
+                        "product_id": str(product.id),
+                        "batch_id": str(src_bal.batch_id),
+                        "quantity": str(take_qty),
+                        "reason": data.reason.strip(),
+                    },
+                    ip_address=ip,
+                )
+
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            if data.idempotency_key:
+                existing = (
+                    db.query(RepStockAllocation)
+                    .options(
+                        selectinload(RepStockAllocation.rep),
+                        selectinload(RepStockAllocation.allocated_by),
+                        selectinload(RepStockAllocation.source_warehouse),
+                        selectinload(RepStockAllocation.product),
+                        selectinload(RepStockAllocation.batch),
+                    )
+                    .filter(
+                        or_(
+                            RepStockAllocation.idempotency_key == data.idempotency_key,
+                            RepStockAllocation.idempotency_key.like(f"{data.idempotency_key}:%"),
+                        )
+                    )
+                    .order_by(RepStockAllocation.created_at.asc())
+                    .all()
+                )
+                if existing:
+                    return existing
+            raise
+
+        for a in created_allocs:
+            db.refresh(a)
+
+        try:
+            from app.services.notification_service import NotificationService
+            for a in created_allocs:
+                NotificationService.notify_users(
+                    db, [rep.id], "samples",
+                    title=f"Sample Stock Allocated: {product.name}",
+                    title_ar=f"تم تخصيص رصيد عينات: {product.name}",
+                    message=f"{a.allocated_qty} {a.base_unit} of {product.name} allocated from {wh.name} ({a.allocation_number}).",
+                    message_ar=f"تم تخصيص {a.allocated_qty} من {product.name} من مخزن {wh.name} ({a.allocation_number}).",
+                    entity_type="rep_stock_allocation", entity_id=str(a.id), action_page="Stock",
+                    event_key=f"rep-alloc-{a.id}",
+                )
+            db.commit()
+        except Exception:
+            db.rollback()
+
+        return created_allocs

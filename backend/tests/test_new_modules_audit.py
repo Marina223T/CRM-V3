@@ -282,6 +282,146 @@ def test_03_visit_plans_e2e_approval_queue_adherence_and_audit():
         db.close()
 
 
+def test_03b_visit_plan_admin_company_wide_queue_bum_scope_and_edit_reset():
+    db = SessionLocal()
+    try:
+        tag = uuid.uuid4().hex[:6]
+        admin = _mk_user(db, "admin", tag)
+        bum_a = _mk_user(db, "business_unit_manager", f"ba_{tag}", bu=f"BUA-{tag}")
+        bum_b = _mk_user(db, "business_unit_manager", f"bb_{tag}", bu=f"BUB-{tag}")
+        rep_a = _mk_user(db, "rep", f"ra_{tag}", bu=f"BUA-{tag}")  # no manager_id
+        hcp = HCP(full_name=f"Dr. VPScope {tag}", is_active=True)
+        db.add(hcp)
+        db.commit()
+        db.refresh(hcp)
+
+        client = TestClient(app)
+        p_start = date.today()
+        p_end = p_start + timedelta(days=5)
+
+        # 1. Admin creates and submits own plan (no manager) -> must appear in Admin approval queue
+        app.dependency_overrides[get_current_user] = lambda: admin
+        r_admin_plan = client.post("/api/v1/visit-plans", json={
+            "title": "AdminSelfPlan",
+            "period_start": p_start.isoformat(),
+            "period_end": p_end.isoformat(),
+            "items": [{"hcp_id": str(hcp.id), "planned_date": p_start.isoformat()}],
+        })
+        assert r_admin_plan.status_code == 201, r_admin_plan.text
+        admin_plan_id = r_admin_plan.json()["id"]
+        assert client.post(f"/api/v1/visit-plans/{admin_plan_id}/submit").status_code == 200
+
+        q_admin = client.get("/api/v1/visit-plans/approval-queue").json()["items"]
+        assert any(p["id"] == admin_plan_id for p in q_admin)
+
+        # Reject without reason -> 422; reject with reason -> rejected; resubmit -> pending; approve -> approved
+        assert client.post(f"/api/v1/visit-plans/{admin_plan_id}/reject", json={"reason": " "}).status_code == 422
+        r_rej = client.post(f"/api/v1/visit-plans/{admin_plan_id}/reject", json={"reason": "Missing doctor coverage"})
+        assert r_rej.status_code == 200 and r_rej.json()["status"] == "rejected"
+        assert r_rej.json()["rejection_reason"] == "Missing doctor coverage"
+
+        assert client.post(f"/api/v1/visit-plans/{admin_plan_id}/submit").status_code == 200
+        r_app = client.post(f"/api/v1/visit-plans/{admin_plan_id}/approve")
+        assert r_app.status_code == 200 and r_app.json()["status"] == "approved"
+
+        # Significant edit on approved plan resets status to pending
+        r_edit = client.patch(f"/api/v1/visit-plans/{admin_plan_id}", json={"title": "AdminSelfPlan Edited"})
+        assert r_edit.status_code == 200
+        assert r_edit.json()["status"] == "pending"
+
+        # 2. Rep in BU-A (without manager_id) submits plan -> BUM-A sees it, BUM-B does not (403), Admin sees it
+        app.dependency_overrides[get_current_user] = lambda: rep_a
+        r_rep = client.post("/api/v1/visit-plans", json={
+            "title": "RepNoMgrPlan",
+            "period_start": p_start.isoformat(),
+            "period_end": p_end.isoformat(),
+            "items": [{"hcp_id": str(hcp.id), "planned_date": p_start.isoformat()}],
+        })
+        assert r_rep.status_code == 201, r_rep.text
+        rep_plan_id = r_rep.json()["id"]
+        assert client.post(f"/api/v1/visit-plans/{rep_plan_id}/submit").status_code == 200
+
+        app.dependency_overrides[get_current_user] = lambda: bum_a
+        assert any(p["id"] == rep_plan_id for p in client.get("/api/v1/visit-plans/approval-queue").json()["items"])
+
+        app.dependency_overrides[get_current_user] = lambda: bum_b
+        assert not any(p["id"] == rep_plan_id for p in client.get("/api/v1/visit-plans/approval-queue").json()["items"])
+        assert client.post(f"/api/v1/visit-plans/{rep_plan_id}/approve").status_code == 403
+
+        app.dependency_overrides[get_current_user] = lambda: admin
+        assert any(p["id"] == rep_plan_id for p in client.get("/api/v1/visit-plans/approval-queue").json()["items"])
+
+        # 3. Editing a pending plan preserves stops/notes/dates and supports add/update/delete item
+        hcp2 = HCP(full_name=f"Dr. VPSecond {tag}", is_active=True)
+        db.add(hcp2)
+        db.commit()
+        db.refresh(hcp2)
+
+        p2_start = p_end + timedelta(days=1)
+        p2_end = p2_start + timedelta(days=5)
+        r_pend = client.post("/api/v1/visit-plans", json={
+            "title": "PendingEditPlan",
+            "period_start": p2_start.isoformat(),
+            "period_end": p2_end.isoformat(),
+            "notes": "Initial note",
+            "items": [{"hcp_id": str(hcp.id), "planned_date": p2_start.isoformat(), "objective": "Obj1"}],
+        })
+        assert r_pend.status_code == 201
+        pend_id = r_pend.json()["id"]
+        item1_id = r_pend.json()["items"][0]["id"]
+        assert client.post(f"/api/v1/visit-plans/{pend_id}/submit").status_code == 200
+
+        # Update title only -> dates, notes, stops, and pending status preserved
+        r_upd_title = client.patch(f"/api/v1/visit-plans/{pend_id}", json={"title": "PendingEditPlanV2"})
+        assert r_upd_title.status_code == 200
+        d_title = r_upd_title.json()
+        assert d_title["title"] == "PendingEditPlanV2"
+        assert d_title["period_start"] == p2_start.isoformat()
+        assert d_title["period_end"] == p2_end.isoformat()
+        assert d_title["notes"] == "Initial note"
+        assert d_title["status"] == "pending"
+        assert len(d_title["items"]) == 1
+
+        # Add stop, update first stop, remove first stop -> persists in DB
+        r_add = client.post(f"/api/v1/visit-plans/{pend_id}/items", json={
+            "hcp_id": str(hcp2.id), "planned_date": p2_start.isoformat(), "objective": "Obj2",
+        })
+        assert r_add.status_code == 201 and len(r_add.json()["items"]) == 2
+        r_del = client.delete(f"/api/v1/visit-plans/{pend_id}/items/{item1_id}")
+        assert r_del.status_code == 200 and len(r_del.json()["items"]) == 1
+        assert r_del.json()["items"][0]["hcp_id"] == str(hcp2.id)
+
+        # 4. Field isolation: editing notes preserves title & stops; editing title preserves notes; clearing notes sets None; approved edit resets to pending without approving
+        r_only_notes = client.patch(f"/api/v1/visit-plans/{pend_id}", json={"notes": "Updated notes only"})
+        assert r_only_notes.status_code == 200
+        assert r_only_notes.json()["title"] == "PendingEditPlanV2"
+        assert r_only_notes.json()["notes"] == "Updated notes only"
+        assert r_only_notes.json()["status"] == "pending"
+        assert len(r_only_notes.json()["items"]) == 1
+
+        r_only_title = client.patch(f"/api/v1/visit-plans/{pend_id}", json={"title": "PendingEditPlanV3"})
+        assert r_only_title.status_code == 200
+        assert r_only_title.json()["title"] == "PendingEditPlanV3"
+        assert r_only_title.json()["notes"] == "Updated notes only"
+
+        r_clear_notes = client.patch(f"/api/v1/visit-plans/{pend_id}", json={"notes": ""})
+        assert r_clear_notes.status_code == 200
+        assert r_clear_notes.json()["notes"] is None
+        assert r_clear_notes.json()["title"] == "PendingEditPlanV3"
+
+        # Approve, then edit both fields -> resets to pending, does not auto-approve
+        assert client.post(f"/api/v1/visit-plans/{pend_id}/approve").status_code == 200
+        r_both = client.patch(f"/api/v1/visit-plans/{pend_id}", json={"title": "FinalTitle", "notes": "FinalNotes"})
+        assert r_both.status_code == 200
+        assert r_both.json()["title"] == "FinalTitle"
+        assert r_both.json()["notes"] == "FinalNotes"
+        assert r_both.json()["status"] == "pending"
+        assert len(r_both.json()["items"]) == 1
+    finally:
+        app.dependency_overrides.clear()
+        db.close()
+
+
 def test_04_budgets_expenses_void_override_and_concurrency():
     db = SessionLocal()
     try:

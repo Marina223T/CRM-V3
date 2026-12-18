@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useCallback, useEffect } from 'react'
 import {
   Bell,
   CheckCheck,
@@ -24,6 +24,9 @@ import { Drawer } from '@/ui/design-system/components/Drawer'
 import { Button } from '@/ui/design-system/components/Button'
 import { EmptyState } from '@/ui/design-system/components/EmptyState'
 import { useT } from '@/lib/i18n'
+import { useLiveRefresh } from '@/lib/hooks/use-live-resource'
+import { emitDataChanged } from '@/lib/feedback/mutation-feedback'
+import { notificationApi, type ApiNotification } from '@/lib/notifications/notification-service'
 import type { NotificationItem } from '@/types/domain'
 
 export interface NotificationsDrawerProps {
@@ -41,10 +44,56 @@ export function NotificationsDrawer({
 }: NotificationsDrawerProps) {
   const { t, lang } = useT()
   const [notifications, setNotifications] = useState<NotificationItem[]>([])
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
 
   const [selectedCategory, setSelectedCategory] = useState<string>('all')
   const [unreadOnly, setUnreadOnly] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
+
+  const mapApiNotification = (n: ApiNotification): NotificationItem => ({
+    id: n.id,
+    title: n.title,
+    title_ar: n.title_ar || undefined,
+    message: n.message,
+    message_ar: n.message_ar || undefined,
+    category: (n.category as NotificationItem['category']) || 'system',
+    priority: (n.priority === 'high' || n.priority === 'critical' ? n.priority : 'normal') as NotificationItem['priority'],
+    unread: !n.is_read,
+    time: new Date(n.created_at).toLocaleString(),
+    timestamp: n.created_at,
+    targetPage: n.action_page || undefined,
+    actionLabel: n.action_page ? 'Open' : undefined,
+    actionLabel_ar: n.action_page ? 'فتح' : undefined,
+  })
+
+  const loadNotifications = useCallback(async () => {
+    if (!isOpen) return
+    setLoading(true)
+    setError(null)
+    try {
+      const res = await notificationApi.list({ pageSize: 50 })
+      setNotifications((res.items || []).map(mapApiNotification))
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to load notifications')
+    } finally {
+      setLoading(false)
+    }
+  }, [isOpen])
+
+  useEffect(() => {
+    let active = true
+    void Promise.resolve().then(() => {
+      if (active) void loadNotifications()
+    })
+    return () => {
+      active = false
+    }
+  }, [loadNotifications])
+
+  useLiveRefresh(['invoices', 'cash-in', 'visit-plans', 'visits', 'stock', 'sell-out', 'budgets', 'targets'], () => {
+    void loadNotifications()
+  })
 
   const unreadCount = useMemo(() => {
     return notifications.filter((n) => n.unread).length
@@ -70,21 +119,39 @@ export function NotificationsDrawer({
 
   if (!isOpen) return null
 
-  const handleMarkAllRead = () => {
-    setNotifications((prev) => prev.map((n) => ({ ...n, unread: false })))
-    onAction?.(lang === 'ar' ? 'تم تحديد جميع الإشعارات كمقروءة' : 'All notifications marked as read')
-  }
-
-  const handleClearAll = () => {
-    if (window.confirm(lang === 'ar' ? 'هل أنت متأكد من مسح جميع الإشعارات؟' : 'Are you sure you want to dismiss all notifications?')) {
-      setNotifications([])
-      onAction?.(lang === 'ar' ? 'تم مسح الإشعارات' : 'All notifications cleared')
+  const handleMarkAllRead = async () => {
+    try {
+      await notificationApi.markAllRead()
+      setNotifications((prev) => prev.map((n) => ({ ...n, unread: false })))
+      emitDataChanged('dashboard')
+      onAction?.(lang === 'ar' ? 'تم تحديد جميع الإشعارات كمقروءة' : 'All notifications marked as read')
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to mark all read')
     }
   }
 
-  const handleItemClick = (item: NotificationItem) => {
+  const handleClearAll = async () => {
+    if (window.confirm(lang === 'ar' ? 'هل أنت متأكد من مسح جميع الإشعارات؟' : 'Are you sure you want to dismiss all notifications?')) {
+      try {
+        await Promise.all(notifications.map((n) => notificationApi.dismiss(n.id)))
+        setNotifications([])
+        emitDataChanged('dashboard')
+        onAction?.(lang === 'ar' ? 'تم مسح الإشعارات' : 'All notifications cleared')
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : 'Failed to dismiss notifications')
+      }
+    }
+  }
+
+  const handleItemClick = async (item: NotificationItem) => {
     if (item.unread) {
-      setNotifications((prev) => prev.map((n) => (n.id === item.id ? { ...n, unread: false } : n)))
+      try {
+        await notificationApi.markRead(item.id)
+        setNotifications((prev) => prev.map((n) => (n.id === item.id ? { ...n, unread: false } : n)))
+        emitDataChanged('dashboard')
+      } catch {
+        // Keep unread on error
+      }
     }
     if (item.targetPage && onNavigate) {
       onNavigate(item.targetPage, { filter: item.targetFilter })
@@ -287,7 +354,16 @@ export function NotificationsDrawer({
         </div>
 
         {/* Notifications List */}
-        {filteredNotifications.length === 0 ? (
+        {error && (
+          <div style={{ padding: '10px 14px', borderRadius: '10px', background: 'rgba(225,29,72,0.08)', border: '1px solid rgba(225,29,72,0.25)', color: 'var(--rose, #e11d48)', fontSize: '12.5px' }}>
+            {error}
+          </div>
+        )}
+        {loading && notifications.length === 0 ? (
+          <div style={{ padding: '32px 16px', textAlign: 'center', color: 'var(--muted-text)', fontSize: '13px' }}>
+            {lang === 'ar' ? 'جاري تحميل الإشعارات...' : 'Loading notifications...'}
+          </div>
+        ) : filteredNotifications.length === 0 ? (
           <div style={{ padding: '36px 0', textAlign: 'center' }}>
             <EmptyState
               message={
@@ -355,9 +431,15 @@ export function NotificationsDrawer({
                       </span>
                       <button
                         type="button"
-                        onClick={(e) => {
+                        onClick={async (e) => {
                           e.stopPropagation()
-                          setNotifications((prev) => prev.filter((n) => n.id !== item.id))
+                          try {
+                            await notificationApi.dismiss(item.id)
+                            setNotifications((prev) => prev.filter((n) => n.id !== item.id))
+                            emitDataChanged('dashboard')
+                          } catch (err: unknown) {
+                            setError(err instanceof Error ? err.message : 'Failed to dismiss notification')
+                          }
                         }}
                         title={lang === 'ar' ? 'حذف الإشعار' : 'Dismiss'}
                         style={{
@@ -424,7 +506,16 @@ export function NotificationsDrawer({
 
                     <button
                       type="button"
-                      onClick={() => setNotifications((prev) => prev.map((n) => (n.id === item.id ? { ...n, unread: !n.unread } : n)))}
+                      onClick={async () => {
+                        if (!item.unread) return
+                        try {
+                          await notificationApi.markRead(item.id)
+                          setNotifications((prev) => prev.map((n) => (n.id === item.id ? { ...n, unread: false } : n)))
+                          emitDataChanged('dashboard')
+                        } catch (err: unknown) {
+                          setError(err instanceof Error ? err.message : 'Failed to mark as read')
+                        }
+                      }}
                       style={{
                         display: 'inline-flex',
                         alignItems: 'center',
@@ -433,11 +524,11 @@ export function NotificationsDrawer({
                         background: 'transparent',
                         color: 'var(--muted-text)',
                         fontSize: '11px',
-                        cursor: 'pointer',
+                        cursor: item.unread ? 'pointer' : 'default',
                       }}
                     >
                       <Check size={12} />
-                      <span>{item.unread ? (lang === 'ar' ? 'تحديد كمقروء' : 'Mark read') : (lang === 'ar' ? 'تحديد كغير مقروء' : 'Mark unread')}</span>
+                      <span>{item.unread ? (lang === 'ar' ? 'تحديد كمقروء' : 'Mark read') : (lang === 'ar' ? 'مقروء' : 'Read')}</span>
                     </button>
                   </div>
                 </div>

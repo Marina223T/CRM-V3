@@ -1,12 +1,11 @@
 """
-Phase 2K — OCR Invoice Automation & Telegram Integration Models
+Phase 2K — OCR Invoice Automation Models
 
 Entities:
-- InvoiceDocument: Intake document records (website/telegram), storage paths, file hashes, extracted header fields, review state.
+- InvoiceDocument: Intake document records, storage paths, file hashes, extracted header fields, review state.
 - InvoiceDocumentLine: Extracted line items per document, linked product match, and manual corrections.
 - OCRProcessingJob: Background OCR execution tracking, engine metadata, duration, error handling.
 - InvoiceDocumentReviewLog: Complete audit trail for human review actions and field corrections.
-- TelegramAccountLink: Secure single-use expiring token-based account linking for the Telegram bot.
 """
 
 from __future__ import annotations
@@ -54,10 +53,8 @@ class InvoiceDocument(Base):
     mime_type = Column(String(100), nullable=False)
     page_count = Column(Integer, nullable=False, default=1)
 
-    # Source: website or telegram
+    # Source: website
     source = Column(String(20), nullable=False, default="website", index=True)
-    telegram_chat_id = Column(BigInteger, nullable=True)
-    telegram_message_id = Column(Integer, nullable=True)
 
     # Processing & review status:
     # uploaded, queued, processing, extracted, needs_review, approved, rejected, failed
@@ -192,7 +189,7 @@ class InvoiceDocument(Base):
     distributor = relationship("Distributor", foreign_keys=[distributor_id], lazy="selectin")
     hco = relationship("HCO", foreign_keys=[hco_id], lazy="selectin")
     distributor_warehouse = relationship("DistributorWarehouse", foreign_keys=[distributor_warehouse_id], lazy="selectin")
-    created_draft_invoice = relationship("Invoice", foreign_keys=[created_draft_invoice_id])
+    created_draft_invoice = relationship("Invoice", foreign_keys=[created_draft_invoice_id], lazy="selectin")
 
     @property
     def distributor_name(self) -> Optional[str]:
@@ -201,6 +198,10 @@ class InvoiceDocument(Base):
     @property
     def hco_name(self) -> Optional[str]:
         return self.hco.name if self.hco else None
+
+    @property
+    def created_draft_invoice_status(self) -> Optional[str]:
+        return self.created_draft_invoice.status if self.created_draft_invoice else None
 
     @property
     def warehouse_name(self) -> Optional[str]:
@@ -217,11 +218,20 @@ class InvoiceDocument(Base):
     @property
     def field_sources(self) -> Dict[str, str]:
         ef = self.extra_fields or {}
+        prov = ef.get("field_provenance") if isinstance(ef.get("field_provenance"), dict) else {}
         sources: Dict[str, str] = {}
         if self.previous_account_balance is not None:
-            sources["previous_account_balance"] = (
-                "derived" if ef.get("previous_account_balance_derived") else "read"
-            )
+            p_src = (prov.get("previous_account_balance") or {}).get("source")
+            if p_src == "human_corrected":
+                sources["previous_account_balance"] = "human_corrected"
+            else:
+                sources["previous_account_balance"] = (
+                    "derived" if ef.get("previous_account_balance_derived") else "read"
+                )
+        for fld in ("current_account_balance", "total_amount"):
+            if getattr(self, fld) is not None:
+                f_src = (prov.get(fld) or {}).get("source")
+                sources[fld] = f_src if f_src in ("read", "derived", "human_corrected") else "read"
         if self.supply_date is not None:
             sources["supply_date"] = (
                 "inferred"
@@ -369,34 +379,3 @@ class InvoiceDocumentReviewLog(Base):
     @property
     def actor_name(self) -> Optional[str]:
         return self.actor.full_name if self.actor else None
-
-
-class TelegramAccountLink(Base):
-    """
-    Secure expiring token verification mechanism for Telegram bot account linking.
-    """
-    __tablename__ = "telegram_account_links"
-
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    user_id = Column(
-        UUID(as_uuid=True),
-        ForeignKey("users.id", ondelete="CASCADE"),
-        nullable=False,
-        unique=True,
-        index=True,
-    )
-    telegram_user_id = Column(BigInteger, unique=True, nullable=True, index=True)
-    telegram_username = Column(String(100), nullable=True)
-
-    linking_token = Column(String(64), unique=True, nullable=True, index=True)
-    token_expires_at = Column(DateTime(timezone=True), nullable=True)
-    is_verified = Column(Boolean, nullable=False, default=False)
-    linked_at = Column(DateTime(timezone=True), nullable=True)
-
-    created_at = Column(
-        DateTime(timezone=True),
-        nullable=False,
-        default=lambda: datetime.now(timezone.utc),
-    )
-
-    user = relationship("User")

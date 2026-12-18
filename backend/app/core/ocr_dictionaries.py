@@ -54,8 +54,10 @@ HEADER_ALIASES: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
     (
         "location",
         (
-            "الموقع",        # Warehouse bin/shelf location (e.g. D-34-3)
+            "كود الموقع",    # Explicit location code header
+            "الموقع",        # Warehouse bin/shelf location (e.g. D-34-3 or Z21T)
             "موقع",          # Without definite article
+            "ك م",           # Short code for location (كود الموقع)
             "location",      # English LTR
             "bin",           # English short
             "rack",          # English short
@@ -176,6 +178,12 @@ TOTALS_STOP_KEYWORDS: Tuple[str, ...] = (
     "ض مببعات",
     "الحساب السابق",
     "الحساب الحالي",
+    "اجمالي الحساب",
+    "الحساب اجمالي",
+    "للحسابات",
+    "للشكاوى",
+    "التحصيل",
+    "اخر سداد",
 )
 
 # Global summary/footer stop keywords (generic across all invoice templates)

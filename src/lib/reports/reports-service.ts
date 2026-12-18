@@ -92,6 +92,19 @@ export interface DistributorSalesAgg {
   delivered_value_egp: string
 }
 
+export interface InvoicedSalesItem {
+  invoice_id: string
+  invoice_number: string
+  issue_date: string
+  counterparty_name: string
+  counterparty_type: string
+  product_name?: string | null
+  quantity: string
+  net_amount_egp: string
+  status: string
+  is_order_linked: boolean
+}
+
 export interface SalesDistributionReport {
   kpis: {
     total_ordered_amount_egp: string
@@ -108,6 +121,11 @@ export interface SalesDistributionReport {
   items: SalesDistributionLineItem[]
   by_product: ProductSalesAgg[]
   by_distributor: DistributorSalesAgg[]
+  invoiced_total_egp?: string
+  invoiced_qty?: string
+  invoiced_count?: number
+  standalone_invoiced_egp?: string
+  invoiced_items?: InvoicedSalesItem[]
   generated_at: string
   filters_applied: Record<string, unknown>
 }

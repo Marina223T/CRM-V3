@@ -918,7 +918,7 @@ class SampleService:
             "batch_id": str(txn.batch_id) if txn.batch_id else None,
             "batch_number": txn.batch.batch_number if txn.batch else None,
             "batch_expiry": str(txn.batch.expiry_date) if txn.batch and txn.batch.expiry_date else None,
-            "warehouse_id": str(txn.warehouse_id),
+            "warehouse_id": str(txn.warehouse_id) if txn.warehouse_id else None,
             "warehouse_name": txn.warehouse.name if txn.warehouse else None,
             "issued_by_id": str(txn.issued_by_id),
             "issued_by_name": txn.issued_by.full_name if txn.issued_by else None,
@@ -971,6 +971,7 @@ class SampleService:
         6. Update visit.samples_quantity if visit_id supplied.
         All in one DB transaction — caller must commit.
         """
+        from app.models.inventory import RepStockBalance
         from app.services.inventory_service import InventoryService
 
         # ── Idempotency ──────────────────────────────────────────────────────
@@ -983,6 +984,32 @@ class SampleService:
             if existing:
                 return SampleService._enrich_txn(SampleService._load_txn(db, existing.id))
 
+        if current_user.role == "marketing_manager":
+            raise HTTPException(status_code=403, detail="Marketing Managers cannot distribute samples.")
+
+        # ── Resolve responsible sample owner (never deduct Admin's personal balance for another rep's visit) ──
+        target_rep_id = current_user.id
+        visit_obj: Optional[Visit] = None
+        if payload.visit_id:
+            visit_obj = db.query(Visit).filter(Visit.id == payload.visit_id).first()
+            if not visit_obj:
+                raise HTTPException(status_code=404, detail="Visit not found")
+            target_rep_id = visit_obj.rep_id
+        elif payload.rep_id:
+            target_rep_id = payload.rep_id
+
+        accessible = _accessible_rep_ids(db, current_user)
+        if accessible is not None and target_rep_id not in accessible:
+            raise HTTPException(
+                status_code=403,
+                detail="You do not have permission to distribute samples for this representative.",
+            )
+        if current_user.role == "rep" and target_rep_id != current_user.id:
+            raise HTTPException(
+                status_code=403,
+                detail="Representatives can only distribute samples from their own allocated balance.",
+            )
+
         # ── Validate entities ────────────────────────────────────────────────
         hcp = db.query(HCP).filter(HCP.id == payload.hcp_id, HCP.is_active.is_(True)).first()
         if not hcp:
@@ -992,9 +1019,10 @@ class SampleService:
         if not product:
             raise HTTPException(status_code=404, detail="Product not found or inactive")
 
-        warehouse = db.query(Warehouse).filter(Warehouse.id == payload.warehouse_id).first()
-        if not warehouse:
-            raise HTTPException(status_code=404, detail="Warehouse not found")
+        if payload.warehouse_id is not None:
+            warehouse = db.query(Warehouse).filter(Warehouse.id == payload.warehouse_id).first()
+            if not warehouse:
+                raise HTTPException(status_code=404, detail="Warehouse not found")
 
         # ── Batch validation ─────────────────────────────────────────────────
         batch: Optional[Batch] = None
@@ -1048,68 +1076,68 @@ class SampleService:
                 )
             quota_policy_id = active_policy.id
 
-        # ── Issue stock inline (reuse InventoryService helpers, skip auto-commit) ──
-        # We replicate the stock deduction logic without calling db.commit() so the
-        # SampleTransaction and StockMovement are created atomically in one transaction.
-        base_qty_check, base_unit_check = base_qty, base_unit
-
-        # Lock source balance FOR UPDATE
-        src_balance = InventoryService.lock_and_get_balance(
-            db, payload.warehouse_id, payload.product_id,
-            batch_id=payload.batch_id, create_if_missing=False
+        # ── Deduct from responsible user's allocated RepStockBalance (FEFO, FOR UPDATE) ──
+        from datetime import date as date_type
+        today_dt = date_type.today()
+        rep_bal_q = (
+            db.query(RepStockBalance)
+            .join(Batch, Batch.id == RepStockBalance.batch_id)
+            .filter(
+                RepStockBalance.rep_id == target_rep_id,
+                RepStockBalance.product_id == payload.product_id,
+                Batch.expiry_date >= today_dt,
+                Batch.status == "healthy",
+            )
         )
-        if not src_balance:
-            raise HTTPException(status_code=400, detail="No stock found for this product in the selected warehouse")
-        available = src_balance.quantity - src_balance.reserved_quantity
-        if available < base_qty_check:
+        if payload.batch_id:
+            rep_bal_q = rep_bal_q.filter(RepStockBalance.batch_id == payload.batch_id)
+
+        rep_balances = (
+            rep_bal_q.order_by(Batch.expiry_date.asc(), RepStockBalance.id.asc())
+            .with_for_update()
+            .all()
+        )
+        total_available = sum(
+            max(Decimal("0"), rb.quantity - rb.reserved_quantity) for rb in rep_balances
+        )
+        if total_available < base_qty:
             raise HTTPException(
                 status_code=400,
-                detail=f"Insufficient stock: {available} {src_balance.base_unit} available, {base_qty_check} requested"
+                detail=(
+                    f"Insufficient allocated sample balance: {total_available} {base_unit} available, "
+                    f"{base_qty} requested."
+                ),
             )
-        src_balance.quantity -= base_qty_check
-        src_balance.updated_at = datetime.now(timezone.utc)
 
-        # Update aggregate (no-batch) balance row if batch was specified
-        if payload.batch_id is not None:
-            agg = InventoryService.lock_and_get_balance(
-                db, payload.warehouse_id, payload.product_id,
-                batch_id=None, create_if_missing=False
-            )
-            if agg:
-                agg.quantity = max(Decimal("0"), agg.quantity - base_qty_check)
-                agg.updated_at = datetime.now(timezone.utc)
-
-        movement = StockMovement(
-            movement_type="issue",
-            product_id=payload.product_id,
-            batch_id=payload.batch_id,
-            packaging_id=payload.packaging_id,
-            source_warehouse_id=payload.warehouse_id,
-            destination_warehouse_id=None,
-            package_quantity=Decimal(str(payload.package_quantity)),
-            quantity=-base_qty_check,  # negative = issue
-            base_unit=base_unit_check,
-            reason=f"Doctor sample issued to {hcp.full_name}",
-            notes=payload.notes,
-            actor_id=current_user.id,
-        )
-        db.add(movement)
-        db.flush()
+        remaining_to_deduct = base_qty
+        deducted_batch_id = payload.batch_id
+        for rb in rep_balances:
+            if remaining_to_deduct <= Decimal("0"):
+                break
+            avail = max(Decimal("0"), rb.quantity - rb.reserved_quantity)
+            if avail <= Decimal("0"):
+                continue
+            take = min(avail, remaining_to_deduct)
+            rb.quantity -= take
+            rb.updated_at = now
+            remaining_to_deduct -= take
+            if deducted_batch_id is None:
+                deducted_batch_id = rb.batch_id
 
         # ── Create SampleTransaction ─────────────────────────────────────────
         txn = SampleTransaction(
             transaction_code=_next_sample_code(db),
             hcp_id=payload.hcp_id,
             product_id=payload.product_id,
-            batch_id=payload.batch_id,
+            batch_id=deducted_batch_id,
             warehouse_id=payload.warehouse_id,
-            issued_by_id=current_user.id,
+            issued_by_id=target_rep_id,
             visit_id=payload.visit_id,
             packaging_id=payload.packaging_id,
             package_quantity=Decimal(str(payload.package_quantity)),
             quantity=base_qty,
             base_unit=base_unit,
-            stock_movement_id=movement.id,
+            stock_movement_id=None,
             is_reversed=False,
             quota_policy_id=quota_policy_id,
             notes=payload.notes,
@@ -1174,43 +1202,61 @@ class SampleService:
 
         now = datetime.now(timezone.utc)
 
-        # Create compensating stock receipt inline (no auto-commit)
+        # Restore RepStockBalance if deducted from rep allocation (stock_movement_id is None), else warehouse StockBalance
+        from app.models.inventory import RepStockBalance
         rev_base_qty, rev_base_unit = InventoryService.convert_to_base_units(
             db, txn.product_id, txn.packaging_id, txn.package_quantity
         )
-        rev_balance = InventoryService.lock_and_get_balance(
-            db, txn.warehouse_id, txn.product_id,
-            batch_id=txn.batch_id, create_if_missing=True
-        )
-        rev_balance.quantity += rev_base_qty
-        rev_balance.base_unit = rev_base_unit
-        rev_balance.updated_at = now
-        if txn.batch_id is not None:
-            agg_rev = InventoryService.lock_and_get_balance(
-                db, txn.warehouse_id, txn.product_id,
-                batch_id=None, create_if_missing=True
+        reversal_movement_id = None
+        if txn.stock_movement_id is None and txn.batch_id is not None:
+            rep_bal = (
+                db.query(RepStockBalance)
+                .filter(
+                    RepStockBalance.rep_id == txn.issued_by_id,
+                    RepStockBalance.product_id == txn.product_id,
+                    RepStockBalance.batch_id == txn.batch_id,
+                )
+                .with_for_update()
+                .first()
             )
-            agg_rev.quantity += rev_base_qty
-            agg_rev.base_unit = rev_base_unit
-            agg_rev.updated_at = now
+            if rep_bal:
+                rep_bal.quantity += rev_base_qty
+                rep_bal.updated_at = now
+        elif txn.warehouse_id is not None:
+            rev_balance = InventoryService.lock_and_get_balance(
+                db, txn.warehouse_id, txn.product_id,
+                batch_id=txn.batch_id, create_if_missing=True
+            )
+            rev_balance.quantity += rev_base_qty
+            rev_balance.base_unit = rev_base_unit
+            rev_balance.updated_at = now
+            if txn.batch_id is not None:
+                agg_rev = InventoryService.lock_and_get_balance(
+                    db, txn.warehouse_id, txn.product_id,
+                    batch_id=None, create_if_missing=True
+                )
+                agg_rev.quantity += rev_base_qty
+                agg_rev.base_unit = rev_base_unit
+                agg_rev.updated_at = now
 
-        reversal_movement = StockMovement(
-            movement_type="receipt",
-            product_id=txn.product_id,
-            batch_id=txn.batch_id,
-            packaging_id=txn.packaging_id,
-            source_warehouse_id=None,
-            destination_warehouse_id=txn.warehouse_id,
-            package_quantity=txn.package_quantity,
-            quantity=rev_base_qty,
-            base_unit=rev_base_unit,
-            reason=f"Reversal of sample transaction {txn.transaction_code}: {reason}",
-            notes=reason,
-            reference_number=txn.transaction_code,
-            actor_id=current_user.id,
-        )
-        db.add(reversal_movement)
-        db.flush()
+            reversal_movement = StockMovement(
+                movement_type="receipt",
+                product_id=txn.product_id,
+                batch_id=txn.batch_id,
+                packaging_id=txn.packaging_id,
+                source_warehouse_id=None,
+                destination_warehouse_id=txn.warehouse_id,
+                package_quantity=txn.package_quantity,
+                quantity=rev_base_qty,
+                base_unit=rev_base_unit,
+                reason=f"Reversal of sample transaction {txn.transaction_code}: {reason}",
+                notes=reason,
+                reference_number=txn.transaction_code,
+                actor_id=current_user.id,
+            )
+            db.add(reversal_movement)
+            db.flush()
+            reversal_movement_id = reversal_movement.id
 
         # Create reversal SampleTransaction
         reversal_txn = SampleTransaction(
@@ -1219,13 +1265,13 @@ class SampleService:
             product_id=txn.product_id,
             batch_id=txn.batch_id,
             warehouse_id=txn.warehouse_id,
-            issued_by_id=current_user.id,
+            issued_by_id=txn.issued_by_id,
             visit_id=txn.visit_id,
             packaging_id=txn.packaging_id,
             package_quantity=txn.package_quantity,
             quantity=txn.quantity,
             base_unit=txn.base_unit,
-            stock_movement_id=reversal_movement.id,
+            stock_movement_id=reversal_movement_id,
             is_reversed=False,
             reversed_transaction_id=txn.id,
             quota_policy_id=txn.quota_policy_id,

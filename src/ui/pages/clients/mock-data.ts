@@ -9,7 +9,7 @@ export interface ClientRecord {
   meta: string
   status: string
   specialty: string
-  classification: string
+  classification?: string
   region: string
   repName: string
   rep_id?: string

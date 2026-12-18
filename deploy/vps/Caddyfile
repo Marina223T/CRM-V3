@@ -1,0 +1,23 @@
+# Reverse proxy configuration for Contabo VPS (Caddy 2 — automatic Let's Encrypt TLS)
+# Replace api.yourdomain.com with your actual API subdomain.
+
+api.yourdomain.com {
+    encode gzip zstd
+
+    request_body {
+        max_size 6MB
+    }
+
+    reverse_proxy 127.0.0.1:8000 {
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+
+    log {
+        output file /var/log/caddy/navigen-api.log {
+            roll_size 20mb
+            roll_keep 10
+        }
+    }
+}

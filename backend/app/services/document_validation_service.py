@@ -13,15 +13,18 @@ Responsibilities:
 from __future__ import annotations
 
 import re
+import uuid
 from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple
 from rapidfuzz import fuzz
 from sqlalchemy.orm import Session
 
 from app.models.hco import HCO
+from app.models.hcp import HCP
 from app.models.invoice import Invoice
 from app.models.ocr_document import InvoiceDocument, InvoiceDocumentLine
 from app.models.product import Product
+from app.models.product_packaging import ProductPackaging
 from app.models.sell_out import Distributor, DistributorWarehouse
 from app.models.user import User
 from app.services.ocr_engine import _arabic_label_normalize, normalize_text_numerals
@@ -66,6 +69,165 @@ def _strip_bare_integers(text: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
+_PACK_SIZE_RE = re.compile(
+    r"(?:(\d+)\s*(?:قرص|اقراص|أقراص|كبسوله|كبسولة|كبسولات|امبول|أمبول|امبولة|أمبولة|كيس|اكياس|أكياس|عبوه|عبوة|tablet|tablets|tab|tabs|capsule|capsules|cap|caps|ampoule|amp|vial|sachet|sachets|pcs|pc|box|strip|strips))|(?:(?:box|pack|pack\s*of)\s*(\d+))",
+    re.IGNORECASE,
+)
+
+_DOSAGE_FORM_KEYWORDS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
+    ("tablet", ("قرص", "اقراص", "أقراص", "tablet", "tablets", "tab", "tabs")),
+    ("capsule", ("كبسوله", "كبسولة", "كبسولات", "capsule", "capsules", "cap", "caps")),
+    ("syrup", ("شراب", "معلق", "syrup", "suspension", "susp")),
+    ("ampoule", ("امبول", "أمبول", "امبوله", "أمبولة", "حقن", "فيال", "ampoule", "amp", "vial", "injection")),
+    ("cream", ("كريم", "مرهم", "جل", "cream", "ointment", "gel")),
+    ("drops", ("نقط", "قطره", "قطرة", "drops")),
+    ("sachet", ("كيس", "اكياس", "أكياس", "فوار", "sachet", "sachets")),
+)
+
+
+def _extract_package_sizes(text: str) -> List[int]:
+    norm = normalize_text_numerals(text or "")
+    norm = re.sub(r"([\u0600-\u06FF])(\d)", r"\1 \2", norm)
+    norm = re.sub(r"(\d)([\u0600-\u06FF])", r"\1 \2", norm)
+    sizes: List[int] = []
+    for m in _PACK_SIZE_RE.finditer(norm):
+        val = m.group(1) or m.group(2)
+        if val:
+            try:
+                num = int(val)
+                if 1 <= num <= 1000:
+                    sizes.append(num)
+            except ValueError:
+                pass
+    return sorted(set(sizes))
+
+
+def _extract_dosage_forms(text: str) -> List[str]:
+    norm = normalize_text_numerals(text or "").lower()
+    norm = norm.translate(str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ى": "ي", "ة": "ه"}))
+    tokens = set(re.findall(r"[a-z\u0600-\u06FF]+", norm))
+    forms: List[str] = []
+    for canonical, kws in _DOSAGE_FORM_KEYWORDS:
+        for kw in kws:
+            kw_n = kw.translate(str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ى": "ي", "ة": "ه"})).lower()
+            if kw_n in tokens:
+                forms.append(canonical)
+                break
+    return sorted(set(forms))
+
+
+_ARABIC_PARTY_GENERIC_TOKENS = {
+    "مخزن",
+    "شركه",
+    "لتجاره",
+    "تجاره",
+    "وتجاره",
+    "وتوزيع",
+    "لتوزيع",
+    "توزيع",
+    "الادويه",
+    "ادويه",
+    "للتجاره",
+    "والتوزيع",
+    "صيدليه",
+    "مستشفي",
+    "عياده",
+    "مركز",
+    "طبي",
+    "فرع",
+    "مؤسسه",
+    "المتحدة",
+    "المتحده",
+    "pharma",
+    "pharm",
+    "company",
+    "co",
+    "ltd",
+    "store",
+    "warehouse",
+    "pharmacy",
+    "drug",
+    "drugs",
+    "trading",
+    "distribution",
+}
+
+_ARABIC_PARTY_OCR_REPLACEMENTS: Tuple[Tuple[str, str], ...] = (
+    ("يتوزتع", "وتوزيع"),
+    ("يتوزع", "وتوزيع"),
+    ("وتوزع", "وتوزيع"),
+    ("يتوزيع", "وتوزيع"),
+    ("لادويه", "الادويه"),
+    ("الادو يه", "الادويه"),
+    ("جرند", "جراند"),
+    ("اشروق", "شروق"),
+    ("الشروق", "شروق"),
+    ("وشروق", "شروق"),
+)
+
+
+def _normalize_arabic_party(text: str) -> Tuple[str, List[str], List[str]]:
+    """
+    Conservative Arabic-aware normalizer for customer/party names.
+    Returns (normalized_full_text, all_tokens, distinctive_tokens).
+    Never mutates raw OCR text.
+    """
+    t = normalize_text_numerals(text or "").strip().lower()
+    t = re.sub(r"[\u064B-\u065F\u0670\u0640]", "", t)  # strip harakat + tatweel
+    t = t.translate(str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ى": "ي", "ة": "ه", "ؤ": "و", "ئ": "ي"}))
+    t = re.sub(r"[^\w\s\u0600-\u06FF]", " ", t)
+    for bad, good in _ARABIC_PARTY_OCR_REPLACEMENTS:
+        t = re.sub(rf"(?:(?<=^)|(?<=\s)){re.escape(bad)}(?=\s|$)", good, t)
+    t = re.sub(r"\s+", " ", t).strip()
+    tokens = [tok for tok in t.split(" ") if len(tok) >= 2]
+    distinctive = [tok for tok in tokens if tok not in _ARABIC_PARTY_GENERIC_TOKENS]
+    return t, tokens, distinctive
+
+
+def _score_customer_candidate(raw_query: str, raw_target: str) -> Tuple[float, str]:
+    """
+    Scores a customer candidate conservatively using Arabic normalization and
+    distinctive-token alignment. Prevents false positives on generic words
+    like 'مخزن' or 'الأدوية' alone.
+    """
+    q_norm, _, q_dist = _normalize_arabic_party(raw_query)
+    t_norm, _, t_dist = _normalize_arabic_party(raw_target)
+    if not q_norm or not t_norm:
+        return 0.0, ""
+
+    s_sort = fuzz.token_sort_ratio(q_norm, t_norm)
+    s_set = fuzz.token_set_ratio(q_norm, t_norm)
+    base_score = 0.55 * s_sort + 0.45 * s_set
+
+    matched_dist: List[str] = []
+    if q_dist and t_dist:
+        for qt in q_dist:
+            for tt in t_dist:
+                if qt == tt or fuzz.ratio(qt, tt) >= 80:
+                    matched_dist.append(tt)
+                    break
+        dist_recall = len(matched_dist) / max(len(t_dist), len(q_dist))
+        if not matched_dist:
+            # Never suggest or auto-match solely on generic legal/industry words
+            base_score = min(base_score, 45.0)
+        else:
+            dist_score = 100.0 * dist_recall
+            base_score = max(base_score, 0.55 * dist_score + 0.45 * s_set)
+            if len(t_norm) >= 5 and (t_norm in q_norm or q_norm in t_norm):
+                base_score = max(base_score, 92.0)
+    elif len(t_norm) >= 5 and (t_norm in q_norm or q_norm in t_norm):
+        base_score = max(base_score, 90.0)
+
+    reasons: List[str] = []
+    if matched_dist:
+        reasons.append(f"Distinctive tokens matched: {', '.join(dict.fromkeys(matched_dist))}")
+    if any(bad in (raw_query or "") for bad, _ in _ARABIC_PARTY_OCR_REPLACEMENTS):
+        reasons.append("Arabic OCR spelling tolerance applied")
+    if not reasons:
+        reasons.append(f"Arabic-normalized text similarity ({round(base_score, 1)}%)")
+    return round(min(base_score, 100.0), 2), "; ".join(reasons)
+
+
 class DocumentValidationService:
     """Authoritative validation and product-matching engine for OCR extractions."""
 
@@ -96,6 +258,10 @@ class DocumentValidationService:
 
         if not order_num:
             warnings.append("Order number (رقم الطلب) was not detected.")
+        elif not document.order_number and document.extracted_invoice_number:
+            ef_doc = dict(document.extra_fields or {})
+            ef_doc["supplier_uses_invoice_number_as_order_number"] = True
+            document.extra_fields = ef_doc
         if not supply_dt:
             warnings.append("Supply date (تاريخ التوريد) was not detected.")
         if document.total_amount is None:
@@ -107,13 +273,13 @@ class DocumentValidationService:
         cls._match_employee(db, document)
         cls._match_products(db, lines, document=document)
 
-        if not document.distributor_id:
+        if not document.distributor_id and not document.hco_id and not document.distributor_warehouse_id:
             warnings.append(
-                "Customer / account was not confidently matched to an active customer record — select the customer before approval and Cash-In."
+                "Customer / account was not confidently matched to an active customer record — select the customer before approval."
             )
         if document.employee_name and not document.employee_id:
             warnings.append(
-                f"Employee '{document.employee_name}' could not be matched automatically to an active user."
+                f"Optional employee/contact '{document.employee_name}' is not a Navigen CRM user (preserved for audit; does not block sale approval)."
             )
 
         # 3. Duplicate Document Hash Check
@@ -137,17 +303,20 @@ class DocumentValidationService:
         # 4. Duplicate Order / Invoice Number Check
         if order_num:
             from sqlalchemy import or_
-            existing_issued = (
-                db.query(Invoice)
-                .filter(
-                    or_(
-                        Invoice.order_number == order_num,
-                        Invoice.invoice_number == order_num,
-                    ),
-                    Invoice.status != "voided",
-                )
-                .first()
+            dup_inv_q = db.query(Invoice).filter(
+                or_(
+                    Invoice.order_number == order_num,
+                    Invoice.invoice_number == order_num,
+                ),
+                Invoice.status != "voided",
+                or_(
+                    Invoice.source_ocr_document_id.is_(None),
+                    Invoice.source_ocr_document_id != document.id,
+                ),
             )
+            if document.created_draft_invoice_id:
+                dup_inv_q = dup_inv_q.filter(Invoice.id != document.created_draft_invoice_id)
+            existing_issued = dup_inv_q.first()
             if existing_issued:
                 warnings.append(
                     f"Invoice / Order number '{order_num}' already exists in Navigen issued invoices."
@@ -161,7 +330,7 @@ class DocumentValidationService:
                         InvoiceDocument.extracted_invoice_number == order_num,
                     ),
                     InvoiceDocument.id != document.id,
-                    InvoiceDocument.status.in_(["approved", "extracted", "needs_review"]),
+                    InvoiceDocument.status.in_(["approved", "confirmed", "extracted", "needs_review"]),
                 )
                 .first()
             )
@@ -297,106 +466,178 @@ class DocumentValidationService:
         cls._match_customer_account(db, document)
 
     @classmethod
+    def rank_customer_candidates(
+        cls,
+        db: Session,
+        query_name: str,
+        limit: int = 10,
+    ) -> List[Dict[str, Any]]:
+        """
+        Ranks active Distributor, DistributorWarehouse, and HCO records against query_name
+        using conservative Arabic-aware matching.
+        """
+        q = (query_name or "").strip()
+        active_dists = db.query(Distributor).filter(Distributor.is_active.is_(True)).all()
+        active_whs = db.query(DistributorWarehouse).filter(DistributorWarehouse.is_active.is_(True)).all()
+        active_hcos = db.query(HCO).filter(HCO.is_active.is_(True)).all()
+        dist_by_id = {d.id: d for d in active_dists}
+
+        candidates: List[Dict[str, Any]] = []
+
+        for dist in active_dists:
+            best_s = 0.0
+            best_exp = ""
+            if q:
+                for d_name in filter(None, [dist.name_ar, dist.name]):
+                    s, exp = _score_customer_candidate(q, d_name)
+                    if s > best_s:
+                        best_s, best_exp = s, exp
+            candidates.append(
+                {
+                    "id": str(dist.id),
+                    "kind": "distributor",
+                    "exact_name": dist.name_ar or dist.name,
+                    "name": dist.name,
+                    "name_ar": dist.name_ar,
+                    "distributor_id": str(dist.id),
+                    "distributor_name": dist.name_ar or dist.name,
+                    "warehouse_id": None,
+                    "warehouse_name": None,
+                    "hco_type": None,
+                    "score": best_s,
+                    "explanation": best_exp or "Active distributor account",
+                }
+            )
+
+        for wh in active_whs:
+            parent_dist = dist_by_id.get(wh.distributor_id)
+            parent_name = (parent_dist.name_ar or parent_dist.name) if parent_dist else None
+            best_s = 0.0
+            best_exp = ""
+            if q:
+                for w_label in filter(None, [wh.name_ar, wh.name]):
+                    s, exp = _score_customer_candidate(q, w_label)
+                    if s > best_s:
+                        best_s, best_exp = s, exp
+            candidates.append(
+                {
+                    "id": str(wh.id),
+                    "kind": "distributor_warehouse",
+                    "exact_name": wh.name_ar or wh.name,
+                    "name": wh.name,
+                    "name_ar": wh.name_ar,
+                    "distributor_id": str(wh.distributor_id) if wh.distributor_id else None,
+                    "distributor_name": parent_name,
+                    "warehouse_id": str(wh.id),
+                    "warehouse_name": wh.name_ar or wh.name,
+                    "hco_type": None,
+                    "score": best_s,
+                    "explanation": best_exp or "Active distributor warehouse",
+                }
+            )
+
+        for hco in active_hcos:
+            best_s = 0.0
+            best_exp = ""
+            if q:
+                for h_name in filter(None, [hco.name_ar, hco.name]):
+                    s, exp = _score_customer_candidate(q, h_name)
+                    if s > best_s:
+                        best_s, best_exp = s, exp
+            candidates.append(
+                {
+                    "id": str(hco.id),
+                    "kind": "hco",
+                    "exact_name": hco.name_ar or hco.name,
+                    "name": hco.name,
+                    "name_ar": hco.name_ar,
+                    "distributor_id": None,
+                    "distributor_name": None,
+                    "warehouse_id": None,
+                    "warehouse_name": None,
+                    "hco_type": hco.hco_type,
+                    "score": best_s,
+                    "explanation": best_exp or f"Active HCO ({hco.hco_type})",
+                }
+            )
+
+        candidates.sort(key=lambda item: (item["score"], item["exact_name"] or ""), reverse=True)
+        return candidates[:limit]
+
+    @classmethod
     def _match_customer_account(cls, db: Session, document: InvoiceDocument) -> None:
         """
-        Matches customer_name / buyer_name against active database Distributors,
-        DistributorWarehouses (linking parent distributor_id), and HCOs only
-        when similarity meets >= 0.85. Never picks an arbitrary first customer.
+        Conservatively matches customer_name / buyer_name against active database
+        Distributors, DistributorWarehouses, and HCOs.
+        Never silently selects weak or ambiguous matches; preserves raw OCR text.
         """
-        if document.distributor_id:
-            return
-        candidates = [
+        candidates_raw = [
             c.strip()
             for c in (document.customer_name, document.buyer_name)
             if c and len(c.strip()) >= 3
         ]
-        if not candidates:
+        extra = dict(document.extra_fields or {})
+        if candidates_raw and not extra.get("raw_ocr_customer_name"):
+            extra["raw_ocr_customer_name"] = candidates_raw[0]
+
+        if document.distributor_id or document.hco_id or document.distributor_warehouse_id:
+            document.extra_fields = extra
+            return
+        if not candidates_raw:
+            document.extra_fields = extra
             return
 
-        # Normalize ignoring supplier terms just in case
-        active_dists = db.query(Distributor).filter(Distributor.is_active.is_(True)).all()
-        active_whs = db.query(DistributorWarehouse).filter(DistributorWarehouse.is_active.is_(True)).all()
-        active_hcos = db.query(HCO).filter(HCO.is_active.is_(True)).all()
-
-        best_dist: Optional[Distributor] = None
-        best_wh: Optional[DistributorWarehouse] = None
-        best_hco: Optional[HCO] = None
-        best_score = 0.0
-
-        def _party_score(a: str, b: str) -> float:
-            s_sort = fuzz.token_sort_ratio(a, b) / 100.0
-            s_set = fuzz.token_set_ratio(a, b) / 100.0
-            score = 0.6 * s_sort + 0.4 * s_set
-            if len(b) >= 5 and (b in a or a in b):
-                score = max(score, 0.90)
-            return score
-
-        for raw_party in candidates:
-            p_norm = _arabic_label_normalize(raw_party).lower().strip()
-            for dist in active_dists:
-                for d_name in filter(None, [dist.name, dist.name_ar]):
-                    d_norm = _arabic_label_normalize(d_name).lower().strip()
-                    if not d_norm:
-                        continue
-                    score = _party_score(p_norm, d_norm)
-                    if score > best_score:
-                        best_score = score
-                        best_dist = dist
-                        best_wh = None
-                        best_hco = None
-
-            for wh in active_whs:
-                for w_label in filter(None, [wh.name, wh.name_ar]):
-                    w_norm = _arabic_label_normalize(w_label).lower().strip()
-                    if not w_norm:
-                        continue
-                    score = _party_score(p_norm, w_norm)
-                    if score > best_score:
-                        best_score = score
-                        best_wh = wh
-                        best_dist = None
-                        best_hco = None
-
-            for hco in active_hcos:
-                for h_name in filter(None, [hco.name, hco.name_ar]):
-                    h_norm = _arabic_label_normalize(h_name).lower().strip()
-                    if not h_norm:
-                        continue
-                    score = _party_score(p_norm, h_norm)
-                    if score > best_score:
-                        best_score = score
-                        best_hco = hco
-                        best_dist = None
-                        best_wh = None
+        ranked = cls.rank_customer_candidates(db, candidates_raw[0], limit=5)
+        if not ranked and len(candidates_raw) > 1:
+            ranked = cls.rank_customer_candidates(db, candidates_raw[1], limit=5)
 
         from app.core.config import settings
-        auto_th = settings.OCR_MATCH_AUTO_THRESHOLD / 100.0
-        sugg_th = settings.OCR_MATCH_SUGGEST_THRESHOLD / 100.0
-        extra = dict(document.extra_fields or {})
-        matched_label = best_wh.name if best_wh else (best_dist.name if best_dist else (best_hco.name if best_hco else None))
-        if best_score >= auto_th:
-            if best_wh:
-                document.distributor_warehouse_id = best_wh.id
-                document.distributor_id = best_wh.distributor_id
-            elif best_dist:
-                document.distributor_id = best_dist.id
-            elif best_hco:
-                document.hco_id = best_hco.id
-            if matched_label:
-                extra["customer_match"] = {
-                    "raw_ocr_value": candidates[0],
-                    "corrected_value": matched_label,
-                    "score": round(best_score * 100.0, 2),
-                }
-                if not document.customer_name:
-                    document.customer_name = matched_label
-        elif best_score >= sugg_th and matched_label:
+        auto_th = float(settings.OCR_MATCH_AUTO_THRESHOLD)
+        sugg_th = float(settings.OCR_MATCH_SUGGEST_THRESHOLD)
+
+        suggested_list = [c for c in ranked if c["score"] >= sugg_th]
+        if suggested_list:
+            extra["suggested_customer_matches"] = suggested_list
+        else:
+            extra.pop("suggested_customer_matches", None)
+
+        best = ranked[0] if ranked else None
+        second = ranked[1] if len(ranked) > 1 else None
+        is_ambiguous = bool(
+            best and second and best["score"] >= auto_th and second["score"] >= auto_th and (best["score"] - second["score"]) < 5.0
+        )
+
+        if best and best["score"] >= auto_th and not is_ambiguous:
+            if best["kind"] == "distributor_warehouse":
+                document.distributor_warehouse_id = uuid.UUID(best["id"])
+                document.distributor_id = uuid.UUID(best["distributor_id"]) if best["distributor_id"] else None
+            elif best["kind"] == "distributor":
+                document.distributor_id = uuid.UUID(best["id"])
+            elif best["kind"] == "hco":
+                document.hco_id = uuid.UUID(best["id"])
+            extra["customer_match"] = {
+                "raw_ocr_value": candidates_raw[0],
+                "corrected_value": best["exact_name"],
+                "kind": best["kind"],
+                "score": best["score"],
+                "explanation": best["explanation"],
+            }
+            extra.pop("suggested_customer_match", None)
+            if not document.customer_name:
+                document.customer_name = best["exact_name"]
+        elif best and best["score"] >= sugg_th:
             extra["suggested_customer_match"] = {
-                "raw_ocr_value": candidates[0],
-                "suggested_value": matched_label,
-                "score": round(best_score * 100.0, 2),
+                "raw_ocr_value": candidates_raw[0],
+                "suggested_value": best["exact_name"],
+                "kind": best["kind"],
+                "matched_id": best["id"],
+                "score": best["score"],
+                "explanation": best["explanation"],
+                "ambiguous": is_ambiguous,
             }
             extra["needs_review"] = True
+        else:
+            extra.pop("suggested_customer_match", None)
         document.extra_fields = extra
 
     @classmethod
@@ -448,15 +689,28 @@ class DocumentValidationService:
 
     @classmethod
     def _match_employee(cls, db: Session, document: InvoiceDocument) -> None:
-        """Resolves extracted employee_name or whatsapp phone against active Users (>= 0.85)."""
-        if document.employee_id:
-            return
+        """
+        Resolves extracted employee_name or whatsapp phone against active approved Users (>= 0.85).
+        Never assigns an HCP/doctor to employee_id; preserves raw OCR text for audit.
+        """
         emp_name = (document.employee_name or "").strip()
         whatsapp = (document.whatsapp or "").strip()
+        extra = dict(document.extra_fields or {})
+        if emp_name and not extra.get("raw_ocr_employee_name"):
+            extra["raw_ocr_employee_name"] = emp_name
+
+        if document.employee_id:
+            document.extra_fields = extra
+            return
         if not emp_name and not whatsapp:
+            document.extra_fields = extra
             return
 
-        active_users = db.query(User).filter(User.is_active.is_(True)).all()
+        active_users = (
+            db.query(User)
+            .filter(User.is_active.is_(True), User.approval_status == "approved")
+            .all()
+        )
         if whatsapp:
             digits = "".join(ch for ch in whatsapp if ch.isdigit())
             for u in active_users:
@@ -465,27 +719,191 @@ class DocumentValidationService:
                     document.employee_id = u.id
                     if not document.employee_name:
                         document.employee_name = u.full_name
+                    extra["employee_hcp_distinction"] = {
+                        "raw_ocr_value": emp_name or whatsapp,
+                        "classification": "crm_user_whatsapp_match",
+                        "matched_user_id": str(u.id),
+                        "is_optional_for_sale": True,
+                    }
+                    document.extra_fields = extra
                     return
 
         if len(emp_name) < 3:
+            document.extra_fields = extra
             return
+
         e_norm = _arabic_label_normalize(emp_name).lower().strip()
+        # Strip doctor honorifics when checking HCP vs User
+        e_clean = re.sub(r"^(?:د/|د\.|دكتور|dr\.?\s+)", "", e_norm, flags=re.IGNORECASE).strip()
+        has_doctor_prefix = bool(re.match(r"^(?:د/|د\.|دكتور|dr\.?\s+)", emp_name.strip(), flags=re.IGNORECASE))
+
         best_user: Optional[User] = None
         best_score = 0.0
         for u in active_users:
             if not u.full_name:
                 continue
             u_norm = _arabic_label_normalize(u.full_name).lower().strip()
-            score = fuzz.token_sort_ratio(e_norm, u_norm) / 100.0
-            if len(u_norm) >= 5 and (u_norm in e_norm or e_norm in u_norm):
+            score = fuzz.token_sort_ratio(e_clean or e_norm, u_norm) / 100.0
+            if len(u_norm) >= 5 and (u_norm in (e_clean or e_norm) or (e_clean or e_norm) in u_norm):
                 score = max(score, 0.90)
             if score > best_score:
                 best_score = score
                 best_user = u
 
-        if best_user and best_score >= 0.85:
+        if best_user and best_score >= 0.85 and not has_doctor_prefix:
             document.employee_id = best_user.id
             document.employee_name = best_user.full_name
+            extra["employee_hcp_distinction"] = {
+                "raw_ocr_value": emp_name,
+                "classification": "crm_user_match",
+                "matched_user_id": str(best_user.id),
+                "is_optional_for_sale": True,
+            }
+            document.extra_fields = extra
+            return
+
+        # Check active HCPs (never assign an HCP to employee_id)
+        active_hcps = db.query(HCP).filter(HCP.is_active.is_(True)).all()
+        best_hcp: Optional[HCP] = None
+        best_hcp_score = 0.0
+        for hcp in active_hcps:
+            for h_name in filter(None, [hcp.full_name_ar, hcp.full_name]):
+                h_norm = _arabic_label_normalize(h_name).lower().strip()
+                h_clean = re.sub(r"^(?:د/|د\.|دكتور|dr\.?\s+)", "", h_norm, flags=re.IGNORECASE).strip()
+                s = fuzz.token_sort_ratio(e_clean or e_norm, h_clean or h_norm) / 100.0
+                if s > best_hcp_score:
+                    best_hcp_score = s
+                    best_hcp = hcp
+
+        if best_hcp and best_hcp_score >= 0.80:
+            extra["employee_hcp_distinction"] = {
+                "raw_ocr_value": emp_name,
+                "classification": "hcp_matched",
+                "matched_hcp_id": str(best_hcp.id),
+                "matched_hcp_name": best_hcp.full_name_ar or best_hcp.full_name,
+                "score": round(best_hcp_score * 100.0, 2),
+                "is_optional_for_sale": True,
+            }
+        else:
+            extra["employee_hcp_distinction"] = {
+                "raw_ocr_value": emp_name,
+                "classification": "doctor_prefix_unmatched_user" if has_doctor_prefix else "unmatched_external",
+                "is_optional_for_sale": True,
+            }
+        document.extra_fields = extra
+
+    @classmethod
+    def rank_product_candidates(
+        cls,
+        db: Session,
+        desc_raw: str,
+        product_code: Optional[str] = None,
+        limit: int = 5,
+    ) -> List[Dict[str, Any]]:
+        """
+        Ranks active catalog products against an OCR line description/code,
+        checking strength, package-size, and dosage-form conflicts.
+        """
+        active_products = db.query(Product).filter(Product.is_active == True).all()
+        if not active_products:
+            return []
+
+        packagings_by_prod: Dict[Any, List[ProductPackaging]] = {}
+        for pkg in db.query(ProductPackaging).all():
+            packagings_by_prod.setdefault(pkg.product_id, []).append(pkg)
+
+        desc_norm = _arabic_label_normalize(_strip_bare_integers(desc_raw or "")).lower().strip()
+        line_strengths = _extract_strength_tokens(desc_raw or "")
+        line_packs = _extract_package_sizes(desc_raw or "")
+        line_forms = _extract_dosage_forms(desc_raw or "")
+        code_q = (product_code or "").strip().lower()
+
+        ranked: List[Dict[str, Any]] = []
+        for p in active_products:
+            pkgs = packagings_by_prod.get(p.id, [])
+            exact_code_match = bool(
+                code_q
+                and (
+                    (p.code and p.code.lower() == code_q)
+                    or (p.barcode and p.barcode.lower() == code_q)
+                    or any(pkg.barcode and pkg.barcode.lower() == code_q for pkg in pkgs)
+                )
+            )
+            prod_text_all = " ".join(
+                filter(None, [p.name, p.name_ar, p.generic_name, p.strength, p.dosage_form, p.standard_pack])
+            )
+            prod_strengths = _extract_strength_tokens(prod_text_all)
+            prod_packs = _extract_package_sizes(prod_text_all)
+            for pkg in pkgs:
+                if pkg.units_per_pack and pkg.units_per_pack > 1:
+                    prod_packs.append(pkg.units_per_pack)
+            prod_packs = sorted(set(prod_packs))
+            prod_forms = _extract_dosage_forms(prod_text_all)
+
+            strength_conflict = bool(line_strengths and prod_strengths and line_strengths != prod_strengths)
+            package_size_conflict = bool(line_packs and prod_packs and set(line_packs) != set(prod_packs))
+            dosage_form_conflict = bool(line_forms and prod_forms and set(line_forms) != set(prod_forms))
+
+            if exact_code_match:
+                prod_best = 99.0
+            elif desc_norm:
+                names = [n for n in (p.name, p.name_ar, p.generic_name) if n]
+                prod_best = 0.0
+                for raw_name in names:
+                    name = _arabic_label_normalize(_strip_bare_integers(raw_name)).lower().strip()
+                    if not name:
+                        continue
+                    score = 0.6 * fuzz.token_sort_ratio(desc_norm, name) + 0.4 * fuzz.token_set_ratio(desc_norm, name)
+                    if score > prod_best:
+                        prod_best = score
+            else:
+                prod_best = 0.0
+
+            if prod_best > 0.0 or exact_code_match:
+                explanations: List[str] = []
+                if exact_code_match:
+                    explanations.append(f"Exact code/barcode match ({p.code})")
+                else:
+                    explanations.append(f"Name similarity {round(prod_best, 1)}%")
+                if package_size_conflict:
+                    explanations.append(f"Package size conflict: extracted {line_packs} vs catalog {prod_packs}")
+                if dosage_form_conflict:
+                    explanations.append(f"Dosage form conflict: extracted {line_forms} vs catalog {prod_forms}")
+                if strength_conflict:
+                    explanations.append(f"Strength conflict: extracted {line_strengths} vs catalog {prod_strengths}")
+
+                ranked.append(
+                    {
+                        "product_id": str(p.id),
+                        "code": p.code,
+                        "name": p.name,
+                        "name_ar": p.name_ar,
+                        "dosage_form": p.dosage_form,
+                        "strength": p.strength,
+                        "standard_pack": p.standard_pack,
+                        "score": round(prod_best, 2),
+                        "exact_code_match": exact_code_match,
+                        "strength_conflict": strength_conflict,
+                        "package_size_conflict": package_size_conflict,
+                        "dosage_form_conflict": dosage_form_conflict,
+                        "explanation": "; ".join(explanations),
+                    }
+                )
+
+        ranked.sort(
+            key=lambda item: (
+                item["exact_code_match"],
+                item["score"] >= 85.0
+                and not (
+                    item["strength_conflict"]
+                    or item["package_size_conflict"]
+                    or item["dosage_form_conflict"]
+                ),
+                item["score"],
+            ),
+            reverse=True,
+        )
+        return ranked[:limit]
 
     @classmethod
     def _match_products(
@@ -494,12 +912,14 @@ class DocumentValidationService:
         lines: List[InvoiceDocumentLine],
         document: Optional[InvoiceDocument] = None,
     ) -> None:
-        """Fuzzy matches each line item description / product code against existing active Products."""
+        """
+        Matches each line item description / product code against existing active Products.
+        Prevents automatic acceptance on low confidence (<85%) or any strength,
+        package-size, or dosage-form conflict.
+        """
         active_products = db.query(Product).filter(Product.is_active == True).all()
         if not active_products:
             return
-
-        prod_by_code = {p.code.lower(): p for p in active_products if p.code}
 
         for line in lines:
             ln_ex = dict(line.extra_fields or {})
@@ -508,89 +928,62 @@ class DocumentValidationService:
             if line.matched_product_id:
                 continue
 
-            # 1. Exact match on Product Code
-            if line.product_code and line.product_code.lower() in prod_by_code:
-                line.matched_product_id = prod_by_code[line.product_code.lower()].id
-                line.match_confidence = Decimal("99.00")
-                continue
-
-            # 2. Match description similarity (Arabic/English normalized, ignoring bare integers)
             desc_raw = line.product_name or line.description or ""
-            desc = _arabic_label_normalize(_strip_bare_integers(desc_raw)).lower().strip()
-            if not desc:
-                continue
+            if desc_raw and not ln_ex.get("raw_ocr_product_name"):
+                ln_ex["raw_ocr_product_name"] = desc_raw
 
-            line_strengths = _extract_strength_tokens(desc_raw)
-            scored_candidates: List[Tuple[Product, float, bool]] = []
-
-            for p in active_products:
-                names = [p.name]
-                if p.name_ar:
-                    names.append(p.name_ar)
-                prod_strengths = _extract_strength_tokens(
-                    " ".join(filter(None, [p.name, p.name_ar, p.strength]))
+            ranked = cls.rank_product_candidates(db, desc_raw, product_code=line.product_code, limit=5)
+            best = ranked[0] if ranked else None
+            best_conflict = bool(
+                best
+                and (
+                    best["strength_conflict"]
+                    or best["package_size_conflict"]
+                    or best["dosage_form_conflict"]
                 )
-                # Product with no strength must not require one from the line
-                strength_conflict = bool(line_strengths and prod_strengths and line_strengths != prod_strengths)
+            )
 
-                prod_best = 0.0
-                for raw_name in names:
-                    name = _arabic_label_normalize(_strip_bare_integers(raw_name)).lower().strip()
-                    if not name:
-                        continue
-                    score = (
-                        0.6 * fuzz.token_sort_ratio(desc, name)
-                        + 0.4 * fuzz.token_set_ratio(desc, name)
-                    )
-                    if score > prod_best:
-                        prod_best = score
-                if prod_best > 0.0:
-                    scored_candidates.append((p, prod_best, strength_conflict))
-
-            scored_candidates.sort(key=lambda item: item[1], reverse=True)
-            best_match, best_score, best_conflict = scored_candidates[0] if scored_candidates else (None, 0.0, False)
-
-            if best_match and best_score >= 85.0 and not best_conflict:
-                line.matched_product_id = best_match.id
-                line.match_confidence = Decimal(str(round(best_score, 2)))
+            if best and (best["exact_code_match"] or best["score"] >= 85.0) and not best_conflict:
+                line.matched_product_id = uuid.UUID(best["product_id"])
+                line.match_confidence = Decimal(str(best["score"]))
                 ln_ex.pop("suggested_product_match", None)
                 ln_ex.pop("suggested_product_matches", None)
                 ln_ex["product_match"] = {
                     "raw_ocr_value": desc_raw,
-                    "corrected_value": best_match.name_ar or best_match.name,
-                    "score": round(best_score, 2),
+                    "corrected_value": best["name_ar"] or best["name"],
+                    "score": best["score"],
+                    "explanation": best["explanation"],
                 }
-            elif best_match and best_score >= 55.0:
-                top_3 = [
-                    {
-                        "product_id": str(p.id),
-                        "name": p.name,
-                        "name_ar": p.name_ar,
-                        "score": round(s, 2),
-                        "strength_conflict": conflict,
-                    }
-                    for p, s, conflict in scored_candidates[:3]
-                    if s >= 55.0 or conflict
-                ]
-                if not top_3:
-                    top_3 = [
-                        {
-                            "product_id": str(best_match.id),
-                            "name": best_match.name,
-                            "name_ar": best_match.name_ar,
-                            "score": round(best_score, 2),
-                            "strength_conflict": best_conflict,
-                        }
-                    ]
-                reason = "strength_conflict" if best_conflict else "suggestion_band"
-                sug_name = best_match.name_ar or best_match.name
-                ln_ex["suggested_product_matches"] = top_3
+            elif best and (best["score"] >= 55.0 or best_conflict):
+                top_candidates = [
+                    c
+                    for c in ranked[:3]
+                    if c["score"] >= 55.0
+                    or c["strength_conflict"]
+                    or c["package_size_conflict"]
+                    or c["dosage_form_conflict"]
+                ] or [best]
+                if best["package_size_conflict"]:
+                    reason = "package_size_conflict"
+                elif best["dosage_form_conflict"]:
+                    reason = "dosage_form_conflict"
+                elif best["strength_conflict"]:
+                    reason = "strength_conflict"
+                else:
+                    reason = "suggestion_band"
+
+                sug_name = best["name_ar"] or best["name"]
+                ln_ex["suggested_product_matches"] = top_candidates
                 ln_ex["suggested_product_match"] = {
                     "raw_ocr_value": desc_raw,
                     "suggested_value": sug_name,
-                    "matched_product_id": str(best_match.id),
-                    "score": round(best_score, 2),
+                    "matched_product_id": best["product_id"],
+                    "score": best["score"],
                     "reason": reason,
+                    "explanation": best["explanation"],
+                    "package_size_conflict": best["package_size_conflict"],
+                    "dosage_form_conflict": best["dosage_form_conflict"],
+                    "strength_conflict": best["strength_conflict"],
                 }
                 if document is not None:
                     doc_ex = dict(document.extra_fields or {})
@@ -602,6 +995,8 @@ class DocumentValidationService:
                 ln_ex.pop("suggested_product_matches", None)
 
             if line.matched_product_id is None:
-                ln_ex.setdefault("cell_warnings", {})["product_name"] = "Product name not confidently matched to catalog"
+                ln_ex.setdefault("cell_warnings", {})["product_name"] = (
+                    "Product name not confidently matched to catalog"
+                )
                 ln_ex["needs_review"] = True
             line.extra_fields = ln_ex

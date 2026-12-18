@@ -504,7 +504,6 @@ def create_hco(db: Session, payload: HCOCreate, user: User) -> HCO:
         name=clean_name,
         name_ar=payload.name_ar.strip() if payload.name_ar else None,
         hco_type=payload.hco_type,
-        classification=payload.classification,
         territory_id=payload.territory_id,
         region=payload.region.strip() if payload.region else None,
         city=payload.city.strip() if payload.city else None,
@@ -549,8 +548,6 @@ def update_hco(db: Session, hco_id: uuid.UUID, payload: HCOUpdate, user: User) -
         hco.name_ar = payload.name_ar.strip() if payload.name_ar else None
     if payload.hco_type is not None:
         hco.hco_type = payload.hco_type
-    if payload.classification is not None:
-        hco.classification = payload.classification
     if payload.territory_id is not None:
         hco.territory_id = payload.territory_id
     if payload.region is not None:
@@ -1045,7 +1042,8 @@ def get_unified_clients(
             hco_q = hco_q.where(HCO.assigned_rep_id == assigned_rep_id)
 
         if classification and classification != "All classes":
-            hco_q = hco_q.where(HCO.classification == classification)
+            # HCP Class A/B/C applies exclusively to HCPs, never HCOs
+            hco_q = hco_q.where(HCO.id.is_(None))
 
         if region and region != "All regions":
             hco_q = hco_q.where(or_(HCO.region == region, HCO.city == region, HCO.governorate == region))
@@ -1085,11 +1083,11 @@ def get_unified_clients(
                 "name_ar": o.name_ar,
                 "client_category": "hco",
                 "entity_type": o.hco_type,
-                "meta": f"{hco_spec} · {reg} · {o.classification}",
+                "meta": f"{hco_spec} · {reg}",
                 "status": "Active" if o.is_active else "Inactive",
                 "active": o.is_active,
                 "specialty": hco_spec,
-                "classification": o.classification,
+                "classification": None,
                 "region": reg,
                 "rep_id": str(o.assigned_rep_id) if o.assigned_rep_id else None,
                 "rep_name": rep_name,

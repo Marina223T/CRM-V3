@@ -136,6 +136,9 @@ class CollectionTrendResponse(BaseModel):
 class DistributorARSummary(BaseModel):
     distributor_id: uuid.UUID
     distributor_name: str
+    counterparty_id: Optional[uuid.UUID] = None
+    counterparty_type: str = "distributor"
+    eligible_invoices_count: int = 0
     total_invoiced: Decimal
     total_credited: Decimal
     total_paid: Decimal

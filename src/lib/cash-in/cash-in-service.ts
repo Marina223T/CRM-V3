@@ -42,7 +42,8 @@ export interface AllocationLineRequest {
 }
 
 export interface CashReceiptCreateRequest {
-  distributor_id: string
+  distributor_id?: string
+  hco_id?: string
   receipt_date: string       // ISO date "YYYY-MM-DD"
   amount: string             // Decimal string
   allocations: AllocationLineRequest[]
@@ -63,8 +64,10 @@ export interface AllocationLineResponse {
 export interface CashReceiptRecord {
   id: string
   receipt_number: string
-  distributor_id: string
-  distributor_name?: string
+  distributor_id?: string | null
+  distributor_name?: string | null
+  hco_id?: string | null
+  hco_name?: string | null
   receipt_date: string
   currency: string
   amount: string
@@ -114,6 +117,9 @@ export interface CollectionTrendResponse {
 export interface DistributorARSummary {
   distributor_id: string
   distributor_name: string
+  counterparty_id?: string
+  counterparty_type?: 'distributor' | 'hco'
+  eligible_invoices_count?: number
   total_invoiced: string
   total_credited: string
   total_paid: string

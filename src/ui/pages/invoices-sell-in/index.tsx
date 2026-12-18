@@ -8,6 +8,8 @@ import { InvoiceToolbar, type InvoiceFiltersState, STATUS_KEYS, DATE_KEYS, SOURC
 import { InvoiceListItem } from '@/ui/pages/invoices/components/InvoiceListItem'
 import type { StoredInvoice, InvoiceCalculatedSummary, CollectionInvoice, InvoicePaymentStatus } from '@/types/domain'
 import { useLiveResource } from '@/lib/hooks/use-live-resource'
+import { emitDataChanged } from '@/lib/feedback/mutation-feedback'
+import { CreateManualInvoiceModal } from '@/ui/pages/invoices/components/CreateManualInvoiceModal'
 import { invoiceApi, type InvoiceRecord as ApiInvoiceRecord } from '@/lib/invoices/invoice-service'
 import { exportAllConfirmedInvoicesToExcel } from '@/lib/export/excelInvoiceExport'
 import { useT } from '@/lib/i18n'
@@ -46,6 +48,7 @@ export default function InvoicesSellInPage({
 }: InvoicesSellInPageProps) {
   const { t, lang } = useT()
   const [activeTab, setActiveTab] = useState<'invoices' | 'paid' | 'sell-in' | 'ocr'>(initialTab)
+  const [createManualOpen, setCreateManualOpen] = useState(false)
 
   useEffect(() => {
     if (initialTab) {
@@ -80,8 +83,21 @@ export default function InvoicesSellInPage({
           : inv.status === 'voided'
           ? 'Rejected'
           : inv.status === 'draft'
-          ? 'Draft'
+          ? 'Pending'
           : 'Approved'
+      const issueDt = inv.issue_date || ''
+      const nowDt = new Date()
+      const todayStr = nowDt.toISOString().slice(0, 10)
+      const thisMonthPrefix = todayStr.slice(0, 7)
+      const sevenDaysAgoStr = new Date(nowDt.getTime() - 7 * 86400000).toISOString().slice(0, 10)
+      const computedDateRange: StoredInvoice['dateRange'] =
+        issueDt === todayStr
+          ? 'Today'
+          : issueDt >= sevenDaysAgoStr
+          ? 'Last 7 days'
+          : issueDt.startsWith(thisMonthPrefix)
+          ? 'This month'
+          : 'Last month'
       return {
         id: inv.id,
         name: `${inv.invoice_number} · ${customerName}`,
@@ -89,7 +105,7 @@ export default function InvoicesSellInPage({
         status: statusLabel,
         amount: `${inv.currency || 'EGP'} ${total.toLocaleString()}`,
         repName: inv.created_by_name || '',
-        dateRange: 'This month',
+        dateRange: computedDateRange,
         source: inv.source_ocr_document_id ? 'Web upload' : 'Sales order',
         invoiceNumber: inv.invoice_number,
         customerId: inv.distributor_id || inv.hco_id || '',
@@ -181,8 +197,23 @@ export default function InvoicesSellInPage({
       }
     }
 
-    if (activeFilters.dateRange !== 'All time' && invoice.dateRange !== activeFilters.dateRange) {
-      return false
+    if (activeFilters.dateRange !== 'All time') {
+      const dr = activeFilters.dateRange
+      const invDate = invoice.issueDate
+      if (!invDate) return false
+      const nowDt = new Date()
+      const todayStr = nowDt.toISOString().slice(0, 10)
+      if (dr === 'Today' && invDate !== todayStr) return false
+      if (dr === 'Last 7 days') {
+        const sevenDaysAgo = new Date(nowDt.getTime() - 7 * 86400000).toISOString().slice(0, 10)
+        if (invDate < sevenDaysAgo) return false
+      }
+      if (dr === 'This month' && !invDate.startsWith(todayStr.slice(0, 7))) return false
+      if (dr === 'Last month') {
+        const lm = new Date(nowDt.getFullYear(), nowDt.getMonth() - 1, 1)
+        const lmPrefix = `${lm.getFullYear()}-${String(lm.getMonth() + 1).padStart(2, '0')}`
+        if (!invDate.startsWith(lmPrefix)) return false
+      }
     }
 
     if (activeFilters.source !== 'All sources' && invoice.source !== activeFilters.source) {
@@ -276,6 +307,11 @@ export default function InvoicesSellInPage({
                 <FileSpreadsheet size={15} color="currentColor" />
                 <span>{lang === 'ar' ? 'تصدير الفواتير المؤكدة (إكسيل)' : 'Export Confirmed (Excel)'}</span>
               </Button>
+              {role !== 'rep' && (
+                <Button variant="secondary" onClick={() => setCreateManualOpen(true)} style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
+                  <Plus data-icon="inline-start" /> {lang === 'ar' ? 'إنشاء فاتورة يدوية' : 'Create Invoice'}
+                </Button>
+              )}
               <Button variant="primary" onClick={onAddInvoice} style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
                 <Plus data-icon="inline-start" /> {t('invoices.addNew')}
               </Button>
@@ -283,11 +319,6 @@ export default function InvoicesSellInPage({
           ) : activeTab === 'sell-in' ? (
             <Button variant="primary" onClick={() => setCreateOrderOpen(true)}>
               <Plus data-icon="inline-start" /> {t('salesOrders.createTitle')}
-            </Button>
-          ) : activeTab === 'ocr' ? (
-            <Button variant="primary" onClick={() => setOcrUploadOpen(true)}>
-              <ScanLine size={15} data-icon="inline-start" />
-              {lang === 'ar' ? 'رفع مستند للاستخراج' : 'Upload for OCR'}
             </Button>
           ) : null}
         </div>
@@ -618,6 +649,19 @@ export default function InvoicesSellInPage({
       )}
 
       {notice && !onAction && <Toast message={notice} />}
+
+      {/* Manual Invoice Creation Modal */}
+      {createManualOpen && (
+        <CreateManualInvoiceModal
+          isOpen={createManualOpen}
+          onClose={() => setCreateManualOpen(false)}
+          onCreated={() => {
+            setCreateManualOpen(false)
+            emitDataChanged('invoices', 'sell-in', 'cash-in', 'dashboard', 'reports')
+            notify(lang === 'ar' ? 'تم إنشاء مسودة الفاتورة بنجاح.' : 'Draft invoice created successfully.')
+          }}
+        />
+      )}
 
       {/* OCR Upload Modal */}
       <OcrUploadModal

@@ -39,7 +39,7 @@ export function StockDetailSheet({
     async () => {
       const [prodRes, balRes, movRes] = await Promise.allSettled([
         productService.fetchProducts({ search: productName || undefined, pageSize: 50 }),
-        inventoryClient.listBalances({ search: productName || undefined, pageSize: 200 }),
+        inventoryClient.listBalances({ search: productName || undefined, pageSize: 100 }),
         inventoryClient.listMovements({ pageSize: 100 }),
       ])
       const items = prodRes.status === 'fulfilled' ? (prodRes.value.items || []) : []
@@ -67,7 +67,9 @@ export function StockDetailSheet({
   const totalOnHand = balances.reduce((sum, b) => sum + Number(b.quantity || 0), 0)
   const totalAvailable = balances.reduce((sum, b) => sum + Number(b.available_quantity || 0), 0)
   const totalReserved = balances.reduce((sum, b) => sum + Number(b.reserved_quantity || 0), 0)
-  const price = Number((product as any)?.price || 0)
+  const totalQuarantine = balances.reduce((sum, b) => sum + Number(b.quarantine_quantity || 0), 0)
+  const totalDamaged = balances.reduce((sum, b) => sum + Number(b.damaged_quantity || 0), 0)
+  const price = Number((product as any)?.current_price ?? (product as any)?.price ?? 0)
 
   const cellStyle: CSSProperties = {
     padding: '10px 12px',
@@ -110,6 +112,16 @@ export function StockDetailSheet({
             </span>
             <strong style={{ fontSize: '16px' }}>{formatCurrency(price)}</strong>
           </div>
+          {(totalQuarantine > 0 || totalDamaged > 0) && (
+            <div style={{ flex: 1, minWidth: '140px' }}>
+              <span style={{ fontSize: '11px', color: 'var(--muted-text)', display: 'block' }}>
+                {lang === 'ar' ? 'الحجر / التالف' : 'Quarantine / Damaged'}
+              </span>
+              <strong style={{ fontSize: '14px', color: '#d97706' }}>
+                {totalQuarantine.toLocaleString()} Q / {totalDamaged.toLocaleString()} D
+              </strong>
+            </div>
+          )}
         </div>
 
         <div style={{ display: 'flex', gap: '8px', justifyContent: 'space-between', alignItems: 'center' }}>

@@ -187,6 +187,10 @@ class CreditNoteLineResponse(BaseModel):
     created_at: datetime
 
 
+class CreditNoteRejectRequest(BaseModel):
+    rejection_reason: str = Field(..., min_length=2, max_length=1000)
+
+
 class CreditNoteResponse(BaseModel):
     id: uuid.UUID
     credit_note_number: str
@@ -202,6 +206,7 @@ class CreditNoteResponse(BaseModel):
     total_amount: Decimal
     reason: str
     notes: Optional[str] = None
+    rejection_reason: Optional[str] = None
     created_by_id: uuid.UUID
     created_by_name: Optional[str] = None
     approved_by_id: Optional[uuid.UUID] = None
@@ -227,6 +232,8 @@ class DistributorReceivableSummary(BaseModel):
     distributor_id: uuid.UUID
     distributor_name: str
     distributor_code: str
+    counterparty_id: Optional[uuid.UUID] = None
+    counterparty_type: str = "distributor"
     total_invoiced_egp: Decimal
     total_credited_egp: Decimal
     net_receivable_egp: Decimal

@@ -10,6 +10,7 @@ from app.models.user import User
 from app.schemas.invoice import (
     CreditNoteCreate,
     CreditNoteListResponse,
+    CreditNoteRejectRequest,
     CreditNoteResponse,
     InvoiceAgingSummary,
     InvoiceDraftCreate,
@@ -75,6 +76,7 @@ def create_draft_invoice(
 )
 def list_invoices(
     distributor_id: Optional[uuid.UUID] = Query(None, description="Filter by distributor"),
+    hco_id: Optional[uuid.UUID] = Query(None, description="Filter by HCO"),
     order_id: Optional[uuid.UUID] = Query(None, description="Filter by order"),
     status: Optional[str] = Query(None, description="Filter by invoice status"),
     start_date: Optional[date] = Query(None, description="Filter by issue date from"),
@@ -89,6 +91,7 @@ def list_invoices(
         db=db,
         current_user=current_user,
         distributor_id=distributor_id,
+        hco_id=hco_id,
         order_id=order_id,
         status=status,
         start_date=start_date,
@@ -105,6 +108,94 @@ def list_invoices(
         "page_size": page_size,
         "total_pages": total_pages,
     }
+
+
+@router.get(
+    "/credit-notes",
+    response_model=CreditNoteListResponse,
+    summary="List credit notes / returns with filtering and pagination",
+)
+def list_credit_notes(
+    invoice_id: Optional[uuid.UUID] = Query(None, description="Filter by original invoice"),
+    distributor_id: Optional[uuid.UUID] = Query(None, description="Filter by distributor"),
+    status: Optional[str] = Query(None, description="Filter by credit note status (approved, voided)"),
+    start_date: Optional[date] = Query(None, description="Filter by issue date from"),
+    end_date: Optional[date] = Query(None, description="Filter by issue date to"),
+    search: Optional[str] = Query(None, description="Search by credit note number, invoice number, customer, or reason"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=100),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    items, total = InvoiceService.list_credit_notes(
+        db=db,
+        current_user=current_user,
+        invoice_id=invoice_id,
+        distributor_id=distributor_id,
+        status=status,
+        start_date=start_date,
+        end_date=end_date,
+        search=search,
+        page=page,
+        page_size=page_size,
+    )
+    total_pages = max(1, (total + page_size - 1) // page_size)
+    return {
+        "items": items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "total_pages": total_pages,
+    }
+
+
+@router.get(
+    "/credit-notes/{credit_note_id}",
+    response_model=CreditNoteResponse,
+    summary="Get credit note / return details",
+)
+def get_credit_note(
+    credit_note_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return InvoiceService.get_credit_note(
+        db=db, credit_note_id=credit_note_id, current_user=current_user
+    )
+
+
+@router.post(
+    "/credit-notes/{credit_note_id}/approve",
+    response_model=CreditNoteResponse,
+    summary="Approve a pending credit note (Admin only)",
+)
+def approve_credit_note(
+    credit_note_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return InvoiceService.approve_credit_note(
+        db=db, credit_note_id=credit_note_id, current_user=current_user
+    )
+
+
+@router.post(
+    "/credit-notes/{credit_note_id}/reject",
+    response_model=CreditNoteResponse,
+    summary="Reject a pending credit note (Admin only)",
+)
+def reject_credit_note(
+    credit_note_id: uuid.UUID,
+    payload: CreditNoteRejectRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return InvoiceService.reject_credit_note(
+        db=db,
+        credit_note_id=credit_note_id,
+        rejection_reason=payload.rejection_reason,
+        current_user=current_user,
+    )
 
 
 @router.get(

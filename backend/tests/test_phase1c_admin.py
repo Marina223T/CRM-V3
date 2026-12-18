@@ -1,5 +1,6 @@
 import sys
 import unittest
+from unittest.mock import patch
 import uuid
 from pathlib import Path
 
@@ -48,8 +49,11 @@ class TestPhase1CUserManagementAndPermissions(unittest.TestCase):
         # Reset rate limiter to prevent cross-test contamination
         from app.core.rate_limiter import limiter
         limiter.reset()
+        self._email_patcher = patch("app.services.admin_service.EmailService.send_invitation", return_value=None)
+        self._email_patcher.start()
 
     def tearDown(self):
+        self._email_patcher.stop()
         self.db.close()
 
     def _login(self, email: str, password: str = "Admin123!"):

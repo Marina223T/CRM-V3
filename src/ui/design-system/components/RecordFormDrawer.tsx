@@ -7,9 +7,26 @@ import { CreatableRegionCombobox } from './CreatableRegionCombobox'
 import { StandardModal } from './Modal'
 import { emitDataChanged, showErrorToast } from '@/lib/feedback/mutation-feedback'
 import { crmService } from '@/lib/crm/crm-service'
-import { productService, type ProductCategoryItem } from '@/lib/products/product-service'
+import { productService, type ProductCategoryItem, type ProductItem } from '@/lib/products/product-service'
+import { inventoryClient, warehouseClient, type WarehouseItem } from '@/lib/inventory/inventory-service'
 import { useT } from '@/lib/i18n'
 import { EGYPT_REGIONS } from '@/data/regions'
+import {
+  computeStockVariance,
+  extractStockCountBatches,
+  resolveSystemBookQuantity,
+  type StockCountBatchOption,
+} from './stock-count-helpers'
+
+import {
+  getSafeInitials,
+  resolveInitialRep,
+  getRepSelectorState,
+  type RepOption,
+} from './record-form-rep'
+
+export type { RepOption }
+export { getSafeInitials, resolveInitialRep }
 
 export interface RecordFormDrawerProps {
   title: string
@@ -18,9 +35,13 @@ export interface RecordFormDrawerProps {
   onSave: (message?: string) => void
   role?: import('@/lib/auth/types').UserRole | string
   currentUser?: { id: string; name: string; role?: string } | null
+  reps?: RepOption[]
+  repsLoading?: boolean
+  mode?: 'create' | 'edit'
+  initialRepId?: string | null
 }
 
-export const ALL_MOCK_REPS: Array<{ id: string; name: string; region?: string }> = []
+export const ALL_MOCK_REPS: RepOption[] = []
 
 export function RecordFormDrawer({
   title,
@@ -29,6 +50,10 @@ export function RecordFormDrawer({
   onSave,
   role = 'admin',
   currentUser,
+  reps,
+  repsLoading = false,
+  mode = 'create',
+  initialRepId = null,
 }: RecordFormDrawerProps) {
   const { t, lang } = useT()
   // Common states
@@ -44,26 +69,35 @@ export function RecordFormDrawer({
   const [pharmacyRegion, setPharmacyRegion] = useState(EGYPT_REGIONS[0]?.name_en || 'North region')
   const [pharmacyAddress, setPharmacyAddress] = useState('')
   const [pharmacyPhone, setPharmacyPhone] = useState('')
-  const [pharmacyClassification, setPharmacyClassification] = useState('Class A')
 
   // Stock Count Form State
-  const availableProducts: Array<{ id?: string; name: string }> = []
-  const availableWarehouses: Array<{ id?: string; name: string }> = []
+  const [availableProducts, setAvailableProducts] = useState<ProductItem[]>([])
+  const [availableWarehouses, setAvailableWarehouses] = useState<WarehouseItem[]>([])
+  const [scRefsLoading, setScRefsLoading] = useState(false)
+  const [scRefsError, setScRefsError] = useState<string | null>(null)
   const [scProduct, setScProduct] = useState('')
   const [scWarehouse, setScWarehouse] = useState('')
 
-  const derivedBatches: Array<{ batch_no: string; qty_remaining: number; expiry_date?: string }> = []
+  const [derivedBatches, setDerivedBatches] = useState<StockCountBatchOption[]>([])
+  const [scBatchesLoading, setScBatchesLoading] = useState(false)
+  const [scBatchesError, setScBatchesError] = useState<string | null>(null)
   const [scBatch, setScBatch] = useState('')
-  const scSelectedBatchObj: { batch_no: string; qty_remaining: number; expiry_date?: string } | undefined = undefined
-  const scSystemQty = 0
+  const scSystemQty = useMemo(
+    () => resolveSystemBookQuantity(derivedBatches, scBatch),
+    [derivedBatches, scBatch],
+  )
   const [scCountedQty, setScCountedQty] = useState<string>('0')
+  const scVarianceState = useMemo(
+    () => computeStockVariance(scCountedQty, scSystemQty),
+    [scCountedQty, scSystemQty],
+  )
 
   const [scReason, setScReason] = useState('Routine Cycle Count')
   const [scNotes, setScNotes] = useState('')
 
   // Reps list setup
   const repsList = useMemo(() => {
-    const list = [...ALL_MOCK_REPS]
+    const list = [...(reps ?? ALL_MOCK_REPS)]
     if (
       currentUser &&
       role === 'rep' &&
@@ -72,26 +106,20 @@ export function RecordFormDrawer({
       list.unshift({ id: currentUser.id, name: currentUser.name, region: 'Assigned region' })
     }
     return list
-  }, [currentUser, role])
+  }, [reps, currentUser, role])
 
   // Doctor Form State
-  const initialRep = useMemo(() => {
-    if (role === 'rep' && currentUser) {
-      return repsList.find((r) => r.id === currentUser.id || r.name.toLowerCase() === currentUser.name.toLowerCase()) || {
-        id: currentUser.id,
-        name: currentUser.name,
-        region: 'Assigned region',
-      }
-    }
-    return repsList[0]
-  }, [role, currentUser, repsList])
+  const initialRep = useMemo(
+    () => resolveInitialRep({ repsList, role, currentUser, mode, initialRepId }),
+    [repsList, role, currentUser, mode, initialRepId]
+  )
 
   const [docName, setDocName] = useState('')
   const [docSpecialty, setDocSpecialty] = useState('Cardiology')
   const [docRegion, setDocRegion] = useState('North region')
   const [docPhone, setDocPhone] = useState('')
   const [docClassification, setDocClassification] = useState('Class A')
-  const [selectedRep, setSelectedRep] = useState(initialRep)
+  const [selectedRep, setSelectedRep] = useState<RepOption | null>(initialRep)
   const [repDropdownOpen, setRepDropdownOpen] = useState(false)
   const [repSearchQuery, setRepSearchQuery] = useState('')
   const repDropdownRef = useRef<HTMLDivElement>(null)
@@ -121,11 +149,81 @@ export function RecordFormDrawer({
     }
   }, [isProduct])
 
+  // Load real products and authorized warehouses for Stock Count
   useEffect(() => {
-    if (role === 'rep' && initialRep) {
-      setSelectedRep(initialRep)
+    if (!isOpen || !isStockCount) return
+    let active = true
+    setScRefsLoading(true)
+    setScRefsError(null)
+    Promise.all([
+      productService.fetchProducts({ activeOnly: true, pageSize: 100 }),
+      warehouseClient.list({ activeOnly: true, pageSize: 100 }),
+    ])
+      .then(([prodRes, whRes]) => {
+        if (!active) return
+        setAvailableProducts(prodRes.items || [])
+        setAvailableWarehouses(whRes.items || [])
+      })
+      .catch((err) => {
+        if (!active) return
+        const msg = err instanceof Error ? err.message : 'Failed to load products or warehouses'
+        setScRefsError(msg)
+        setAvailableProducts([])
+        setAvailableWarehouses([])
+      })
+      .finally(() => {
+        if (active) setScRefsLoading(false)
+      })
+    return () => {
+      active = false
     }
-  }, [role, initialRep])
+  }, [isOpen, isStockCount])
+
+  // Load batches and system book quantities for the selected product + warehouse
+  useEffect(() => {
+    if (!isOpen || !isStockCount || !scProduct || !scWarehouse) {
+      setDerivedBatches([])
+      setScBatchesError(null)
+      setScBatchesLoading(false)
+      return
+    }
+    let active = true
+    setScBatchesLoading(true)
+    setScBatchesError(null)
+    inventoryClient
+      .listBalances({ productId: scProduct, warehouseId: scWarehouse, pageSize: 100 })
+      .then((res) => {
+        if (!active) return
+        setDerivedBatches(extractStockCountBatches(res.items || [], scProduct, scWarehouse))
+      })
+      .catch((err) => {
+        if (!active) return
+        const msg = err instanceof Error ? err.message : 'Failed to load batches'
+        setScBatchesError(msg)
+        setDerivedBatches([])
+      })
+      .finally(() => {
+        if (active) setScBatchesLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [isOpen, isStockCount, scProduct, scWarehouse])
+
+  useEffect(() => {
+    if (role === 'rep') {
+      setSelectedRep(initialRep)
+      return
+    }
+    if (mode === 'edit') {
+      setSelectedRep(initialRep)
+      return
+    }
+    setSelectedRep((prev) => {
+      if (!prev) return null
+      return repsList.find((r) => r.id === prev.id) ?? null
+    })
+  }, [role, mode, initialRep, repsList])
 
   // Close rep dropdown on outside click
   useEffect(() => {
@@ -149,13 +247,226 @@ export function RecordFormDrawer({
     (r.region && r.region.toLowerCase().includes(repSearchQuery.toLowerCase()))
   )
 
-  const getInitials = (name: string) => {
-    return name
-      .split(' ')
-      .map((part) => part[0])
-      .join('')
-      .slice(0, 2)
-      .toUpperCase()
+  const getInitials = (name?: string | null) => getSafeInitials(name)
+
+  const renderRepSelector = (autoAssignTitle: string) => {
+    if (role === 'rep') {
+      if (!selectedRep) {
+        return (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              padding: '8px 12px',
+              borderRadius: '8px',
+              border: '1px solid var(--border-soft)',
+              background: 'var(--surface-raised)',
+              fontSize: '13px',
+              color: 'var(--muted-text)',
+            }}
+          >
+            {lang === 'ar' ? 'لا يوجد مندوب معيّن' : 'No rep assigned'}
+          </div>
+        )
+      }
+      return (
+        <div
+          title={autoAssignTitle}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '10px',
+            padding: '8px 12px',
+            borderRadius: '8px',
+            border: '1px solid var(--border-soft)',
+            background: 'var(--surface-raised)',
+            opacity: 0.85,
+            cursor: 'not-allowed',
+          }}
+        >
+          <Avatar initials={getInitials(selectedRep?.name)} size="sm" />
+          <div style={{ display: 'flex', flexDirection: 'column' }}>
+            <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--heading-text)' }}>
+              {selectedRep.name}
+            </span>
+            <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
+              {t('salesOrders.autoAssignedYou')}
+            </span>
+          </div>
+        </div>
+      )
+    }
+
+    const repState = getRepSelectorState({
+      selectedRep,
+      repsList,
+      repsLoading,
+      mode,
+      initialRepId,
+      lang: lang === 'ar' ? 'ar' : 'en',
+    })
+
+    return (
+      <div>
+        <button
+          type="button"
+          disabled={repState.disabled}
+          onClick={() => setRepDropdownOpen((prev) => !prev)}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            width: '100%',
+            padding: '8px 12px',
+            borderRadius: '8px',
+            border: '1px solid var(--border-soft)',
+            background: 'var(--surface)',
+            cursor: repState.disabled ? 'not-allowed' : 'pointer',
+            opacity: repState.disabled ? 0.7 : 1,
+            textAlign: 'start',
+          }}
+        >
+          {selectedRep ? (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <Avatar initials={repState.initials} size="sm" />
+              <div>
+                <span style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: 'var(--heading-text)' }}>
+                  {selectedRep.name}
+                </span>
+                {selectedRep.region && (
+                  <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
+                    {selectedRep.region}
+                  </span>
+                )}
+              </div>
+            </div>
+          ) : (
+            <span style={{ fontSize: '13px', color: 'var(--muted-text)' }}>
+              {repState.displayLabel}
+            </span>
+          )}
+          <ChevronDown style={{ width: '16px', height: '16px', color: 'var(--muted-text)' }} />
+        </button>
+
+        {repDropdownOpen && !repsLoading && repsList.length > 0 && (
+          <div
+            className="panel"
+            style={{
+              position: 'absolute',
+              top: 'calc(100% + 4px)',
+              left: 0,
+              right: 0,
+              zIndex: 40,
+              padding: '8px',
+              boxShadow: 'var(--shadow-raised)',
+              borderRadius: '12px',
+              maxHeight: '260px',
+              display: 'flex',
+              flexDirection: 'column',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '6px 8px',
+                borderBottom: '1px solid var(--border-soft)',
+                marginBottom: '6px',
+              }}
+            >
+              <Search style={{ width: '14px', height: '14px', color: 'var(--muted-text)' }} />
+              <input
+                type="text"
+                placeholder="Search reps by name..."
+                value={repSearchQuery}
+                onChange={(e) => setRepSearchQuery(e.target.value)}
+                style={{
+                  border: 'none',
+                  outline: 'none',
+                  width: '100%',
+                  fontSize: '13px',
+                  background: 'transparent',
+                  color: 'var(--heading-text)',
+                }}
+                autoFocus
+              />
+            </div>
+            <div style={{ overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '2px' }}>
+              {selectedRep && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedRep(null)
+                    setRepDropdownOpen(false)
+                    setRepSearchQuery('')
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    padding: '6px 10px',
+                    borderRadius: '8px',
+                    border: 'none',
+                    background: 'transparent',
+                    cursor: 'pointer',
+                    textAlign: 'start',
+                    fontSize: '12px',
+                    color: 'var(--muted-text)',
+                  }}
+                >
+                  {lang === 'ar' ? 'بدون مندوب' : 'Clear selection (no rep)'}
+                </button>
+              )}
+              {filteredReps.length > 0 ? (
+                filteredReps.map((r) => {
+                  const isSelected = selectedRep?.id === r.id
+                  return (
+                    <button
+                      key={r.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedRep(r)
+                        setRepDropdownOpen(false)
+                        setRepSearchQuery('')
+                      }}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '10px',
+                        padding: '8px 10px',
+                        borderRadius: '8px',
+                        border: 'none',
+                        background: isSelected ? 'var(--surface-raised)' : 'transparent',
+                        cursor: 'pointer',
+                        textAlign: 'start',
+                        width: '100%',
+                      }}
+                    >
+                      <Avatar initials={getInitials(r.name)} size="sm" />
+                      <div style={{ flex: 1 }}>
+                        <span style={{ display: 'block', fontSize: '13px', fontWeight: isSelected ? 600 : 400, color: 'var(--heading-text)' }}>
+                          {r.name}
+                        </span>
+                        {r.region && (
+                          <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
+                            {r.region}
+                          </span>
+                        )}
+                      </div>
+                      {isSelected && <Check style={{ width: '14px', height: '14px', color: 'var(--ocean)' }} />}
+                    </button>
+                  )
+                })
+              ) : (
+                <div style={{ padding: '8px', fontSize: '12px', color: 'var(--muted-text)', textAlign: 'center' }}>
+                  No matching reps found
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    )
   }
 
   const validatePrice = (val: string): boolean => {
@@ -205,8 +516,8 @@ export function RecordFormDrawer({
         specialty: docSpecialty,
         classification: docClassification,
         region: docRegion,
-        repName: repToSave.name,
-        rep_id: repToSave.id,
+        repName: repToSave?.name,
+        rep_id: repToSave?.id,
         phone: docPhone.trim() || undefined,
         clientCategory: 'hcp' as const,
         hcpType: docSpecialty === 'Pharmacy' ? ('pharmacist' as const) : ('doctor' as const),
@@ -270,28 +581,22 @@ export function RecordFormDrawer({
         return
       }
 
-      if (!['Class A', 'Class B', 'Class C', 'A', 'B', 'C'].includes(pharmacyClassification.trim())) {
-        setGenericError(lang === 'ar' ? 'التصنيف مطلوب' : 'Classification is required')
-        return
-      }
-
       const repToSave = role === 'rep' && currentUser ? initialRep : selectedRep
       const newPharmacy = {
         id: `c-${Date.now()}`,
         name: pharmacyName.trim(),
         name_ar: pharmacyNameAr.trim() || undefined,
-        meta: `${pharmacyType} · ${pharmacyRegion} · ${pharmacyClassification}`,
+        meta: `${pharmacyType} · ${pharmacyRegion}`,
         status: 'Active',
         clientCategory: 'hco' as const,
         hcoType: 'pharmacy' as const,
         type: 'pharmacy' as const,
         specialty: 'Pharmacy',
-        classification: pharmacyClassification,
         region: pharmacyRegion,
         address: pharmacyAddress.trim() || undefined,
         phone: pharmacyPhone.trim() || undefined,
-        repName: repToSave.name,
-        rep_id: repToSave.id,
+        repName: repToSave?.name,
+        rep_id: repToSave?.id,
         relationshipStatus: 'Regular',
       }
 
@@ -300,7 +605,6 @@ export function RecordFormDrawer({
           name: pharmacyName.trim(),
           name_ar: pharmacyNameAr.trim() || undefined,
           hco_type: 'pharmacy',
-          classification: pharmacyClassification as any,
           region: pharmacyRegion,
           address: pharmacyAddress.trim() || undefined,
           phone: pharmacyPhone.trim() || undefined,
@@ -317,7 +621,37 @@ export function RecordFormDrawer({
     }
 
     if (isStockCount) {
-      setGenericError(lang === 'ar' ? 'استخدم صفحة المخزون لتسجيل التسويات المخزنية' : 'Use the Stock page to record inventory adjustments.')
+      if (!scProduct) {
+        setGenericError(lang === 'ar' ? 'يرجى اختيار المنتج' : 'Please select a product.')
+        return
+      }
+      if (!scWarehouse) {
+        setGenericError(lang === 'ar' ? 'يرجى اختيار المخزن' : 'Please select a warehouse.')
+        return
+      }
+      if (!scBatch) {
+        setGenericError(lang === 'ar' ? 'يرجى اختيار التشغيلة' : 'Please select a batch.')
+        return
+      }
+      if (!scVarianceState.valid) {
+        setGenericError(lang === 'ar' ? 'يرجى إدخال كمية جرد صحيحة (0 أو أكثر)' : 'Please enter a valid physical counted quantity (0 or greater).')
+        return
+      }
+      try {
+        await inventoryClient.adjustStock({
+          productId: scProduct,
+          warehouseId: scWarehouse,
+          batchId: scBatch,
+          newQuantity: scVarianceState.countedQty,
+          reason: scReason,
+          notes: scNotes.trim() || undefined,
+        })
+        emitDataChanged('stock', 'warehouses', 'products', 'dashboard')
+        onSave(lang === 'ar' ? 'تم تسجيل تسوية الجرد بنجاح' : 'Stock count adjustment recorded successfully')
+      } catch (err) {
+        const msg = showErrorToast(err, 'Failed to record stock count')
+        setGenericError(msg)
+      }
       return
     }
 
@@ -396,165 +730,9 @@ export function RecordFormDrawer({
             {/* Searchable Select for Assign Rep */}
             <div style={{ position: 'relative' }} ref={repDropdownRef}>
               <label style={{ display: 'block', marginBottom: '6px' }}>
-                Assign rep *
+                Assign rep (optional)
               </label>
-
-              {role === 'rep' ? (
-                // Rep role: Auto-assigned, disabled
-                <div
-                  title="A rep creating a doctor gets auto-assigned"
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '10px',
-                    padding: '8px 12px',
-                    borderRadius: '8px',
-                    border: '1px solid var(--border-soft)',
-                    background: 'var(--surface-raised)',
-                    opacity: 0.8,
-                    cursor: 'not-allowed',
-                  }}
-                >
-                  <Avatar initials={getInitials(selectedRep.name)} size="sm" />
-                  <div style={{ display: 'flex', flexDirection: 'column' }}>
-                    <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--heading-text)' }}>
-                      {selectedRep.name}
-                    </span>
-                    <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
-                      {t('salesOrders.autoAssignedYou')}
-                    </span>
-                  </div>
-                </div>
-              ) : (
-                // Admin role: Searchable dropdown
-                <div>
-                  <button
-                    type="button"
-                    onClick={() => setRepDropdownOpen((prev) => !prev)}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      width: '100%',
-                      padding: '8px 12px',
-                      borderRadius: '8px',
-                      border: '1px solid var(--border-soft)',
-                      background: 'var(--surface)',
-                      cursor: 'pointer',
-                      textAlign: 'start',
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                      <Avatar initials={getInitials(selectedRep.name)} size="sm" />
-                      <div>
-                        <span style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: 'var(--heading-text)' }}>
-                          {selectedRep.name}
-                        </span>
-                        {selectedRep.region && (
-                          <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
-                            {selectedRep.region}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    <ChevronDown style={{ width: '16px', height: '16px', color: 'var(--muted-text)' }} />
-                  </button>
-
-                  {repDropdownOpen && (
-                    <div
-                      className="panel"
-                      style={{
-                        position: 'absolute',
-                        top: 'calc(100% + 4px)',
-                        left: 0,
-                        right: 0,
-                        zIndex: 40,
-                        padding: '8px',
-                        boxShadow: 'var(--shadow-raised)',
-                        borderRadius: '12px',
-                        maxHeight: '260px',
-                        display: 'flex',
-                        flexDirection: 'column',
-                      }}
-                    >
-                      <div
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '6px',
-                          padding: '6px 8px',
-                          borderBottom: '1px solid var(--border-soft)',
-                          marginBottom: '6px',
-                        }}
-                      >
-                        <Search style={{ width: '14px', height: '14px', color: 'var(--muted-text)' }} />
-                        <input
-                          type="text"
-                          placeholder="Search reps by name..."
-                          value={repSearchQuery}
-                          onChange={(e) => setRepSearchQuery(e.target.value)}
-                          style={{
-                            border: 'none',
-                            outline: 'none',
-                            width: '100%',
-                            fontSize: '13px',
-                            background: 'transparent',
-                            color: 'var(--heading-text)',
-                          }}
-                          autoFocus
-                        />
-                      </div>
-                      <div style={{ overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                        {filteredReps.length > 0 ? (
-                          filteredReps.map((r) => {
-                            const isSelected = selectedRep.id === r.id
-                            return (
-                              <button
-                                key={r.id}
-                                type="button"
-                                onClick={() => {
-                                  setSelectedRep(r)
-                                  setRepDropdownOpen(false)
-                                  setRepSearchQuery('')
-                                }}
-                                style={{
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  gap: '10px',
-                                  padding: '8px 10px',
-                                  borderRadius: '8px',
-                                  border: 'none',
-                                  background: isSelected ? 'var(--surface-raised)' : 'transparent',
-                                  cursor: 'pointer',
-                                  textAlign: 'start',
-                                  width: '100%',
-                                }}
-                              >
-                                <Avatar initials={getInitials(r.name)} size="sm" />
-                                <div style={{ flex: 1 }}>
-                                  <span style={{ display: 'block', fontSize: '13px', fontWeight: isSelected ? 600 : 400, color: 'var(--heading-text)' }}>
-                                    {r.name}
-                                  </span>
-                                  {r.region && (
-                                    <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
-                                      {r.region}
-                                    </span>
-                                  )}
-                                </div>
-                                {isSelected && <Check style={{ width: '14px', height: '14px', color: 'var(--ocean)' }} />}
-                              </button>
-                            )
-                          })
-                        ) : (
-                          <div style={{ padding: '8px', fontSize: '12px', color: 'var(--muted-text)', textAlign: 'center' }}>
-                            No matching reps found
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
+              {renderRepSelector('A rep creating a doctor gets auto-assigned')}
             </div>
 
             <label className="full">
@@ -712,15 +890,6 @@ export function RecordFormDrawer({
             </label>
 
             <label>
-              Classification *
-              <select value={pharmacyClassification} onChange={(e) => setPharmacyClassification(e.target.value)}>
-                <option>Class A</option>
-                <option>Class B</option>
-                <option>Class C</option>
-              </select>
-            </label>
-
-            <label>
               Region
               <CreatableRegionCombobox
                 value={pharmacyRegion}
@@ -750,59 +919,9 @@ export function RecordFormDrawer({
             {/* Rep selector for Pharmacy */}
             <div className="full" style={{ position: 'relative' }} ref={repDropdownRef}>
               <label style={{ display: 'block', marginBottom: '6px' }}>
-                Account Representative *
+                Account Representative (optional)
               </label>
-
-              {role === 'rep' ? (
-                <div
-                  title="Auto-assigned to your account"
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '10px',
-                    padding: '8px 12px',
-                    borderRadius: '8px',
-                    border: '1px solid var(--border-soft)',
-                    background: 'var(--surface-raised)',
-                    opacity: 0.85,
-                  }}
-                >
-                  <Avatar initials={getInitials(selectedRep.name)} size="sm" />
-                  <div style={{ display: 'flex', flexDirection: 'column' }}>
-                    <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--heading-text)' }}>
-                      {selectedRep.name}
-                    </span>
-                    <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
-                      {t('salesOrders.autoAssignedYou')}
-                    </span>
-                  </div>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setRepDropdownOpen((prev) => !prev)}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    width: '100%',
-                    padding: '8px 12px',
-                    borderRadius: '8px',
-                    border: '1px solid var(--border-soft)',
-                    background: 'var(--surface)',
-                    cursor: 'pointer',
-                    textAlign: 'start',
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                    <Avatar initials={getInitials(selectedRep.name)} size="sm" />
-                    <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--heading-text)' }}>
-                      {selectedRep.name} ({selectedRep.region})
-                    </span>
-                  </div>
-                  <ChevronDown style={{ width: '16px', height: '16px', color: 'var(--muted-text)' }} />
-                </button>
-              )}
+              {renderRepSelector('Auto-assigned to your account')}
             </div>
           </div>
         )}
@@ -810,34 +929,86 @@ export function RecordFormDrawer({
         {/* 4. Stock Count Audit Form */}
         {isStockCount && (
           <div className="form-grid">
+            {scRefsError && (
+              <div className="full">
+                <FieldError message={scRefsError} />
+              </div>
+            )}
             <label>
               Product *
-              <select value={scProduct} onChange={(e) => setScProduct(e.target.value)}>
+              <select
+                data-testid="stock-count-product-select"
+                value={scProduct}
+                disabled={scRefsLoading}
+                onChange={(e) => {
+                  setScProduct(e.target.value)
+                  setScBatch('')
+                }}
+              >
+                <option value="">
+                  {scRefsLoading
+                    ? (lang === 'ar' ? 'جاري تحميل المنتجات...' : 'Loading products...')
+                    : availableProducts.length === 0
+                      ? (lang === 'ar' ? 'لا توجد منتجات نشطة' : 'No active products found')
+                      : (lang === 'ar' ? 'اختر المنتج...' : 'Select product...')}
+                </option>
                 {availableProducts.map((p) => (
-                  <option key={p.name} value={p.name}>{p.name}</option>
+                  <option key={p.id} value={p.id}>
+                    {p.code ? `${p.code} — ${p.name}` : p.name}
+                  </option>
                 ))}
               </select>
             </label>
 
             <label>
               Warehouse / Hub *
-              <select value={scWarehouse} onChange={(e) => setScWarehouse(e.target.value)}>
+              <select
+                data-testid="stock-count-warehouse-select"
+                value={scWarehouse}
+                disabled={scRefsLoading}
+                onChange={(e) => {
+                  setScWarehouse(e.target.value)
+                  setScBatch('')
+                }}
+              >
+                <option value="">
+                  {scRefsLoading
+                    ? (lang === 'ar' ? 'جاري تحميل المخازن...' : 'Loading warehouses...')
+                    : availableWarehouses.length === 0
+                      ? (lang === 'ar' ? 'لا توجد مخازن متاحة' : 'No authorized warehouses found')
+                      : (lang === 'ar' ? 'اختر المخزن...' : 'Select warehouse...')}
+                </option>
                 {availableWarehouses.map((w) => (
-                  <option key={w.id} value={w.name}>{w.name}</option>
+                  <option key={w.id} value={w.id}>
+                    {w.code ? `${w.code} — ${w.name}` : w.name}
+                  </option>
                 ))}
-                <option value="Field Rep Custody">Field Rep Custody</option>
               </select>
             </label>
 
             <label>
               Batch Number *
-              <select value={scBatch} onChange={(e) => setScBatch(e.target.value)}>
-                {derivedBatches.length > 0 ? (
-                  derivedBatches.map((b) => (
-                    <option key={b.batch_no} value={b.batch_no}>
-                      {b.batch_no} (Exp: {b.expiry_date} · Current: {b.qty_remaining} units)
-                    </option>
-                  ))
+              <select
+                data-testid="stock-count-batch-select"
+                value={scBatch}
+                disabled={!scProduct || !scWarehouse || scBatchesLoading}
+                onChange={(e) => setScBatch(e.target.value)}
+              >
+                {!scProduct || !scWarehouse ? (
+                  <option value="">{lang === 'ar' ? 'اختر المنتج والمخزن أولاً...' : 'Select product and warehouse first...'}</option>
+                ) : scBatchesLoading ? (
+                  <option value="">{lang === 'ar' ? 'جاري تحميل التشغيلات...' : 'Loading batches...'}</option>
+                ) : scBatchesError ? (
+                  <option value="">{scBatchesError}</option>
+                ) : derivedBatches.length > 0 ? (
+                  <>
+                    <option value="">{lang === 'ar' ? 'اختر التشغيلة...' : 'Select batch...'}</option>
+                    {derivedBatches.map((b) => (
+                      <option key={b.batchId} value={b.batchId}>
+                        {b.batchNumber} (Exp: {b.expiryDate || '—'} · Current: {b.quantity} units)
+                      </option>
+                    ))}
+                  </>
                 ) : (
                   <option value="">No active batches found</option>
                 )}
@@ -890,12 +1061,16 @@ export function RecordFormDrawer({
             </div>
 
             {/* Live Variance Calculation Badge */}
-            <div className="full" style={{ padding: '10px 14px', borderRadius: '8px', background: Number(scCountedQty) === scSystemQty ? 'var(--green-bg, rgba(16, 185, 129, 0.1))' : 'var(--amber-bg, rgba(245, 158, 11, 0.1))', border: `1px solid ${Number(scCountedQty) === scSystemQty ? 'var(--green, rgba(16, 185, 129, 0.25))' : 'var(--amber, rgba(245, 158, 11, 0.25))'}`, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <span style={{ fontSize: '12px', fontWeight: 600, color: Number(scCountedQty) === scSystemQty ? 'var(--green-text, #059669)' : 'var(--amber-text, #d97706)' }}>
-                {Number(scCountedQty) === scSystemQty ? 'Counts Match: No variance adjustment needed' : `Discrepancy: ${Number(scCountedQty) - scSystemQty > 0 ? '+' : ''}${Number(scCountedQty) - scSystemQty} units adjustment will be applied`}
+            <div className="full" style={{ padding: '10px 14px', borderRadius: '8px', background: scVarianceState.variance === 0 ? 'var(--green-bg, rgba(16, 185, 129, 0.1))' : 'var(--amber-bg, rgba(245, 158, 11, 0.1))', border: `1px solid ${scVarianceState.variance === 0 ? 'var(--green, rgba(16, 185, 129, 0.25))' : 'var(--amber, rgba(245, 158, 11, 0.25))'}`, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <span style={{ fontSize: '12px', fontWeight: 600, color: scVarianceState.variance === 0 ? 'var(--green-text, #059669)' : 'var(--amber-text, #d97706)' }}>
+                {!scVarianceState.valid
+                  ? 'Enter a valid physical quantity (0 or greater)'
+                  : scVarianceState.variance === 0
+                    ? 'Counts Match: No variance adjustment needed'
+                    : `Discrepancy: ${scVarianceState.variance > 0 ? '+' : ''}${scVarianceState.variance} units adjustment will be applied`}
               </span>
-              <span style={{ fontSize: '13px', fontWeight: 800, color: Number(scCountedQty) === scSystemQty ? 'var(--green-text, #059669)' : 'var(--amber-text, #d97706)' }}>
-                Variance: {Number(scCountedQty) - scSystemQty > 0 ? '+' : ''}{Number(scCountedQty) - scSystemQty}
+              <span style={{ fontSize: '13px', fontWeight: 800, color: scVarianceState.variance === 0 ? 'var(--green-text, #059669)' : 'var(--amber-text, #d97706)' }}>
+                Variance: {scVarianceState.variance > 0 ? '+' : ''}{scVarianceState.variance}
               </span>
             </div>
 

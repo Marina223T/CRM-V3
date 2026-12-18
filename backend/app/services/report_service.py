@@ -56,6 +56,7 @@ from app.schemas.report import (
     InventoryKPIs,
     InventoryReportResponse,
     InvoiceReportItem,
+    InvoicedSalesItem,
     ProductSalesAgg,
     ProductSampleAgg,
     QuotaConsumptionItem,
@@ -213,7 +214,10 @@ def get_sales_distribution_report(
     if params.start_date:
         q = q.where(SellInDispatch.dispatch_date >= params.start_date)
     if params.end_date:
-        q = q.where(SellInDispatch.dispatch_date <= params.end_date)
+        end_dt = params.end_date
+        if end_dt.hour == 0 and end_dt.minute == 0 and end_dt.second == 0:
+            end_dt = end_dt.replace(hour=23, minute=59, second=59, microsecond=999999)
+        q = q.where(SellInDispatch.dispatch_date <= end_dt)
 
     rows = db.execute(q).all()
 
@@ -334,6 +338,76 @@ def get_sales_distribution_report(
     if total_ordered_qty > 0:
         fulfillment_rate = (total_delivered_qty / total_ordered_qty) * Decimal("100")
 
+    # Separate issued-invoice sales view (includes HCO + Distributor + standalone OCR invoices)
+    from app.models.hco import HCO
+    from app.models.invoice import Invoice, InvoiceLine
+
+    inv_q = (
+        select(
+            Invoice,
+            InvoiceLine,
+            func.coalesce(Distributor.name, HCO.name, Invoice.customer_name, "Customer").label("counterparty_name"),
+            Product.name.label("catalog_product_name"),
+        )
+        .select_from(Invoice)
+        .join(InvoiceLine, InvoiceLine.invoice_id == Invoice.id)
+        .outerjoin(Distributor, Distributor.id == Invoice.distributor_id)
+        .outerjoin(HCO, HCO.id == Invoice.hco_id)
+        .outerjoin(Product, Product.id == InvoiceLine.product_id)
+        .where(Invoice.status.notin_(["draft", "voided"]))
+    )
+    if params.distributor_id:
+        inv_q = inv_q.where(Invoice.distributor_id == params.distributor_id)
+    if params.hco_id:
+        inv_q = inv_q.where(Invoice.hco_id == params.hco_id)
+    if params.product_id:
+        inv_q = inv_q.where(InvoiceLine.product_id == params.product_id)
+    if params.start_date:
+        inv_q = inv_q.where(Invoice.issue_date >= params.start_date.date())
+    if params.end_date:
+        inv_q = inv_q.where(Invoice.issue_date <= params.end_date.date())
+    if allowed_rep_ids is not None:
+        inv_q = inv_q.where(
+            or_(
+                Invoice.employee_id.in_(allowed_rep_ids),
+                Invoice.created_by_id.in_(allowed_rep_ids),
+            )
+        )
+
+    inv_rows = db.execute(inv_q).all()
+    invoiced_items: List[InvoicedSalesItem] = []
+    invoiced_total_egp = Decimal("0.00")
+    standalone_invoiced_egp = Decimal("0.00")
+    invoiced_qty = Decimal("0.00")
+    seen_inv_ids = set()
+
+    for inv, inv_line, cp_name, cat_prod_name in inv_rows:
+        qty = Decimal(str(inv_line.invoiced_quantity or 0)) - Decimal(str(inv_line.credited_quantity or 0))
+        net_line = Decimal(str(inv_line.line_total or 0)) - Decimal(str(inv_line.credited_amount or 0))
+        invoiced_qty += qty
+        if inv.id not in seen_inv_ids:
+            seen_inv_ids.add(inv.id)
+            inv_net = Decimal(str(inv.total_amount or 0)) - Decimal(str(inv.credited_amount or 0))
+            invoiced_total_egp += inv_net
+            if inv.order_id is None:
+                standalone_invoiced_egp += inv_net
+
+        cp_type = "distributor" if inv.distributor_id else ("hco" if inv.hco_id else "customer")
+        invoiced_items.append(
+            InvoicedSalesItem(
+                invoice_id=inv.id,
+                invoice_number=inv.invoice_number,
+                issue_date=inv.issue_date,
+                counterparty_name=cp_name or "Customer",
+                counterparty_type=cp_type,
+                product_name=cat_prod_name or inv_line.product_name,
+                quantity=qty,
+                net_amount_egp=net_line,
+                status=inv.status,
+                is_order_linked=inv.order_id is not None,
+            )
+        )
+
     kpis = SalesDistributionKPIs(
         total_ordered_amount_egp=total_ordered_amount,
         total_delivered_amount_egp=total_delivered_amount,
@@ -352,6 +426,11 @@ def get_sales_distribution_report(
         items=items,
         by_product=[ProductSalesAgg(**p) for p in prod_map.values()],
         by_distributor=[DistributorSalesAgg(**d) for d in dist_map.values()],
+        invoiced_total_egp=invoiced_total_egp,
+        invoiced_qty=invoiced_qty,
+        invoiced_count=len(seen_inv_ids),
+        standalone_invoiced_egp=standalone_invoiced_egp,
+        invoiced_items=invoiced_items,
         generated_at=datetime.now(timezone.utc),
         filters_applied=params.model_dump(exclude_none=True),
     )
@@ -760,14 +839,17 @@ def get_financial_report(
         .subquery()
     )
 
-    # Invoices query
+    from app.models.hco import HCO
+
+    # Invoices query — outerjoin both Distributor and HCO so HCO invoices are never dropped
     q = (
         select(
             Invoice,
-            Distributor.name.label("distributor_name"),
+            func.coalesce(Distributor.name, HCO.name, Invoice.customer_name, "Customer").label("counterparty_name"),
             func.coalesce(paid_subq.c.paid_total, Decimal("0.00")).label("paid_amount"),
         )
-        .join(Distributor, Distributor.id == Invoice.distributor_id)
+        .outerjoin(Distributor, Distributor.id == Invoice.distributor_id)
+        .outerjoin(HCO, HCO.id == Invoice.hco_id)
         .outerjoin(paid_subq, paid_subq.c.invoice_id == Invoice.id)
         .where(Invoice.status.notin_(["draft", "voided"]))  # Exclude draft and voided
     )
@@ -795,9 +877,9 @@ def get_financial_report(
 
     today = date.today()
     invoices_list: List[InvoiceReportItem] = []
-    dist_map: Dict[uuid.UUID, Dict[str, Any]] = {}
+    dist_map: Dict[Tuple[str, uuid.UUID], Dict[str, Any]] = {}
 
-    for inv, dist_name, paid_val in rows:
+    for inv, cp_name, paid_val in rows:
         tot = inv.total_amount
         cred = inv.credited_amount
         paid = Decimal(str(paid_val or 0))
@@ -823,12 +905,27 @@ def get_financial_report(
             else:
                 aging_90_plus += rem
 
+        if inv.distributor_id is not None:
+            cp_type = "distributor"
+            cp_id = inv.distributor_id
+        elif inv.hco_id is not None:
+            cp_type = "hco"
+            cp_id = inv.hco_id
+        else:
+            cp_type = "customer"
+            cp_id = inv.id
+
+        resolved_name = cp_name or "Customer"
+
         invoices_list.append(
             InvoiceReportItem(
                 id=inv.id,
                 invoice_number=inv.invoice_number,
                 order_number=inv.order_number or inv.invoice_number,
-                distributor_name=dist_name,
+                distributor_name=resolved_name,
+                counterparty_id=cp_id if cp_type in ("distributor", "hco") else None,
+                counterparty_type=cp_type,
+                counterparty_name=resolved_name,
                 issue_date=inv.issue_date,
                 supply_date=inv.supply_date or inv.issue_date,
                 due_date=inv.due_date,
@@ -841,23 +938,25 @@ def get_financial_report(
             )
         )
 
-        did = inv.distributor_id
-        if did not in dist_map:
-            dist_map[did] = {
-                "distributor_id": did,
-                "distributor_name": dist_name,
+        agg_key = (cp_type, cp_id)
+        if agg_key not in dist_map:
+            dist_map[agg_key] = {
+                "distributor_id": cp_id if cp_type in ("distributor", "hco") else None,
+                "distributor_name": resolved_name,
+                "counterparty_id": cp_id if cp_type in ("distributor", "hco") else None,
+                "counterparty_type": cp_type,
                 "total_invoiced": Decimal("0.00"),
                 "total_credited": Decimal("0.00"),
                 "total_paid": Decimal("0.00"),
                 "remaining_receivable": Decimal("0.00"),
                 "overdue_balance": Decimal("0.00"),
             }
-        dist_map[did]["total_invoiced"] += tot
-        dist_map[did]["total_credited"] += cred
-        dist_map[did]["total_paid"] += paid
-        dist_map[did]["remaining_receivable"] += rem
+        dist_map[agg_key]["total_invoiced"] += tot
+        dist_map[agg_key]["total_credited"] += cred
+        dist_map[agg_key]["total_paid"] += paid
+        dist_map[agg_key]["remaining_receivable"] += rem
         if days_over > 0:
-            dist_map[did]["overdue_balance"] += rem
+            dist_map[agg_key]["overdue_balance"] += rem
 
     collection_rate = None
     net_receivable_target = total_invoiced - total_credited

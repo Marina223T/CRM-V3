@@ -23,13 +23,21 @@ from app.models.product import Product
 from app.models.product_packaging import ProductPackaging
 from app.models.product_price import ProductPrice
 from app.models.warehouse import Warehouse, WarehouseUserAssignment
-from app.models.inventory import Batch, StockBalance, StockMovement, WarehouseTransfer
+from app.models.inventory import (
+    Batch,
+    RepStockAllocation,
+    RepStockBalance,
+    StockBalance,
+    StockMovement,
+    WarehouseTransfer,
+)
 from app.models.visit import Visit, VisitProduct, SampleTransaction, SampleQuotaPolicy, SampleQuotaOverride
 from app.models.visit_plan import VisitPlan, VisitPlanItem
 from app.models.budget import Budget, BudgetExpense
 from app.models.sell_out import Distributor, DistributorWarehouse, SellOutTransaction, SellOutLine
 from app.models.sell_in import SellInOrder, SellInOrderLine, SellInDispatch, SellInDispatchLine
 from app.models.invoice import Invoice, InvoiceLine, InvoiceDeliveryAllocation, CreditNote, CreditNoteLine
+from app.models.returns import ReturnRequest, ReturnRequestLine, ReturnReceipt, ReturnReceiptLine
 from app.models.cash_in import CashReceipt, CashReceiptAllocation
 from app.models.target import Target, TargetAuditLog
 from app.models.report import ReportExportLog
@@ -38,8 +46,8 @@ from app.models.ocr_document import (
     InvoiceDocumentLine,
     OCRProcessingJob,
     InvoiceDocumentReviewLog,
-    TelegramAccountLink,
 )
+from app.models.notification import Notification, NotificationPreference
 
 __all__ = [
     "User",
@@ -64,6 +72,8 @@ __all__ = [
     "Warehouse",
     "WarehouseUserAssignment",
     "Batch",
+    "RepStockBalance",
+    "RepStockAllocation",
     "StockBalance",
     "StockMovement",
     "WarehouseTransfer",
@@ -94,11 +104,12 @@ __all__ = [
     "InvoiceDocumentLine",
     "OCRProcessingJob",
     "InvoiceDocumentReviewLog",
-    "TelegramAccountLink",
     "VisitPlan",
     "VisitPlanItem",
     "Budget",
     "BudgetExpense",
+    "Notification",
+    "NotificationPreference",
     "ALL_STANDARD_PAGES",
     "ALL_ADMIN_PAGES",
     "ALL_PAGES",

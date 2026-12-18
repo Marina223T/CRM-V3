@@ -173,7 +173,8 @@ export interface SampleTransactionItem {
 export interface SampleDistributePayload {
   hcp_id: string
   product_id: string
-  warehouse_id: string
+  warehouse_id?: string | null
+  rep_id?: string | null
   batch_id?: string | null
   packaging_id?: string | null
   package_quantity: number

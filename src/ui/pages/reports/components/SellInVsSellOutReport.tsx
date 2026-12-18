@@ -1,10 +1,11 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { AlertTriangle, TrendingUp, ShoppingBag, ArrowDownLeft } from 'lucide-react'
 import { useT } from '@/lib/i18n'
+import { useLiveRefresh } from '@/lib/hooks/use-live-resource'
 import { reportsApi, type SalesDistributionReport } from '@/lib/reports/reports-service'
-import type { ReportFiltersState } from './ReportFilters'
+import { buildReportApiParams, type ReportFiltersState } from './ReportFilters'
 
 export interface SellInVsSellOutReportProps {
   filters: ReportFiltersState
@@ -16,30 +17,26 @@ export function SellInVsSellOutReport({ filters }: SellInVsSellOutReportProps) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
-  useEffect(() => {
-    let cancelled = false
+  const loadReport = useCallback(async () => {
     setLoading(true)
     setError(null)
-
-    reportsApi
-      .getSalesDistribution({})
-      .then((res) => {
-        if (!cancelled) {
-          setData(res)
-          setLoading(false)
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : String(err))
-          setLoading(false)
-        }
-      })
-
-    return () => {
-      cancelled = true
+    try {
+      const res = await reportsApi.getSalesDistribution(buildReportApiParams(filters))
+      setData(res)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setLoading(false)
     }
   }, [filters])
+
+  useEffect(() => {
+    void loadReport()
+  }, [loadReport])
+
+  useLiveRefresh(['invoices', 'sell-in', 'sell-out', 'reports'], () => {
+    void loadReport()
+  })
 
   if (loading) {
     return (
@@ -163,6 +160,47 @@ export function SellInVsSellOutReport({ filters }: SellInVsSellOutReportProps) {
           </table>
         </div>
       </div>
+
+      {/* Issued Invoices Sales (Distributor + HCO / Standalone OCR) */}
+      {(data?.invoiced_items?.length ?? 0) > 0 && (
+        <div className="panel" style={{ padding: '24px', borderRadius: '20px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--card-bg, #fff)' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '8px' }}>
+            <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 700, color: 'var(--heading-text)' }}>
+              {lang === 'ar' ? 'المبيعات المفوترة المعتمدة (شاملة الصيدليات والموزعين)' : 'Issued Invoice Sales (Distributor & HCO)'}
+            </h3>
+            <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--sky, #0284c7)' }}>
+              {lang === 'ar' ? 'الإجمالي:' : 'Total:'} EGP {parseFloat(data?.invoiced_total_egp || '0').toLocaleString()} ({data?.invoiced_count ?? 0})
+            </span>
+          </div>
+          <div style={{ overflowX: 'auto' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
+              <thead>
+                <tr style={{ borderBottom: '1px solid var(--border-subtle, #e2e8f0)', color: 'var(--muted-text)', textAlign: 'start' }}>
+                  <th style={{ padding: '10px 12px', fontWeight: 600 }}>{lang === 'ar' ? 'الفاتورة' : 'Invoice #'}</th>
+                  <th style={{ padding: '10px 12px', fontWeight: 600 }}>{lang === 'ar' ? 'العميل' : 'Customer'}</th>
+                  <th style={{ padding: '10px 12px', fontWeight: 600 }}>{lang === 'ar' ? 'الصنف' : 'Product'}</th>
+                  <th style={{ padding: '10px 12px', fontWeight: 600, textAlign: 'end' }}>{lang === 'ar' ? 'الكمية' : 'Qty'}</th>
+                  <th style={{ padding: '10px 12px', fontWeight: 600, textAlign: 'end' }}>{lang === 'ar' ? 'الصافي (ج.م)' : 'Net (EGP)'}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data?.invoiced_items?.map((item, idx) => (
+                  <tr key={`${item.invoice_id}-${idx}`} style={{ borderBottom: '1px solid var(--border-subtle, #f1f5f9)' }}>
+                    <td style={{ padding: '10px 12px', fontWeight: 600 }}>{item.invoice_number}</td>
+                    <td style={{ padding: '10px 12px' }}>
+                      {item.counterparty_name}{' '}
+                      <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>[{item.counterparty_type.toUpperCase()}]</span>
+                    </td>
+                    <td style={{ padding: '10px 12px' }}>{item.product_name || '—'}</td>
+                    <td style={{ padding: '10px 12px', textAlign: 'end' }}>{parseFloat(item.quantity).toLocaleString()}</td>
+                    <td style={{ padding: '10px 12px', textAlign: 'end', fontWeight: 700 }}>{parseFloat(item.net_amount_egp).toLocaleString()}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

@@ -1,0 +1,30 @@
+{
+  "document": "Bedaya Pharm invoice 139916",
+  "supplier_name": "بدايه فارم لتجارة الادويه",
+  "supplier_uses_invoice_number_as_order_number": true,
+  "order_number": "139916",
+  "invoice_number": "139916",
+  "supply_date": "2026-11-04",
+  "customer_name": "شركه نافيجين",
+  "currency": "EGP",
+  "subtotal": "725.00",
+  "discount_total": "181.25",
+  "total_amount": "543.75",
+  "previous_account_balance": "-9923.35",
+  "current_account_balance": "-9379.60",
+  "lines": [
+    {
+      "line_number": 1,
+      "location": "Z21T",
+      "product_name": "تريبسيزيم اقراص باكو 25",
+      "quantity": "5",
+      "unit_price": "145.00",
+      "discount_percent": "25",
+      "discount_amount": "181.25",
+      "line_subtotal": "725.00",
+      "line_total": "543.75",
+      "batch_number": "AAAAAA",
+      "expiry_date": "2027-01-01"
+    }
+  ]
+}

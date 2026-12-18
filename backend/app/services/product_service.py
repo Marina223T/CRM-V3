@@ -281,7 +281,8 @@ class ProductService:
                 or_(
                     func.lower(Product.code).like(term),
                     func.lower(Product.name).like(term),
-                    func.lower(Product.generic_name).like(term),
+                    func.lower(func.coalesce(Product.name_ar, "")).like(term),
+                    func.lower(func.coalesce(Product.generic_name, "")).like(term),
                 )
             )
 

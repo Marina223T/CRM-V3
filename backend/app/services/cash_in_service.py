@@ -675,6 +675,8 @@ class CashInService:
         db: Session,
         current_user: User,
     ) -> Dict[str, Any]:
+        from app.models.hco import HCO
+
         if current_user.role == "marketing_manager":
             return {"items": [], "total": 0}
 
@@ -682,36 +684,27 @@ class CashInService:
 
         dist_q = db.query(Distributor)
         if accessible is not None:
-            if not accessible:
-                return {"items": [], "total": 0}
-            dist_q = dist_q.filter(Distributor.id.in_(accessible))
+            dist_q = dist_q.filter(Distributor.id.in_(accessible)) if accessible else dist_q.filter(False)
 
         distributors = dist_q.order_by(Distributor.name.asc()).all()
         today = date.today()
         items = []
         for dist in distributors:
             balances = FinancialReconciliationService.get_distributor_balances(db, dist.id)
-            total_invoiced = balances["total_invoiced"]
-            total_credited = balances["total_credited"]
-            paid_total = balances["total_paid"]
-            outstanding = balances["outstanding"]
-
             invoices = (
                 db.query(Invoice)
                 .filter(
                     Invoice.distributor_id == dist.id,
-                    Invoice.status.in_(["issued", "partially_credited", "partially_paid", "fully_paid", "fully_credited"]),
+                    Invoice.status.in_(["issued", "partially_credited", "partially_paid"]),
+                    Invoice.remaining_receivable > Decimal("0.00"),
                 )
                 .all()
             )
-
             overdue = sum(
                 inv.remaining_receivable
                 for inv in invoices
-                if inv.remaining_receivable > Decimal("0.00")
-                and inv.due_date and inv.due_date < today
+                if inv.due_date and inv.due_date < today
             )
-
             receipt_count = (
                 db.query(func.count(CashReceipt.id))
                 .filter(
@@ -724,12 +717,73 @@ class CashInService:
             items.append({
                 "distributor_id": str(dist.id),
                 "distributor_name": dist.name,
-                "total_invoiced": total_invoiced,
-                "total_credited": total_credited,
-                "total_paid": paid_total,
-                "outstanding": outstanding,
+                "counterparty_id": str(dist.id),
+                "counterparty_type": "distributor",
+                "eligible_invoices_count": len(invoices),
+                "total_invoiced": balances["total_invoiced"],
+                "total_credited": balances["total_credited"],
+                "total_paid": balances["total_paid"],
+                "outstanding": balances["outstanding"],
                 "overdue": overdue,
                 "receipt_count": receipt_count,
             })
+
+        # Also include HCO counterparties that have non-draft/non-voided invoices or cash receipts
+        hco_ids_from_inv = {
+            r[0]
+            for r in db.query(Invoice.hco_id)
+            .filter(Invoice.hco_id.is_not(None), Invoice.status.notin_(["draft", "voided"]))
+            .distinct()
+            .all()
+        }
+        hco_ids_from_rcp = {
+            r[0]
+            for r in db.query(CashReceipt.hco_id)
+            .filter(CashReceipt.hco_id.is_not(None), CashReceipt.status == "confirmed")
+            .distinct()
+            .all()
+        }
+        hco_ids = hco_ids_from_inv | hco_ids_from_rcp
+        if hco_ids:
+            hco_q = db.query(HCO).filter(HCO.id.in_(hco_ids)).order_by(HCO.name.asc())
+            if current_user.role == "rep":
+                hco_q = hco_q.filter(HCO.assigned_rep_id == current_user.id)
+            for hco in hco_q.all():
+                balances = FinancialReconciliationService.get_hco_balances(db, hco.id)
+                invoices = (
+                    db.query(Invoice)
+                    .filter(
+                        Invoice.hco_id == hco.id,
+                        Invoice.status.in_(["issued", "partially_credited", "partially_paid"]),
+                        Invoice.remaining_receivable > Decimal("0.00"),
+                    )
+                    .all()
+                )
+                overdue = sum(
+                    inv.remaining_receivable
+                    for inv in invoices
+                    if inv.due_date and inv.due_date < today
+                )
+                receipt_count = (
+                    db.query(func.count(CashReceipt.id))
+                    .filter(
+                        CashReceipt.hco_id == hco.id,
+                        CashReceipt.status == "confirmed",
+                    )
+                    .scalar()
+                ) or 0
+                items.append({
+                    "distributor_id": str(hco.id),
+                    "distributor_name": hco.name,
+                    "counterparty_id": str(hco.id),
+                    "counterparty_type": "hco",
+                    "eligible_invoices_count": len(invoices),
+                    "total_invoiced": balances["total_invoiced"],
+                    "total_credited": balances["total_credited"],
+                    "total_paid": balances["total_paid"],
+                    "outstanding": balances["outstanding"],
+                    "overdue": overdue,
+                    "receipt_count": receipt_count,
+                })
 
         return {"items": items, "total": len(items)}

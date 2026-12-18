@@ -1,9 +1,9 @@
 # Real invoice 28731 - field diff (OCR_ENGINE=paddle)
 
 - status: `needs_review`  overall_confidence: `82.00`  pass: `heavy`
-- timings_ms: `{'ocr': 6462, 'total': 9600, 'parse_validate': 3090}`
+- timings_ms: `{'ocr': 30905, 'total': 60773, 'parse_validate': 11933}`
 - validation_errors: `[]`
-- validation_warnings: `['Customer / account was not confidently matched to an active customer record — select the customer before approval and Cash-In.', "Employee 'د/شيرين على' could not be matched automatically to an active user."]`
+- validation_warnings: `['Customer / account was not confidently matched to an active customer record — select the customer before approval.', "Optional employee/contact 'د/شيرين على' is not a Navigen CRM user (preserved for audit; does not block sale approval).", "Order / Invoice number '8731' previously submitted in document DOC-20261216-87336A2F."]`
 
 | field | expected | got | result |
 |---|---|---|---|

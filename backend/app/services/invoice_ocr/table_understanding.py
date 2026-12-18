@@ -134,7 +134,14 @@ class ExtractedTableRow:
         for sl in sub_lines:
             sl_ord = sorted(sl, key=lambda t: t.bbox[0], reverse=is_rtl)
             parts.extend(t.normalized_text for t in sl_ord if t.normalized_text)
-        return " ".join(parts).strip() or None
+        joined = " ".join(parts).strip()
+        if not joined:
+            return None
+        if role in ("qty", "unit_price", "public_price", "total", "discount", "tax"):
+            # Merge split decimal tokens inside the same cell (e.g. "1031 .40" -> "1031.40", "1031. 40" -> "1031.40")
+            joined = re.sub(r"(\d+)\s+(\.\d+)", r"\1\2", joined)
+            joined = re.sub(r"(\d+\.)\s+(\d+)", r"\1\2", joined)
+        return joined
 
 
 @dataclass
@@ -706,10 +713,39 @@ def extract_table_rows(
                 merged_band.append(cur_t)
                 bi += 1
 
+            # Split single tokens that contain two distinct header aliases (e.g. "السعر الخصم")
+            split_band: List[Any] = []
+            for tok in merged_band:
+                words = (tok.text or "").split()
+                if len(words) == 2 and classify_header(tok.text) is not None:
+                    r0 = classify_header(words[0])
+                    r1 = classify_header(words[1])
+                    if r0 and r1 and r0 != r1:
+                        mid_x = (tok.x_min + tok.x_max) / 2.0
+                        # In RTL Arabic headers, first logical word (words[0]) sits on the right half
+                        is_ar_tok = bool(_AR_CHAR_RE.search(tok.text or ""))
+                        w0_bounds = (mid_x, tok.x_max) if is_ar_tok else (tok.x_min, mid_x)
+                        w1_bounds = (tok.x_min, mid_x) if is_ar_tok else (mid_x, tok.x_max)
+                        for w_txt, (bx0, bx1) in ((words[0], w0_bounds), (words[1], w1_bounds)):
+                            split_band.append(type(tok)(
+                                text=w_txt,
+                                x_min=bx0,
+                                x_max=bx1,
+                                y_min=tok.y_min,
+                                y_max=tok.y_max,
+                                y_mid=tok.y_mid,
+                                conf=float(getattr(tok, "conf", 0.0)),
+                                page=tok.page,
+                            ))
+                        continue
+                split_band.append(tok)
+
+            is_hdr_stop, is_hdr_totals = _is_totals_or_stop_band(band, stop_kws_norm, totals_kws_norm)
+
             hdr_cols: List[Tuple[str, float, float, str]] = []
             unknown_candidates: List[Tuple[str, float, float, str]] = []
             unk_i = 0
-            for tok in merged_band:
+            for tok in split_band:
                 role = classify_header(tok.text)
                 if role:
                     hdr_cols.append((role, tok.x_min, tok.x_max, tok.text))
@@ -718,22 +754,51 @@ def extract_table_rows(
                     unknown_candidates.append((f"unknown_{unk_i}", tok.x_min, tok.x_max, tok.text))
 
             distinct_roles = {r for r, _, _, _ in hdr_cols}
+            # A genuine table header has "item" + >=2 other column roles (even though it contains "الاجمالي");
+            # a totals/footer band has stop/totals keywords without a full table header.
+            if (is_hdr_stop or is_hdr_totals) and not ("item" in distinct_roles and len(distinct_roles) >= 3):
+                if active_bounds:
+                    has_row_nums = any(
+                        classify_header(t.text) is None and re.match(r"^\d+(?:[.,]\d+)?%?$", _norm_digits(t.text).strip())
+                        for t in band
+                    )
+                    if is_hdr_totals or not has_row_nums:
+                        active_bounds = []
+                continue
             # Merge skewed adjacent header bands ONLY while searching for the header (before active_bounds is set)
-            if not active_bounds and hdr_cols and ("item" not in distinct_roles or len(distinct_roles) < 3):
+            if not active_bounds and hdr_cols and (
+                "item" not in distinct_roles
+                or len(distinct_roles) < 3
+                or ("unit_price" not in distinct_roles and "public_price" not in distinct_roles)
+            ):
                 cur_y_mid = sum(t.y_mid for t in band) / len(band)
                 for back in (1, 2):
                     if b_idx - back < 0:
                         continue
                     prev_band = bands[b_idx - back]
+                    p_stop, p_tot = _is_totals_or_stop_band(prev_band, stop_kws_norm, totals_kws_norm)
+                    if p_stop or p_tot:
+                        continue
                     prev_y_mid = sum(t.y_mid for t in prev_band) / len(prev_band)
                     if abs(cur_y_mid - prev_y_mid) <= median_h * 2.0:
                         for tok in prev_band:
-                            role = classify_header(tok.text)
-                            if role and role not in distinct_roles:
-                                hdr_cols.append((role, tok.x_min, tok.x_max, tok.text))
-                            elif not role and re.search(r"[A-Za-z\u0600-\u06FF]", tok.text or ""):
-                                unk_i += 1
-                                unknown_candidates.append((f"unknown_{unk_i}", tok.x_min, tok.x_max, tok.text))
+                            words = (tok.text or "").split()
+                            sub_toks = [tok]
+                            if len(words) == 2 and classify_header(tok.text) is not None:
+                                r0, r1 = classify_header(words[0]), classify_header(words[1])
+                                if r0 and r1 and r0 != r1:
+                                    mid_x = (tok.x_min + tok.x_max) / 2.0
+                                    is_ar_tok = bool(_AR_CHAR_RE.search(tok.text or ""))
+                                    w0_b = (mid_x, tok.x_max) if is_ar_tok else (tok.x_min, mid_x)
+                                    w1_b = (tok.x_min, mid_x) if is_ar_tok else (mid_x, tok.x_max)
+                                    sub_toks = [
+                                        type(tok)(text=words[0], x_min=w0_b[0], x_max=w0_b[1], y_min=tok.y_min, y_max=tok.y_max, y_mid=tok.y_mid, conf=float(getattr(tok, "conf", 0.0)), page=tok.page),
+                                        type(tok)(text=words[1], x_min=w1_b[0], x_max=w1_b[1], y_min=tok.y_min, y_max=tok.y_max, y_mid=tok.y_mid, conf=float(getattr(tok, "conf", 0.0)), page=tok.page),
+                                    ]
+                            for st in sub_toks:
+                                role = classify_header(st.text)
+                                if role and role not in distinct_roles:
+                                    hdr_cols.append((role, st.x_min, st.x_max, st.text))
                         distinct_roles = {r for r, _, _, _ in hdr_cols}
             if "item" not in distinct_roles and len(distinct_roles) >= 3 and unknown_candidates:
                 # Infer widest text unknown_* column as 'item' when item header had heavy OCR noise
@@ -756,6 +821,12 @@ def extract_table_rows(
             if not active_bounds:
                 continue
 
+            band_y0 = min(t.y_min for t in band)
+            band_y1 = max(t.y_max for t in band)
+            if all_rows and (band_y0 - all_rows[-1].y_max) > median_h * 8.0:
+                active_bounds = []
+                continue
+
             is_stop, is_totals = _is_totals_or_stop_band(band, stop_kws_norm, totals_kws_norm)
             has_row_nums = any(
                 classify_header(t.text) is None and re.match(r"^\d+(?:[.,]\d+)?%?$", _norm_digits(t.text).strip())
@@ -766,8 +837,14 @@ def extract_table_rows(
                 continue
 
             row_cells: Dict[str, List[TableCell]] = {}
+            boundary_tol = max(4.0, median_h * 0.25)
+            near_boundary_roles: set[str] = set()
             for tok in band:
                 for seg_text, assigned, lb, rb, hdr_text, assigned_by in _split_spanning_token(tok, active_bounds):
+                    is_num_seg = bool(re.search(r"\d", _norm_digits(seg_text)))
+                    if is_num_seg and assigned in ("qty", "unit_price", "public_price", "total", "discount"):
+                        if (lb > 0.0 and abs(tok.x_min - lb) <= boundary_tol) or (rb < 1e8 and abs(tok.x_max - rb) <= boundary_tol):
+                            near_boundary_roles.add(assigned)
                     row_cells.setdefault(assigned, []).append(
                         TableCell(
                             original_text=seg_text,
@@ -841,10 +918,15 @@ def extract_table_rows(
             # (or an unknown numeric cell alongside a non-zero number, excluding lone 0.00 tax/footer rows)
             known_num = any(r in row_cells for r in ("qty", "unit_price", "public_price", "total", "discount"))
             typed_count = sum(1 for r, cl in row_cells.items() if cl)
-            if not has_item or not has_numeric_col or typed_count < 2 or (not known_num and not any(
-                c.normalized_text not in ("0", "0.0", "0.00", "0.000")
-                for cl in row_cells.values() for c in cl
-            )):
+            if (
+                not has_item
+                or not has_numeric_col
+                or typed_count < 2
+                or (not known_num and not any(
+                    c.normalized_text not in ("0", "0.0", "0.00", "0.000")
+                    for cl in row_cells.values() for c in cl
+                ))
+            ):
                 continue
 
             row_idx += 1
@@ -860,6 +942,10 @@ def extract_table_rows(
                 cells=row_cells,
                 missing_cells=missing,
             )
+            for nb_role in near_boundary_roles:
+                if nb_role in new_row.cells:
+                    new_row.cell_warnings[nb_role] = "numeric token sits near column boundary"
+                    new_row.needs_review = True
             _check_and_reconcile_row(new_row, active_bounds)
             new_row.missing_cells = [r for r in expected_roles if r not in new_row.cells]
             all_rows.append(new_row)
@@ -885,9 +971,11 @@ def extract_table_rows(
                                     r.cells.setdefault("item", []).extend(moved_toks)
             inferred_warnings.extend(_infer_unknown_columns(all_rows, last_table_bounds or active_bounds))
             # Filter out any trailing footer/tax row that has zero valid numeric cells after inference
+            # and require at least 2 core cells (row_index, qty, unit_price, public_price, total)
             all_rows = [
                 r for r in all_rows
-                if any(
+                if sum(1 for k in ("row_index", "qty", "unit_price", "public_price", "total") if k in r.cells) >= 2
+                and any(
                     k in r.cells
                     and _cell_matches_role(k, r.joined_text(k) or "")
                     for k in ("qty", "unit_price", "public_price", "total")

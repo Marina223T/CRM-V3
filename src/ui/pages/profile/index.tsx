@@ -1,9 +1,7 @@
-import { useState } from 'react'
-import { Moon, Send, Sun, User } from 'lucide-react'
+import { Moon, Sun, User } from 'lucide-react'
 import { Avatar } from '@/ui/design-system/components/Avatar'
 import { Button } from '@/ui/design-system/components/Button'
 import { StatusPill } from '@/ui/design-system/components/StatusPill'
-import { TelegramLinkModal } from '@/ui/pages/invoices/components/TelegramLinkModal'
 import { useT } from '@/lib/i18n'
 
 export interface ProfilePageProps {
@@ -22,7 +20,6 @@ export default function ProfilePage({
   onAction,
 }: ProfilePageProps) {
   const { t } = useT()
-  const [telegramModalOpen, setTelegramModalOpen] = useState(false)
 
   const initials = userName
     .split(' ')
@@ -62,49 +59,6 @@ export default function ProfilePage({
             </div>
           </div>
         </div>
-
-        {/* Link Telegram Card */}
-        <div className="panel">
-          <div style={{ display: 'flex', gap: '16px' }}>
-            <div
-              style={{
-                width: '42px',
-                height: '42px',
-                borderRadius: '12px',
-                background: 'var(--blue-tint)',
-                color: 'var(--ocean)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                flexShrink: 0,
-              }}
-            >
-              <Send style={{ width: '20px', height: '20px' }} />
-            </div>
-            <div>
-              <h3 style={{ fontSize: '16px', color: 'var(--heading-text)', margin: '0 0 6px' }}>
-                {t('profile.telegramTitle')}
-              </h3>
-              <p style={{ fontSize: '13px', color: 'var(--muted-text)', margin: '0 0 12px', lineHeight: 1.5 }}>
-                {t('profile.telegramDesc')}
-              </p>
-            </div>
-          </div>
-          <div style={{ marginTop: '20px', display: 'flex', justifyContent: 'flex-end' }}>
-            <Button
-              variant="primary"
-              onClick={() => setTelegramModalOpen(true)}
-            >
-              <Send data-icon="inline-start" />
-              {t('profile.linkTelegram')}
-            </Button>
-          </div>
-        </div>
-
-        <TelegramLinkModal
-          isOpen={telegramModalOpen}
-          onClose={() => setTelegramModalOpen(false)}
-        />
 
         {/* Dark Mode Toggle Card */}
         <div className="panel" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>

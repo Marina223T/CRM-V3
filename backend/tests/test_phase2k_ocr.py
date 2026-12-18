@@ -61,7 +61,6 @@ from app.models.ocr_document import (
     InvoiceDocumentLine,
     InvoiceDocumentReviewLog,
     OCRProcessingJob,
-    TelegramAccountLink,
 )
 from app.models.product import Product
 from app.models.sell_in import SellInOrder
@@ -76,7 +75,6 @@ from app.services.ocr_engine import (
     OCREngine,
     normalize_text_numerals,
 )
-from app.services.telegram_service import TelegramService
 
 limiter.enabled = False
 
@@ -668,67 +666,7 @@ class TestPhase2KOCR(unittest.TestCase):
         self.assertEqual(cm.exception.status_code, 400)
 
     # -------------------------------------------------------------------------
-    # 8. Telegram Bot Integration & Token Lifecycle
-    # -------------------------------------------------------------------------
-    def test_26_telegram_token_generation(self):
-        token, expires_at = TelegramService.generate_linking_token(self.db, self.admin)
-        self.assertIsNotNone(token)
-        self.assertEqual(len(token), 32)
-        self.assertGreater(expires_at, datetime.now(timezone.utc))
-
-        link = self.db.query(TelegramAccountLink).filter_by(user_id=self.admin.id).first()
-        self.assertIsNotNone(link)
-        self.assertEqual(link.linking_token, token)
-        self.assertFalse(link.is_verified)
-
-    def test_27_telegram_token_verification_and_linking(self):
-        token, _ = TelegramService.generate_linking_token(self.db, self.rep)
-        tg_user_id = random.randint(100000000, 999999999)
-
-        success, msg = TelegramService.verify_and_link_account(
-            db=self.db,
-            telegram_user_id=tg_user_id,
-            telegram_username="med_rep_tg",
-            token=token,
-        )
-        self.assertTrue(success)
-        self.assertIn("نجاح", msg)
-
-        # Lookup authenticated user
-        user = TelegramService.get_authenticated_user_by_telegram_id(self.db, tg_user_id)
-        self.assertIsNotNone(user)
-        self.assertEqual(user.id, self.rep.id)
-
-    def test_28_expired_telegram_token_rejected(self):
-        link = self.db.query(TelegramAccountLink).filter_by(user_id=self.rep.id).first()
-        exp_token = f"EXP_{uuid.uuid4().hex[:16].upper()}"
-        link.linking_token = exp_token
-        link.token_expires_at = datetime.now(timezone.utc) - timedelta(minutes=10)
-        self.db.commit()
-
-        success, msg = TelegramService.verify_and_link_account(
-            db=self.db,
-            telegram_user_id=random.randint(100000000, 999999999),
-            telegram_username="someone",
-            token=exp_token,
-        )
-        self.assertFalse(success)
-        self.assertIn("expired", msg.lower())
-
-    def test_29_single_use_token_invalidated(self):
-        token, _ = TelegramService.generate_linking_token(self.db, self.bum)
-        tg_user_id = random.randint(100000000, 999999999)
-
-        # 1st attempt: success
-        s1, _ = TelegramService.verify_and_link_account(self.db, tg_user_id, "bum_tg", token)
-        self.assertTrue(s1)
-
-        # 2nd attempt with same token: rejected
-        s2, _ = TelegramService.verify_and_link_account(self.db, random.randint(100000000, 999999999), "attacker", token)
-        self.assertFalse(s2)
-
-    # -------------------------------------------------------------------------
-    # 9. Product Fuzzy Matching Tests
+    # 8. Product Fuzzy Matching Tests
     # -------------------------------------------------------------------------
     def test_30_product_catalog_matching(self):
         lines = [

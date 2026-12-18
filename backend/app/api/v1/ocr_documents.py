@@ -1,5 +1,5 @@
 """
-Phase 2K — OCR Invoice Automation & Telegram API Router
+Phase 2K — OCR Invoice Automation API Router
 """
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ from fastapi import (
     BackgroundTasks,
     Depends,
     File,
-    Header,
     HTTPException,
     Query,
     Request,
@@ -35,16 +34,16 @@ from app.models.ocr_document import (
 )
 from app.models.user import User
 from app.schemas.ocr_document import (
+    ConfirmOcrInvoiceRequest,
+    ConfirmOcrInvoiceResponse,
     CreateDraftInvoiceRequest,
     InvoiceDocumentDetailResponse,
     InvoiceDocumentLineResponse,
     InvoiceDocumentLineUpdate,
     InvoiceDocumentResponse,
     InvoiceDocumentReviewRequest,
-    TelegramLinkTokenResponse,
 )
 from app.services.document_intake_service import DocumentIntakeService
-from app.services.telegram_service import TelegramService
 
 router = APIRouter(prefix="/ocr", tags=["ocr_invoices"])
 
@@ -186,7 +185,72 @@ def get_invoice_document_details(
         raise HTTPException(status_code=404, detail="Invoice document not found.")
 
     _check_document_scoping(doc, current_user, db)
-    return doc
+    resp = InvoiceDocumentDetailResponse.model_validate(doc)
+    resp.approval_validation = DocumentIntakeService.get_approval_validation(db, doc)
+    return resp
+
+
+@router.get("/documents/{document_id}/validation")
+def get_document_approval_validation(
+    document_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Returns structured approval blockers (mandatory) and warnings (optional)."""
+    _check_ocr_access(current_user)
+    doc = db.query(InvoiceDocument).filter(InvoiceDocument.id == document_id).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Invoice document not found.")
+    _check_document_scoping(doc, current_user, db)
+    return DocumentIntakeService.get_approval_validation(db, doc)
+
+
+@router.get("/documents/{document_id}/customer-candidates")
+def get_document_customer_candidates(
+    document_id: uuid.UUID,
+    query: Optional[str] = Query(None),
+    limit: int = Query(10, ge=1, le=50),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Returns ranked active customer/account candidates (HCO, Distributor, Warehouse) with match explanations."""
+    _check_ocr_access(current_user)
+    doc = db.query(InvoiceDocument).filter(InvoiceDocument.id == document_id).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Invoice document not found.")
+    _check_document_scoping(doc, current_user, db)
+    from app.services.document_validation_service import DocumentValidationService
+    q_text = query if query is not None else (doc.customer_name or doc.buyer_name or "")
+    return {
+        "raw_ocr_customer": (doc.extra_fields or {}).get("raw_ocr_customer_name") or doc.customer_name or doc.buyer_name,
+        "candidates": DocumentValidationService.rank_customer_candidates(db, q_text, limit=limit),
+    }
+
+
+@router.get("/documents/{document_id}/lines/{line_id}/product-candidates")
+def get_line_product_candidates(
+    document_id: uuid.UUID,
+    line_id: uuid.UUID,
+    query: Optional[str] = Query(None),
+    limit: int = Query(10, ge=1, le=50),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Returns ranked active catalog product candidates with strength/package-size/dosage-form conflict flags."""
+    _check_ocr_access(current_user)
+    doc = db.query(InvoiceDocument).filter(InvoiceDocument.id == document_id).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Invoice document not found.")
+    _check_document_scoping(doc, current_user, db)
+    line = db.query(InvoiceDocumentLine).filter(InvoiceDocumentLine.id == line_id, InvoiceDocumentLine.document_id == document_id).first()
+    if not line:
+        raise HTTPException(status_code=404, detail="Invoice document line not found.")
+    from app.services.document_validation_service import DocumentValidationService
+    q_text = query if query is not None else (line.product_name or line.description or "")
+    return {
+        "raw_ocr_description": (line.extra_fields or {}).get("raw_ocr_product_name") or line.product_name or line.description,
+        "candidates": DocumentValidationService.rank_product_candidates(db, q_text, product_code=line.product_code, limit=limit),
+    }
 
 
 # ── 4. Secure File Download / Preview ─────────────────────────────────────────
@@ -238,7 +302,34 @@ def review_invoice_document(
         updates=payload.updates,
         rejection_reason=payload.rejection_reason,
     )
-    return updated_doc
+    resp = InvoiceDocumentDetailResponse.model_validate(updated_doc)
+    resp.approval_validation = DocumentIntakeService.get_approval_validation(db, updated_doc)
+    return resp
+
+
+@router.post("/documents/{document_id}/revalidate", response_model=InvoiceDocumentDetailResponse)
+def revalidate_invoice_document(
+    document_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Safely recalculates and persists validation_errors and validation_warnings using the current validator
+    without approving, issuing, or altering original OCR extraction or human corrections.
+    """
+    _check_ocr_access(current_user)
+    doc = db.query(InvoiceDocument).filter(InvoiceDocument.id == document_id).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Invoice document not found.")
+    _check_document_scoping(doc, current_user, db)
+    updated_doc = DocumentIntakeService.revalidate_document(
+        db=db,
+        document_id=doc.id,
+        actor=current_user,
+    )
+    resp = InvoiceDocumentDetailResponse.model_validate(updated_doc)
+    resp.approval_validation = DocumentIntakeService.get_approval_validation(db, updated_doc)
+    return resp
 
 
 @router.patch("/documents/{document_id}/lines/{line_id}", response_model=InvoiceDocumentLineResponse)
@@ -489,35 +580,25 @@ def convert_document_to_draft_invoice(
     }
 
 
-# ── 7. Telegram Bot Account Linking ───────────────────────────────────────────
-
-@router.post("/telegram/generate-link-token", response_model=TelegramLinkTokenResponse)
-def generate_telegram_link_token(
+@router.post("/documents/{document_id}/confirm-invoice", response_model=ConfirmOcrInvoiceResponse, status_code=status.HTTP_201_CREATED)
+def confirm_ocr_document_to_invoice(
+    document_id: uuid.UUID,
+    payload: Optional[ConfirmOcrInvoiceRequest] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    """
+    Confirms OCR review and creates a real commercial Invoice in 'draft' (Pending Approval) status.
+    Idempotent on repeated clicks; never silently approves/issues the invoice.
+    """
     _check_ocr_access(current_user)
-    token, expires_at = TelegramService.generate_linking_token(db, current_user)
-    bot_user = os.getenv("TELEGRAM_BOT_USERNAME", "NavigenInvoiceBot")
-    return TelegramLinkTokenResponse(
-        linking_token=token,
-        expires_at=expires_at,
-        bot_username=bot_user,
+    doc = db.query(InvoiceDocument).filter(InvoiceDocument.id == document_id).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Invoice document not found.")
+    _check_document_scoping(doc, current_user, db)
+    return DocumentIntakeService.confirm_document_to_invoice(
+        db=db,
+        document_id=document_id,
+        actor=current_user,
+        updates=payload.updates if payload else None,
     )
-
-
-# ── 8. Telegram Bot Webhook ───────────────────────────────────────────────────
-
-@router.post("/telegram/webhook")
-async def telegram_webhook(
-    request: Request,
-    x_telegram_bot_api_secret_token: Optional[str] = Header(None),
-    db: Session = Depends(get_db),
-):
-    expected_secret = TelegramService.get_webhook_secret()
-    if expected_secret and x_telegram_bot_api_secret_token != expected_secret:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid webhook secret token.")
-
-    update_payload = await request.json()
-    result = await TelegramService.process_telegram_update(db, update_payload)
-    return result

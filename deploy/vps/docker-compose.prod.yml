@@ -1,0 +1,23 @@
+services:
+  backend:
+    build:
+      context: ../../backend
+      dockerfile: Dockerfile
+    container_name: navigen-api
+    restart: unless-stopped
+    env_file:
+      - ../../backend/.env
+    environment:
+      HOST: "127.0.0.1"
+      PORT: "8000"
+    volumes:
+      # Persistent storage for uploaded documents (survives container restarts)
+      - /var/lib/navigen/uploads:/app/uploads
+      - /var/lib/navigen/logs:/app/logs
+    network_mode: host
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/v1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 25s

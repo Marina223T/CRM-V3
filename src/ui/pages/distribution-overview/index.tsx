@@ -8,6 +8,7 @@ import { useLiveResource } from '@/lib/hooks/use-live-resource'
 import { sellInApi } from '@/lib/sell-in/sell-in-service'
 import { warehouseClient } from '@/lib/inventory/inventory-service'
 import { ocrApi } from '@/lib/ocr/ocr-service'
+import { invoiceApi } from '@/lib/invoices/invoice-service'
 import { sellOutApi } from '@/lib/sell-out/sell-out-service'
 import { useT } from '@/lib/i18n'
 import { formatCurrency } from '@/lib/format'
@@ -25,30 +26,39 @@ export default function DistributionOverviewPage({
 
   const { data: overviewData } = useLiveResource(
     async () => {
-      const [ordersRes, docsRes, whRes, soRes] = await Promise.allSettled([
-        sellInApi.getOrders({ page_size: 200 }),
+      const [ordersRes, docsRes, whRes, soKpisRes, invRes] = await Promise.allSettled([
+        sellInApi.getOrders({ page_size: 100 }),
         ocrApi.getDocuments({ limit: 200 }),
-        warehouseClient.list({ pageSize: 200 }),
-        sellOutApi.listTransactions({ page_size: 200 }),
+        warehouseClient.list({ activeOnly: true, pageSize: 100 }),
+        sellOutApi.getSummaryKPIs({}),
+        invoiceApi.getInvoices({ page_size: 100 }),
       ])
       const orders = ordersRes.status === 'fulfilled' ? (ordersRes.value.items || []) : []
       const docs = docsRes.status === 'fulfilled' ? (docsRes.value || []) : []
       const warehouses = whRes.status === 'fulfilled' ? (whRes.value.items || []) : []
-      const sellOutTx = soRes.status === 'fulfilled' ? (soRes.value.items || []) : []
-      return { orders, docs, warehouses, sellOutTx }
+      const warehousesTotal = whRes.status === 'fulfilled' ? (whRes.value.total ?? warehouses.length) : 0
+      const sellOutKpis = soKpisRes.status === 'fulfilled' ? soKpisRes.value : null
+      const invoices = invRes.status === 'fulfilled' ? (invRes.value.items || []) : []
+      return { orders, docs, warehouses, warehousesTotal, sellOutKpis, invoices }
     },
     ['sell-in', 'invoices', 'warehouses', 'sell-out', 'stock'],
   )
 
   const salesOrders = overviewData?.orders || []
-  const pendingInvoices = (overviewData?.docs || []).filter((d) => d.status === 'needs_review')
-  const warehousesCount = overviewData?.warehouses.length || 0
-  const sellOutCount = overviewData?.sellOutTx.length || 0
-  const totalOrdersAmount = salesOrders.reduce((sum, order) => sum + Number(order.total_amount || 0), 0)
-  const totalSellOutValue = (overviewData?.sellOutTx || []).reduce(
-    (sum, tx) => sum + Number((tx as any).total_value || 0),
+  const pendingInvoices = (overviewData?.docs || []).filter(
+    (d) => d.status === 'needs_review' || d.status === 'extracted'
+  )
+  const activeWarehouses = (overviewData?.warehouses || []).filter((w) => w.is_active !== false)
+  const warehousesCount = Math.max(activeWarehouses.length, overviewData?.warehousesTotal || 0)
+  const issuedInvoices = (overviewData?.invoices || []).filter(
+    (inv) => inv.status !== 'draft' && inv.status !== 'voided'
+  )
+  const issuedInvoicesRevenue = issuedInvoices.reduce(
+    (sum, inv) => sum + Math.max(0, Number(inv.total_amount || 0) - Number(inv.credited_amount || 0)),
     0,
   )
+  const sellOutCount = overviewData?.sellOutKpis?.transactions_count ?? 0
+  const totalSellOutValue = Number(overviewData?.sellOutKpis?.total_recorded_value_egp || 0)
 
   const quickLinks = [
     {
@@ -131,10 +141,11 @@ export default function DistributionOverviewPage({
             </div>
           </div>
           <div style={{ fontSize: '24px', fontWeight: 800, color: 'var(--heading-text)' }}>
-            {formatCurrency(totalOrdersAmount)}
+            {formatCurrency(issuedInvoicesRevenue)}
           </div>
           <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
-            {salesOrders.length} {lang === 'ar' ? 'أمر بيع مسجل' : 'sales orders in pipeline'}
+            {issuedInvoices.length} {lang === 'ar' ? 'فاتورة مصدرة' : 'issued invoices'} · {salesOrders.length}{' '}
+            {lang === 'ar' ? 'أمر بيع' : 'sales orders in pipeline'}
           </span>
         </div>
 

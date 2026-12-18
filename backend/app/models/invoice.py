@@ -325,8 +325,9 @@ class CreditNote(Base):
 
     issue_date = Column(Date, nullable=False, default=lambda: datetime.now(timezone.utc).date())
     currency = Column(String(10), nullable=False, default="EGP", server_default="EGP")
-    # Status: approved, voided
-    status = Column(String(30), nullable=False, default="approved", server_default="approved", index=True)
+    # Status: pending, approved, rejected, voided
+    status = Column(String(30), nullable=False, default="pending", server_default="pending", index=True)
+    rejection_reason = Column(Text, nullable=True)
 
     subtotal = Column(Numeric(14, 2), nullable=False, default=Decimal("0.00"))
     tax_amount = Column(Numeric(14, 2), nullable=False, default=Decimal("0.00"))
@@ -370,7 +371,7 @@ class CreditNote(Base):
     lines = relationship("CreditNoteLine", back_populates="credit_note", cascade="all, delete-orphan", lazy="selectin")
 
     __table_args__ = (
-        CheckConstraint("status IN ('approved', 'voided')", name="chk_credit_note_status"),
+        CheckConstraint("status IN ('pending', 'approved', 'rejected', 'voided')", name="chk_credit_note_status"),
         CheckConstraint("subtotal >= 0", name="chk_credit_note_subtotal_nonneg"),
         CheckConstraint("tax_amount >= 0", name="chk_credit_note_tax_nonneg"),
         CheckConstraint("total_amount > 0", name="chk_credit_note_total_pos"),

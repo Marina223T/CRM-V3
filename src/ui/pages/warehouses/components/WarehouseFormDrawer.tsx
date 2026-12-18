@@ -3,7 +3,7 @@ import { StandardModal } from '@/ui/design-system/components/Modal'
 import { Button } from '@/ui/design-system/components/Button'
 import { FieldError } from '@/ui/design-system/components/FieldError'
 import { useT } from '@/lib/i18n'
-import { ALL_MOCK_REPS } from '@/ui/design-system/components/RecordFormDrawer'
+import { fetchEligibleUsers, type EligibleUserOption } from '@/lib/crm/eligible-users'
 import { EGYPT_REGIONS, getLocalizedRegionName } from '@/data/regions'
 import type { Warehouse } from '@/types/domain'
 
@@ -41,7 +41,10 @@ export function WarehouseFormDrawer({
   const [code, setCode] = useState('')
   const [area, setArea] = useState('Cairo')
   const [governorate, setGovernorate] = useState('Cairo Governorate')
-  const [assignedRepId, setAssignedRepId] = useState(ALL_MOCK_REPS[0]?.id || '')
+  const [assignedRepId, setAssignedRepId] = useState('')
+  const [eligibleReps, setEligibleReps] = useState<EligibleUserOption[]>([])
+  const [repsLoading, setRepsLoading] = useState(false)
+  const [repsError, setRepsError] = useState<string | null>(null)
   const [temperatureType, setTemperatureType] = useState<'Ambient (15-25°C)' | 'Cold Chain (2-8°C)' | 'Dual Zone'>('Ambient (15-25°C)')
   const [capacityUnits, setCapacityUnits] = useState('10000')
   const [status, setStatus] = useState<'Active' | 'Near Capacity' | 'Maintenance' | 'Inactive'>('Active')
@@ -76,7 +79,7 @@ export function WarehouseFormDrawer({
         setCode(`WH-${Date.now().toString().slice(-4)}`)
         setArea('Cairo')
         setGovernorate('Cairo Governorate')
-        setAssignedRepId(ALL_MOCK_REPS[0]?.id || '')
+        setAssignedRepId('')
         setTemperatureType('Ambient (15-25°C)')
         setCapacityUnits('10000')
         setStatus('Active')
@@ -110,12 +113,34 @@ export function WarehouseFormDrawer({
     return Object.keys(nextErrors).length === 0
   }
 
+  useEffect(() => {
+    if (!isOpen) return
+    let cancelled = false
+    void (async () => {
+      await Promise.resolve()
+      if (cancelled) return
+      setRepsLoading(true)
+      setRepsError(null)
+      try {
+        const users = await fetchEligibleUsers('admin')
+        if (!cancelled) setEligibleReps(users)
+      } catch (err: any) {
+        if (!cancelled) setRepsError(err?.message || 'Failed to load eligible users.')
+      } finally {
+        if (!cancelled) setRepsLoading(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [isOpen])
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
     if (!validate()) return
 
-    const selectedRep = ALL_MOCK_REPS.find((r) => r.id === assignedRepId)
-    const repName = selectedRep ? selectedRep.name : 'Unassigned'
+    const selectedRep = eligibleReps.find((r) => r.id === assignedRepId)
+    const repName = selectedRep ? selectedRep.name : (warehouse?.assignedRepId === assignedRepId && warehouse?.assignedRepName ? warehouse.assignedRepName : 'Unassigned')
     const matchedRegion = EGYPT_REGIONS.find((r) => r.name_en === area || r.id === area)
 
     onSave({
@@ -274,13 +299,22 @@ export function WarehouseFormDrawer({
               value={assignedRepId}
               onChange={(e) => setAssignedRepId(e.target.value)}
               style={inputStyle}
+              disabled={repsLoading}
             >
-              {ALL_MOCK_REPS.map((rep) => (
+              <option value="">{repsLoading ? 'Loading users...' : 'Unassigned'}</option>
+              {warehouse?.assignedRepId &&
+                !eligibleReps.some((r) => r.id === warehouse.assignedRepId) && (
+                  <option value={warehouse.assignedRepId}>
+                    {warehouse.assignedRepName || warehouse.assignedRepId} (Current)
+                  </option>
+                )}
+              {eligibleReps.map((rep) => (
                 <option key={rep.id} value={rep.id}>
-                  {rep.name} ({rep.region})
+                  {rep.name} — {rep.roleLabel}{rep.region ? ` (${rep.region})` : ''}
                 </option>
               ))}
             </select>
+            {repsError && <FieldError message={repsError} />}
           </label>
 
           <label style={labelStyle}>

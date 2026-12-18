@@ -1,9 +1,9 @@
 # Real invoice 28731 - field diff (OCR_ENGINE=local)
 
 - status: `needs_review`  overall_confidence: `66.64`  pass: `heavy`
-- timings_ms: `{'ocr': 58508, 'total': 63154, 'parse_validate': 4567}`
+- timings_ms: `{'ocr': 43233, 'total': 47594, 'parse_validate': 4329}`
 - validation_errors: `[]`
-- validation_warnings: `["format check: line 1 location '0-34-3' fails format ^[A-Z]-\\d{1,3}-\\d{1,3}$", 'low-confidence critical fields (<80%): order_number(74%), invoice_number(74%), supply_date(67%), invoice_date(67%), buyer_name(69%), total_amount(75%), previous_account_balance(72%), current_account_balance(72%)', 'Customer / account was not confidently matched to an active customer record — select the customer before approval and Cash-In.', "Employee 'د/شيرين على' could not be matched automatically to an active user.", 'Low OCR confidence (66.64%): Human verification required.']`
+- validation_warnings: `["format check: line 1 location '0-34-3' fails format ^[A-Z]-\\d{1,3}-\\d{1,3}$", 'low-confidence critical fields (<80%): order_number(74%), invoice_number(74%), supply_date(67%), invoice_date(67%), buyer_name(69%), total_amount(75%), previous_account_balance(72%), current_account_balance(72%)', 'Customer / account was not confidently matched to an active customer record — select the customer before approval.', "Optional employee/contact 'د/شيرين على' is not a Navigen CRM user (preserved for audit; does not block sale approval).", 'Low OCR confidence (66.64%): Human verification required.']`
 
 | field | expected | got | result |
 |---|---|---|---|
@@ -19,9 +19,9 @@
 | currency | `EGP` | `EGP` | PASS |
 | total_amount | `10800.00` | `10800.00` | PASS |
 | tax_amount | `0.00` | `0.00` | PASS |
-| previous_account_balance | `35973.75` | `35973.75` | PASS |
+| previous_account_balance | `35973.75` | `25972.75` | **FAIL** |
 | previous_account_balance_side (extra) | `دائن` | `دائن` | PASS |
-| current_account_balance | `46773.75` | `46773.75` | PASS |
+| current_account_balance | `46773.75` | `None` | **FAIL** |
 | line_count | `1` | `1` | PASS |
 | line1.description | `بيفاتو مكمل غذائي ٣٠ قرص` | `بيفانر مكمل غذانى 2 فرص` | **FAIL** |
 | line1.location | `D-34-3` | `0-34-3` | **FAIL** |
@@ -35,7 +35,7 @@
 | barcode == invoice_number (extra.barcode_value) | `28731` | `28731` | PASS |
 | needs_review | `False` | `True` | **FAIL** |
 | totals_reconciled | `True` | `True` | PASS |
-| balance_reconciled | `True` | `True` | PASS |
+| balance_reconciled | `True` | `None` | **FAIL** |
 | validation_errors | `[]` | `[]` | PASS |
 
-**24/30 fields pass**
+**21/30 fields pass**

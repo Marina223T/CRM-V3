@@ -18,27 +18,31 @@ import { EmptyState } from '@/ui/design-system/components/EmptyState'
 import { formatCurrency, formatDate } from '@/lib/format'
 import { useT } from '@/lib/i18n'
 import { ocrApi, type InvoiceDocumentRecord } from '@/lib/ocr/ocr-service'
-import { TelegramLinkModal } from './TelegramLinkModal'
+import {
+  getOcrActionsDisplay,
+  getOcrInboxCounts,
+  getOcrReviewColumnDisplay,
+} from '@/lib/ocr/ocr-review-helpers'
 import { OcrDocumentReviewDrawer } from './OcrDocumentReviewDrawer'
 
 const OCR_POLL_MAX_DURATION_MS = 100_000 // > 2 * backend OCR_TIMEOUT_SECONDS (45s)
 
 interface OcrDocumentInboxProps {
-  onOpenUpload: () => void
+  onOpenUpload?: () => void
   role?: string
   focusDocumentId?: string | null
   onFocusHandled?: () => void
 }
 
 function StatusIcon({ status }: { status: string }) {
-  if (status === 'approved') return <CheckCircle size={14} style={{ color: 'var(--emerald, #10b981)' }} />
+  if (status === 'approved' || status === 'confirmed') return <CheckCircle size={14} style={{ color: 'var(--emerald, #10b981)' }} />
   if (status === 'rejected') return <XCircle size={14} style={{ color: 'var(--rose-text, #ef4444)' }} />
   if (status === 'needs_review' || status === 'extracted') return <Sparkles size={14} style={{ color: 'var(--amber, #f59e0b)' }} />
   if (status === 'failed') return <AlertTriangle size={14} style={{ color: 'var(--rose-text, #ef4444)' }} />
   return <Clock size={14} style={{ color: 'var(--muted-text)' }} />
 }
 
-export function OcrDocumentInbox({ onOpenUpload, role = 'admin', focusDocumentId, onFocusHandled }: OcrDocumentInboxProps) {
+export function OcrDocumentInbox({ role = 'admin', focusDocumentId, onFocusHandled }: OcrDocumentInboxProps) {
   const { lang } = useT()
 
   const [documents, setDocuments] = useState<InvoiceDocumentRecord[]>([])
@@ -52,7 +56,6 @@ export function OcrDocumentInbox({ onOpenUpload, role = 'admin', focusDocumentId
 
   const [selectedDocId, setSelectedDocId] = useState<string | null>(null)
   const [reviewDrawerOpen, setReviewDrawerOpen] = useState(false)
-  const [telegramModalOpen, setTelegramModalOpen] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<InvoiceDocumentRecord | null>(null)
   const [deleteReason, setDeleteReason] = useState('')
   const [deleting, setDeleting] = useState(false)
@@ -163,9 +166,11 @@ export function OcrDocumentInbox({ onOpenUpload, role = 'admin', focusDocumentId
   }
 
   // Summary counts
-  const pendingCount = documents.filter((d) => d.status === 'needs_review' || d.status === 'extracted').length
-  const approvedCount = documents.filter((d) => d.status === 'approved').length
-  const rejectedCount = documents.filter((d) => d.status === 'rejected').length
+  const counts = getOcrInboxCounts(documents)
+  const pendingCount = counts.needsReview
+  const confirmedCount = counts.confirmed
+  const approvedCount = counts.approved
+  const rejectedCount = counts.rejected
 
   const inputStyle: React.CSSProperties = {
     padding: '10px 14px',
@@ -187,20 +192,9 @@ export function OcrDocumentInbox({ onOpenUpload, role = 'admin', focusDocumentId
           </h2>
           <p style={{ fontSize: '12px', color: 'var(--muted-text)', margin: '4px 0 0' }}>
             {lang === 'ar'
-              ? 'مستندات الفواتير المرفوعة عبر الموقع أو تيليجرام للمراجعة والاعتماد البشري.'
-              : 'Invoice documents submitted via website or Telegram bot awaiting human verification.'}
+              ? 'مستندات الفواتير المرفوعة عبر الموقع للمراجعة والاعتماد البشري.'
+              : 'Invoice documents submitted via website awaiting human verification.'}
           </p>
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <Button variant="secondary" onClick={() => setTelegramModalOpen(true)}>
-            <Send size={14} data-icon="inline-start" />
-            {lang === 'ar' ? 'ربط تيليجرام' : 'Link Telegram'}
-          </Button>
-          <Button variant="primary" onClick={onOpenUpload}>
-            <Upload size={14} data-icon="inline-start" />
-            {lang === 'ar' ? 'رفع مستند' : 'Upload Document'}
-          </Button>
         </div>
       </div>
 
@@ -218,6 +212,13 @@ export function OcrDocumentInbox({ onOpenUpload, role = 'admin', focusDocumentId
             {lang === 'ar' ? 'بانتظار المراجعة' : 'Needs Review'}
           </span>
           <span style={{ fontSize: '24px', fontWeight: 700, color: 'var(--amber-text, #f59e0b)' }}>{pendingCount}</span>
+        </div>
+
+        <div className="panel" style={{ padding: '16px', borderColor: 'var(--sky, #0284c7)' }}>
+          <span style={{ fontSize: '11px', color: 'var(--sky, #0284c7)', textTransform: 'uppercase', display: 'block', marginBottom: '6px' }}>
+            {lang === 'ar' ? 'فاتورة معلقة' : 'Confirmed (Pending Inv.)'}
+          </span>
+          <span style={{ fontSize: '24px', fontWeight: 700, color: 'var(--sky, #0284c7)' }}>{confirmedCount}</span>
         </div>
 
         <div className="panel" style={{ padding: '16px', borderColor: 'var(--green-text, #10b981)' }}>
@@ -259,6 +260,7 @@ export function OcrDocumentInbox({ onOpenUpload, role = 'admin', focusDocumentId
         <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} style={inputStyle}>
           <option value="all">{lang === 'ar' ? 'جميع الحالات' : 'All Statuses'}</option>
           <option value="needs_review">{lang === 'ar' ? 'بانتظار المراجعة' : 'Needs Review'}</option>
+          <option value="confirmed">{lang === 'ar' ? 'مؤكد (فاتورة معلقة)' : 'Confirmed (Pending Invoice)'}</option>
           <option value="approved">{lang === 'ar' ? 'معتمدة' : 'Approved'}</option>
           <option value="rejected">{lang === 'ar' ? 'مرفوضة' : 'Rejected'}</option>
           <option value="failed">{lang === 'ar' ? 'فشلت' : 'Failed'}</option>
@@ -267,7 +269,6 @@ export function OcrDocumentInbox({ onOpenUpload, role = 'admin', focusDocumentId
         <select value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value)} style={inputStyle}>
           <option value="all">{lang === 'ar' ? 'جميع المصادر' : 'All Sources'}</option>
           <option value="website">{lang === 'ar' ? 'الموقع' : 'Website'}</option>
-          <option value="telegram">{lang === 'ar' ? 'تيليجرام' : 'Telegram'}</option>
         </select>
 
         <Button variant="secondary" onClick={loadDocuments} disabled={loading} title="Refresh">
@@ -362,13 +363,9 @@ export function OcrDocumentInbox({ onOpenUpload, role = 'admin', focusDocumentId
               </thead>
               <tbody>
                 {documents.map((doc) => {
-                  const needsCheck =
-                    doc.status === 'needs_review' ||
-                    doc.status === 'extracted' ||
-                    (doc.overall_confidence !== null && Number(doc.overall_confidence) < 70) ||
-                    doc.validation_warnings.length > 0 ||
-                    doc.validation_errors.length > 0
-                  const canDeleteDoc = doc.status !== 'approved' && doc.status !== 'processing'
+                  const reviewCol = getOcrReviewColumnDisplay(doc, lang)
+                  const actionsCol = getOcrActionsDisplay(doc, lang)
+                  const canDeleteDoc = actionsCol.canDelete
                   return (
                   <tr
                     key={doc.id}
@@ -406,12 +403,12 @@ export function OcrDocumentInbox({ onOpenUpload, role = 'admin', focusDocumentId
                           borderRadius: '4px',
                           fontSize: '12px',
                           fontWeight: 600,
-                          background: doc.source === 'telegram' ? 'rgba(59,130,246,0.14)' : 'var(--input-bg)',
-                          border: doc.source === 'telegram' ? '1px solid rgba(59,130,246,0.28)' : '1px solid var(--border-subtle)',
-                          color: doc.source === 'telegram' ? 'var(--sky, #3b82f6)' : 'var(--text-secondary)',
+                          background: 'var(--input-bg)',
+                          border: '1px solid var(--border-subtle)',
+                          color: 'var(--text-secondary)',
                         }}
                       >
-                        {doc.source === 'telegram' ? <Send size={12} /> : <Upload size={12} />}
+                        <Upload size={12} />
                         {doc.source.toUpperCase()}
                       </span>
                     </td>
@@ -422,21 +419,9 @@ export function OcrDocumentInbox({ onOpenUpload, role = 'admin', focusDocumentId
                       </span>
                     </td>
                     <td style={{ padding: '14px 16px', fontWeight: 600, whiteSpace: 'nowrap' }}>
-                      {doc.status === 'approved' ? (
-                        <span style={{ color: 'var(--emerald, #10b981)', fontSize: '13px' }}>
-                          {lang === 'ar' ? 'موثق' : 'Verified'}
-                        </span>
-                      ) : doc.status === 'failed' || doc.status === 'rejected' ? (
-                        <span style={{ color: 'var(--rose-text, #ef4444)', fontSize: '13px' }}>
-                          {lang === 'ar' ? 'يتطلب إجراء' : 'Needs review'}
-                        </span>
-                      ) : (
-                        <span style={{ color: needsCheck ? '#d97706' : 'var(--emerald, #10b981)', fontSize: '13px' }}>
-                          {needsCheck
-                            ? (lang === 'ar' ? 'يحتاج مراجعة' : 'Needs review')
-                            : (lang === 'ar' ? 'جاهز للمراجعة' : 'Ready')}
-                        </span>
-                      )}
+                      <span style={{ color: reviewCol.color, fontSize: '13px' }}>
+                        {reviewCol.label}
+                      </span>
                     </td>
                     <td style={{ padding: '14px 16px', color: 'var(--muted-text)', fontSize: '13px', whiteSpace: 'nowrap' }}>
                       {formatDate(doc.created_at)}
@@ -469,8 +454,8 @@ export function OcrDocumentInbox({ onOpenUpload, role = 'admin', focusDocumentId
                           {lang === 'ar' ? 'حذف' : 'Delete'}
                         </button>
                       ) : (
-                        <span style={{ fontSize: '12px', color: 'var(--muted-text)' }}>
-                          {lang === 'ar' ? 'محمي' : 'Protected'}
+                        <span style={{ fontSize: '12px', color: 'var(--muted-text)', whiteSpace: 'nowrap' }}>
+                          {actionsCol.label}
                         </span>
                       )}
                     </td>
@@ -489,12 +474,7 @@ export function OcrDocumentInbox({ onOpenUpload, role = 'admin', focusDocumentId
         onClose={() => setReviewDrawerOpen(false)}
         onUpdated={loadDocuments}
         canReview={canReview}
-      />
-
-      {/* Telegram Linking Modal */}
-      <TelegramLinkModal
-        isOpen={telegramModalOpen}
-        onClose={() => setTelegramModalOpen(false)}
+        canApprove={role === 'admin'}
       />
 
       {/* Delete Confirmation Modal (Non-Dismissible) */}

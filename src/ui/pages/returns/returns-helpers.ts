@@ -1,0 +1,185 @@
+import type {
+  CreditNoteCreatePayload,
+  CreditNoteRecord,
+  InvoiceLineItem,
+  InvoiceRecord,
+} from '@/lib/invoices/invoice-service'
+
+export const ELIGIBLE_INVOICE_STATUSES = [
+  'issued',
+  'partially_credited',
+  'partially_paid',
+] as const
+
+export function canCreateCreditNoteRole(role?: string): boolean {
+  if (!role) return false
+  return role.toLowerCase() !== 'rep'
+}
+
+export function getLinePackageFactor(line: Pick<InvoiceLineItem, 'invoiced_quantity' | 'invoiced_package_quantity'>): number {
+  const pkgQty = Number(line.invoiced_package_quantity || 0)
+  const baseQty = Number(line.invoiced_quantity || 0)
+  if (pkgQty > 0 && baseQty > 0) {
+    return baseQty / pkgQty
+  }
+  return 1
+}
+
+export function getLineRemainingPackageQuantity(
+  line: Pick<InvoiceLineItem, 'invoiced_quantity' | 'invoiced_package_quantity' | 'remaining_creditable_quantity'>
+): number {
+  const remBase = Number(line.remaining_creditable_quantity || 0)
+  if (remBase <= 0) return 0
+  const factor = getLinePackageFactor(line)
+  return Number((remBase / factor).toFixed(4))
+}
+
+export function isInvoiceLineCreditable(line: InvoiceLineItem): boolean {
+  return Boolean(line.product_id) && getLineRemainingPackageQuantity(line) > 0
+}
+
+export function isInvoiceEligibleForCreditNote(invoice: InvoiceRecord): boolean {
+  if (!ELIGIBLE_INVOICE_STATUSES.includes(invoice.status as any)) {
+    return false
+  }
+  if (Number(invoice.remaining_receivable || 0) <= 0) {
+    return false
+  }
+  return (invoice.lines || []).some(isInvoiceLineCreditable)
+}
+
+export function estimateLineCreditTotal(line: InvoiceLineItem, packageQty: number): number {
+  if (!Number.isFinite(packageQty) || packageQty <= 0) return 0
+  const invoicedPkg = Number(line.invoiced_package_quantity || 0)
+  const lineTotal = Number(line.line_total || 0)
+  if (invoicedPkg > 0 && lineTotal > 0) {
+    return Number(((packageQty / invoicedPkg) * lineTotal).toFixed(2))
+  }
+  const factor = getLinePackageFactor(line)
+  const unitPrice = Number(line.unit_price || 0)
+  return Number((packageQty * factor * unitPrice).toFixed(2))
+}
+
+export interface CreditNoteLineDraftInput {
+  invoice_line_id: string
+  credited_package_quantity: number
+  reason?: string
+}
+
+export function validateCreditNoteDraft(params: {
+  invoice: InvoiceRecord | null
+  reason: string
+  selectedLines: Record<string, { quantity: string; reason?: string }>
+}): { valid: boolean; error?: string; lines: CreditNoteLineDraftInput[] } {
+  const { invoice, reason, selectedLines } = params
+
+  if (!invoice) {
+    return { valid: false, error: 'Please select an eligible invoice.', lines: [] }
+  }
+
+  if (!ELIGIBLE_INVOICE_STATUSES.includes(invoice.status as any)) {
+    return {
+      valid: false,
+      error: `Credit notes can only be created against issued invoices (current status: ${invoice.status}).`,
+      lines: [],
+    }
+  }
+
+  const trimmedReason = reason.trim()
+  if (trimmedReason.length < 2) {
+    return { valid: false, error: 'Please enter a return reason (at least 2 characters).', lines: [] }
+  }
+
+  const lines: CreditNoteLineDraftInput[] = []
+  for (const line of invoice.lines || []) {
+    const entry = selectedLines[line.id]
+    if (!entry) continue
+    const rawQty = entry.quantity.trim()
+    if (!rawQty) continue
+    const qty = Number(rawQty)
+    if (!Number.isFinite(qty) || qty <= 0) {
+      return {
+        valid: false,
+        error: `Return quantity for "${line.product_name || 'line item'}" must be greater than zero.`,
+        lines: [],
+      }
+    }
+    if (!line.product_id) {
+      return {
+        valid: false,
+        error: `Line item "${line.product_name || line.id}" is missing a linked catalog product.`,
+        lines: [],
+      }
+    }
+    const maxPkg = getLineRemainingPackageQuantity(line)
+    if (qty > maxPkg + 1e-4) {
+      return {
+        valid: false,
+        error: `Return quantity (${qty}) for "${line.product_name || 'line item'}" exceeds remaining creditable quantity (${maxPkg}).`,
+        lines: [],
+      }
+    }
+    lines.push({
+      invoice_line_id: line.id,
+      credited_package_quantity: qty,
+      reason: entry.reason?.trim() || undefined,
+    })
+  }
+
+  if (lines.length === 0) {
+    return { valid: false, error: 'Select at least one product line with a return quantity > 0.', lines: [] }
+  }
+
+  const estimatedTotal = lines.reduce((sum, item) => {
+    const line = invoice.lines.find((l) => l.id === item.invoice_line_id)
+    return sum + (line ? estimateLineCreditTotal(line, item.credited_package_quantity) : 0)
+  }, 0)
+  const remainingReceivable = Number(invoice.remaining_receivable || 0)
+  if (estimatedTotal > remainingReceivable + 0.01) {
+    return {
+      valid: false,
+      error: `Estimated credit total (${estimatedTotal.toFixed(2)} EGP) exceeds remaining invoice receivable (${remainingReceivable.toFixed(2)} EGP).`,
+      lines: [],
+    }
+  }
+
+  return { valid: true, lines }
+}
+
+export function buildCreditNotePayload(params: {
+  invoiceId: string
+  issueDate?: string
+  reason: string
+  notes?: string
+  idempotencyKey?: string
+  lines: CreditNoteLineDraftInput[]
+}): CreditNoteCreatePayload {
+  return {
+    invoice_id: params.invoiceId,
+    issue_date: params.issueDate || undefined,
+    reason: params.reason.trim(),
+    notes: params.notes?.trim() || undefined,
+    idempotency_key: params.idempotencyKey || undefined,
+    lines: params.lines,
+  }
+}
+
+export function filterCreditNotes(
+  items: CreditNoteRecord[],
+  search: string,
+  statusFilter: string
+): CreditNoteRecord[] {
+  const q = search.trim().toLowerCase()
+  return items.filter((cn) => {
+    if (statusFilter && statusFilter !== 'all' && cn.status !== statusFilter) {
+      return false
+    }
+    if (!q) return true
+    return (
+      cn.credit_note_number.toLowerCase().includes(q) ||
+      (cn.invoice_number || '').toLowerCase().includes(q) ||
+      (cn.distributor_name || '').toLowerCase().includes(q) ||
+      cn.reason.toLowerCase().includes(q)
+    )
+  })
+}

@@ -1,10 +1,11 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { FileText, DollarSign, Clock, CheckCircle2 } from 'lucide-react'
 import { useT } from '@/lib/i18n'
+import { useLiveRefresh } from '@/lib/hooks/use-live-resource'
 import { reportsApi, type FinancialReport } from '@/lib/reports/reports-service'
-import type { ReportFiltersState } from './ReportFilters'
+import { buildReportApiParams, type ReportFiltersState } from './ReportFilters'
 
 export interface InvoicesApprovalsReportProps {
   filters: ReportFiltersState
@@ -16,30 +17,26 @@ export function InvoicesApprovalsReport({ filters }: InvoicesApprovalsReportProp
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
-  useEffect(() => {
-    let cancelled = false
+  const loadReport = useCallback(async () => {
     setLoading(true)
     setError(null)
-
-    reportsApi
-      .getFinancial({})
-      .then((res) => {
-        if (!cancelled) {
-          setData(res)
-          setLoading(false)
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : String(err))
-          setLoading(false)
-        }
-      })
-
-    return () => {
-      cancelled = true
+    try {
+      const res = await reportsApi.getFinancial(buildReportApiParams(filters))
+      setData(res)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setLoading(false)
     }
   }, [filters])
+
+  useEffect(() => {
+    void loadReport()
+  }, [loadReport])
+
+  useLiveRefresh(['invoices', 'cash-in', 'reports'], () => {
+    void loadReport()
+  })
 
   if (loading) {
     return (

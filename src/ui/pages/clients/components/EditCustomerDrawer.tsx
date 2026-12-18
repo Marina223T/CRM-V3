@@ -4,7 +4,7 @@ import { Button } from '@/ui/design-system/components/Button'
 import { CreatableRegionCombobox } from '@/ui/design-system/components/CreatableRegionCombobox'
 import { StandardModal } from '@/ui/design-system/components/Modal'
 import { emitDataChanged, showErrorToast, showSuccessToast } from '@/lib/feedback/mutation-feedback'
-import { ALL_MOCK_REPS } from '@/ui/design-system/components/RecordFormDrawer'
+import { fetchEligibleUsers, isValidUuid, type EligibleUserOption } from '@/lib/crm/eligible-users'
 import type { Customer } from '@/types/domain'
 import { crmService } from '@/lib/crm/crm-service'
 import { useT } from '@/lib/i18n'
@@ -62,21 +62,47 @@ function EditCustomerDrawerInner({
     customer.relationshipStatus || 'Regular'
   )
   const [statusVal, setStatusVal] = useState(customer.status || 'Active')
-  const [specialty, setSpecialty] = useState(customer.specialty || 'General Medicine')
+  const initialCategory = customer.clientCategory || (customer.type === 'pharmacy' ? 'hco' : 'hcp')
+  const [specialty, setSpecialty] = useState(initialCategory === 'hco' ? '' : (customer.specialty || 'General Medicine'))
   const [classification, setClassification] = useState(
     customer.classification?.startsWith('Class') ? customer.classification : `Class ${customer.classification || 'A'}`
   )
   const [region, setRegion] = useState(customer.region || 'North region')
   const [phone, setPhone] = useState(customer.phone || '01012345678')
   const [address, setAddress] = useState(customer.address || 'Cairo, Egypt')
-  const [assignedRepName, setAssignedRepName] = useState(customer.repName || 'Alex Morgan')
-  const [assignedRepId, setAssignedRepId] = useState(customer.rep_id || 'u-admin-1')
+  const [assignedRepName, setAssignedRepName] = useState(customer.repName || '')
+  const [assignedRepId, setAssignedRepId] = useState(customer.rep_id || '')
   const [notes, setNotes] = useState(customer.notes || '')
   const [active, setActive] = useState(customer.active !== false && customer.status !== 'Inactive')
 
   // Rep search dropdown state
+  const [eligibleReps, setEligibleReps] = useState<EligibleUserOption[]>([])
+  const [repsLoading, setRepsLoading] = useState(false)
+  const [repsError, setRepsError] = useState<string | null>(null)
   const [repSearch, setRepSearch] = useState('')
   const [isRepDropdownOpen, setIsRepDropdownOpen] = useState(false)
+
+  useEffect(() => {
+    if (isRep) return
+    let cancelled = false
+    void (async () => {
+      await Promise.resolve()
+      if (cancelled) return
+      setRepsLoading(true)
+      setRepsError(null)
+      try {
+        const users = await fetchEligibleUsers(role)
+        if (!cancelled) setEligibleReps(users)
+      } catch (err: any) {
+        if (!cancelled) setRepsError(err?.message || 'Failed to load representatives.')
+      } finally {
+        if (!cancelled) setRepsLoading(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [isRep, role])
 
   // Validation
   const [errors, setErrors] = useState<{ name?: string; phone?: string }>({})
@@ -87,7 +113,7 @@ function EditCustomerDrawerInner({
       name !== (customer.name || '') ||
       nameAr !== (customer.name_ar || '') ||
       specialty !== (customer.specialty || '') ||
-      classification !== (customer.classification || '') ||
+      (clientCategory === 'hcp' && classification !== (customer.classification || '')) ||
       region !== (customer.region || '') ||
       phone !== (customer.phone || '01012345678') ||
       address !== (customer.address || 'Cairo, Egypt') ||
@@ -95,15 +121,19 @@ function EditCustomerDrawerInner({
       notes !== (customer.notes || '') ||
       active !== (customer.active !== false && customer.status !== 'Inactive')
     )
-  }, [customer, name, nameAr, specialty, classification, region, phone, address, assignedRepName, notes, active])
+  }, [customer, clientCategory, name, nameAr, specialty, classification, region, phone, address, assignedRepName, notes, active])
 
   const filteredReps = useMemo(() => {
-    if (!repSearch.trim()) return ALL_MOCK_REPS
+    if (!repSearch.trim()) return eligibleReps
     const q = repSearch.toLowerCase()
-    return ALL_MOCK_REPS.filter(
-      (r) => r.name.toLowerCase().includes(q) || (r.region || '').toLowerCase().includes(q)
+    return eligibleReps.filter(
+      (r) =>
+        r.name.toLowerCase().includes(q) ||
+        r.roleLabel.toLowerCase().includes(q) ||
+        (r.region || '').toLowerCase().includes(q) ||
+        (r.businessUnit || '').toLowerCase().includes(q)
     )
-  }, [repSearch])
+  }, [repSearch, eligibleReps])
 
   const { t, lang } = useT()
 
@@ -145,8 +175,8 @@ function EditCustomerDrawerInner({
       hcoType: clientCategory === 'hco' ? hcoType : undefined,
       relationshipStatus: clientCategory === 'hcp' ? relationshipStatus : undefined,
       status: statusVal,
-      specialty,
-      classification,
+      specialty: clientCategory === 'hcp' ? specialty : '',
+      classification: clientCategory === 'hcp' ? classification : undefined,
       region,
       phone: phone.trim(),
       address: address.trim(),
@@ -154,7 +184,7 @@ function EditCustomerDrawerInner({
       rep_id: assignedRepId,
       notes: notes.trim(),
       active: statusVal !== 'Inactive',
-      meta: `${specialty} · ${region} · ${classification}`,
+      meta: clientCategory === 'hcp' ? `${specialty} · ${region} · ${classification}` : `${hcoType} · ${region}`,
     }
 
     const isHco = customer.clientCategory === 'hco' || customer.type === 'pharmacy'
@@ -166,10 +196,10 @@ function EditCustomerDrawerInner({
             name: name.trim(),
             name_ar: nameAr.trim() || undefined,
             hco_type: hcoType,
-            classification,
             region,
             phone: phone.trim() || undefined,
             address: address.trim() || undefined,
+            assigned_rep_id: !isRep && isValidUuid(assignedRepId) ? assignedRepId : undefined,
             notes: notes.trim() || undefined,
             is_active: statusVal !== 'Inactive',
           })
@@ -181,6 +211,7 @@ function EditCustomerDrawerInner({
             region,
             phone: phone.trim() || undefined,
             address: address.trim() || undefined,
+            assigned_rep_id: !isRep && isValidUuid(assignedRepId) ? assignedRepId : undefined,
             relationship_status: relationshipStatus as any,
             notes: notes.trim() || undefined,
             is_active: statusVal !== 'Inactive',
@@ -224,7 +255,7 @@ function EditCustomerDrawerInner({
       isOpen
       isDirty={isDirty}
       onClose={handleClose}
-      kicker={customer.specialty === 'Pharmacy' ? t('clients.edit.editPharmacy') : t('clients.edit.editDoctor')}
+      kicker={(customer.clientCategory === 'hco' || customer.type === 'pharmacy') ? t('clients.edit.editPharmacy') : t('clients.edit.editDoctor')}
       title={customer.name}
       size="md"
       footer={
@@ -299,7 +330,15 @@ function EditCustomerDrawerInner({
               {lang === 'ar' ? 'فئة العميل' : 'Client Category'}
               <select
                 value={clientCategory}
-                onChange={(e) => setClientCategory(e.target.value as 'hcp' | 'hco')}
+                onChange={(e) => {
+                  const next = e.target.value as 'hcp' | 'hco'
+                  setClientCategory(next)
+                  if (next === 'hco') {
+                    setSpecialty('')
+                  } else if (!specialty) {
+                    setSpecialty('General Medicine')
+                  }
+                }}
                 disabled={!isOwnCustomer}
               >
                 <option value="hcp">{lang === 'ar' ? 'مهني صحي (HCP)' : 'Healthcare Professional (HCP)'}</option>
@@ -370,37 +409,41 @@ function EditCustomerDrawerInner({
               </select>
             </label>
 
-            {/* Specialty */}
-            <label>
-              {t('clients.edit.specialty')}
-              <select
-                value={specialty}
-                onChange={(e) => setSpecialty(e.target.value)}
-                disabled={!isOwnCustomer}
-              >
-                <option value="Cardiology">Cardiology</option>
-                <option value="Pediatrics">Pediatrics</option>
-                <option value="General Medicine">General Medicine</option>
-                <option value="Pharmacy">Pharmacy</option>
-                <option value="Dermatology">Dermatology</option>
-                <option value="Orthopedics">Orthopedics</option>
-                <option value="Neurology">Neurology</option>
-              </select>
-            </label>
+            {/* Specialty (HCPs only) */}
+            {clientCategory === 'hcp' && (
+              <label>
+                {t('clients.edit.specialty')}
+                <select
+                  value={specialty || 'General Medicine'}
+                  onChange={(e) => setSpecialty(e.target.value)}
+                  disabled={!isOwnCustomer}
+                >
+                  <option value="Cardiology">Cardiology</option>
+                  <option value="Pediatrics">Pediatrics</option>
+                  <option value="General Medicine">General Medicine</option>
+                  <option value="Pharmacy">Pharmacy</option>
+                  <option value="Dermatology">Dermatology</option>
+                  <option value="Orthopedics">Orthopedics</option>
+                  <option value="Neurology">Neurology</option>
+                </select>
+              </label>
+            )}
 
-            {/* Classification */}
-            <label>
-              {t('clients.edit.class')}
-              <select
-                value={classification}
-                onChange={(e) => setClassification(e.target.value)}
-                disabled={!isOwnCustomer}
-              >
-                <option value="Class A">{t('clients.edit.classAHigh')}</option>
-                <option value="Class B">{t('clients.edit.classBMedium')}</option>
-                <option value="Class C">{t('clients.edit.classCStandard')}</option>
-              </select>
-            </label>
+            {/* Classification (HCPs only) */}
+            {clientCategory === 'hcp' && (
+              <label>
+                {t('clients.edit.class')}
+                <select
+                  value={classification}
+                  onChange={(e) => setClassification(e.target.value)}
+                  disabled={!isOwnCustomer}
+                >
+                  <option value="Class A">{t('clients.edit.classAHigh')}</option>
+                  <option value="Class B">{t('clients.edit.classBMedium')}</option>
+                  <option value="Class C">{t('clients.edit.classCStandard')}</option>
+                </select>
+              </label>
+            )}
 
             {/* Region */}
             <label>
@@ -474,8 +517,10 @@ function EditCustomerDrawerInner({
               >
                 <UserCheck size={18} style={{ color: 'var(--ocean)' }} />
                 <div style={{ flex: 1 }}>
-                  <div style={{ fontWeight: 600, fontSize: '14px' }}>{assignedRepName}</div>
-                  <div style={{ fontSize: '12px', color: 'var(--muted-text)' }}>{t('clients.edit.idLabel', { id: assignedRepId })}</div>
+                  <div style={{ fontWeight: 600, fontSize: '14px' }}>{assignedRepName || (lang === 'ar' ? 'غير معين' : 'Unassigned')}</div>
+                  <div style={{ fontSize: '12px', color: 'var(--muted-text)' }}>
+                    {assignedRepId ? t('clients.edit.idLabel', { id: assignedRepId }) : (lang === 'ar' ? 'لم يتم اختيار ممثل' : 'No representative selected')}
+                  </div>
                 </div>
               </div>
 
@@ -510,34 +555,48 @@ function EditCustomerDrawerInner({
                     />
                   </div>
                   <div style={{ maxHeight: '180px', overflowY: 'auto' }}>
-                    {filteredReps.map((rep) => (
-                      <div
-                        key={rep.id}
-                        onClick={() => {
-                          setAssignedRepName(rep.name)
-                          setAssignedRepId(rep.id)
-                          setIsRepDropdownOpen(false)
-                        }}
-                        style={{
-                          padding: '8px 12px',
-                          borderRadius: '6px',
-                          cursor: 'pointer',
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          fontSize: '13px',
-                          background: assignedRepId === rep.id ? 'var(--ocean-light, rgba(2, 132, 199, 0.1))' : 'transparent',
-                        }}
-                      >
-                        <div>
-                          <strong>{rep.name}</strong>
-                          <span style={{ fontSize: '11px', color: 'var(--muted-text)', marginInlineStart: '8px' }}>
-                            {rep.region}
-                          </span>
-                        </div>
-                        {assignedRepId === rep.id && <Check size={14} style={{ color: 'var(--ocean)' }} />}
+                    {repsLoading ? (
+                      <div style={{ padding: '10px', fontSize: '12px', color: 'var(--muted-text)', textAlign: 'center' }}>
+                        Loading representatives...
                       </div>
-                    ))}
+                    ) : repsError ? (
+                      <div style={{ padding: '10px', fontSize: '12px', color: '#dc2626', textAlign: 'center' }}>
+                        {repsError}
+                      </div>
+                    ) : filteredReps.length === 0 ? (
+                      <div style={{ padding: '10px', fontSize: '12px', color: 'var(--muted-text)', textAlign: 'center' }}>
+                        No eligible representatives found
+                      </div>
+                    ) : (
+                      filteredReps.map((rep) => (
+                        <div
+                          key={rep.id}
+                          onClick={() => {
+                            setAssignedRepName(rep.name)
+                            setAssignedRepId(rep.id)
+                            setIsRepDropdownOpen(false)
+                          }}
+                          style={{
+                            padding: '8px 12px',
+                            borderRadius: '6px',
+                            cursor: 'pointer',
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            fontSize: '13px',
+                            background: assignedRepId === rep.id ? 'var(--ocean-light, rgba(2, 132, 199, 0.1))' : 'transparent',
+                          }}
+                        >
+                          <div>
+                            <strong>{rep.name}</strong>
+                            <span style={{ fontSize: '11px', color: 'var(--muted-text)', marginInlineStart: '8px' }}>
+                              {rep.roleLabel}{rep.region || rep.businessUnit ? ` · ${rep.region || rep.businessUnit}` : ''}
+                            </span>
+                          </div>
+                          {assignedRepId === rep.id && <Check size={14} style={{ color: 'var(--ocean)' }} />}
+                        </div>
+                      ))
+                    )}
                   </div>
                 </div>
               )}

@@ -7,10 +7,19 @@ import { useT } from '@/lib/i18n'
 import type { VisitPlan } from '@/types/domain'
 import type { UserRole } from '@/lib/auth/types'
 import {
+  apiAddVisitPlanItem,
   apiCreateVisitPlan,
+  apiDeleteVisitPlanItem,
+  apiGetVisitPlan,
   apiSubmitVisitPlan,
   apiUpdateVisitPlan,
+  apiUpdateVisitPlanItem,
+  buildStopDraftsFromApiPlan,
+  diffPlanStops,
+  toIsoDateInput,
+  toTimeInput,
   type ApiVisitPlan,
+  type PlanStopDraft,
 } from '@/lib/visit-plans/visit-plans-service'
 import { emitDataChanged, showErrorToast, showSuccessToast } from '@/lib/feedback/mutation-feedback'
 
@@ -28,14 +37,6 @@ interface ApiRepOption {
   id: string
   full_name: string
   role: string
-}
-
-interface PlanStopDraft {
-  id: string
-  hcpId: string
-  plannedDate: string
-  plannedTime: string
-  objective: string
 }
 
 export interface EditVisitPlanDrawerProps {
@@ -68,12 +69,21 @@ function EditVisitPlanDrawerInner({
 
   const [title, setTitle] = useState(() => plan?.name || '')
   const [repId, setRepId] = useState(() => plan?.repId || currentUserId || '')
-  const [startDate, setStartDate] = useState(() => plan?.startDate || today)
-  const [endDate, setEndDate] = useState(() => plan?.endDate || nextWeek)
+  const [startDate, setStartDate] = useState(() => toIsoDateInput(plan?.startDate) || today)
+  const [endDate, setEndDate] = useState(() => toIsoDateInput(plan?.endDate) || nextWeek)
   const [notes, setNotes] = useState(() => plan?.notes || '')
-  const [stops, setStops] = useState<PlanStopDraft[]>(() =>
-    plan ? [] : [{ id: 'stop-init-1', hcpId: '', plannedDate: today, plannedTime: '10:00', objective: '' }],
-  )
+  const initialMappedStops: PlanStopDraft[] = plan
+    ? (plan.stops || []).map((s) => ({
+        id: s.id,
+        isExisting: true,
+        hcpId: s.clientId || '',
+        plannedDate: toIsoDateInput(s.plannedDate) || toIsoDateInput(plan.startDate) || today,
+        plannedTime: toTimeInput(s.plannedTime),
+        objective: s.purpose || '',
+      }))
+    : [{ id: 'stop-init-1', isExisting: false, hcpId: '', plannedDate: today, plannedTime: '10:00', objective: '' }]
+  const [initialStops, setInitialStops] = useState<PlanStopDraft[]>(() => (plan ? initialMappedStops : []))
+  const [stops, setStops] = useState<PlanStopDraft[]>(() => initialMappedStops)
 
   const [hcps, setHcps] = useState<ApiHcpOption[]>([])
   const [reps, setReps] = useState<ApiRepOption[]>([])
@@ -87,10 +97,21 @@ function EditVisitPlanDrawerInner({
     const repReq = !isRepLocked
       ? fetch(`${API_BASE}/admin/users?page=1&page_size=200`, { credentials: 'include' })
       : Promise.resolve(null)
+    const detailReq = plan?.id ? apiGetVisitPlan(plan.id).catch(() => null) : Promise.resolve(null)
 
-    Promise.all([hcpReq, repReq])
-      .then(async ([hRes, rRes]) => {
+    Promise.all([hcpReq, repReq, detailReq])
+      .then(async ([hRes, rRes, freshPlan]) => {
         if (!active) return
+        if (freshPlan) {
+          setTitle(freshPlan.title || '')
+          setRepId(freshPlan.rep_id || '')
+          setStartDate(toIsoDateInput(freshPlan.period_start))
+          setEndDate(toIsoDateInput(freshPlan.period_end))
+          setNotes(freshPlan.notes || '')
+          const freshDrafts = buildStopDraftsFromApiPlan(freshPlan)
+          setInitialStops(freshDrafts)
+          setStops(freshDrafts)
+        }
         if (hRes.ok) {
           const hd = await hRes.json()
           const list: ApiHcpOption[] = Array.isArray(hd.items) ? hd.items : []
@@ -119,9 +140,17 @@ function EditVisitPlanDrawerInner({
     return () => {
       active = false
     }
-  }, [isCreate, currentUserId, isRepLocked])
+  }, [isCreate, plan?.id, currentUserId, isRepLocked])
 
-  const isDirty = Boolean(title.trim() || notes.trim() || stops.some((s) => s.objective.trim()))
+  const isDirty = isCreate
+    ? Boolean(title.trim() || notes.trim() || stops.some((s) => s.objective.trim()))
+    : Boolean(
+        title !== (plan?.name || '') ||
+          startDate !== toIsoDateInput(plan?.startDate) ||
+          endDate !== toIsoDateInput(plan?.endDate) ||
+          notes !== (plan?.notes || '') ||
+          JSON.stringify(stops) !== JSON.stringify(initialStops),
+      )
 
   const validate = (): boolean => {
     setError(null)
@@ -133,7 +162,7 @@ function EditVisitPlanDrawerInner({
       setError(lang === 'ar' ? 'تاريخ النهاية يجب أن يكون بعد البداية' : 'End date must be on or after start date')
       return false
     }
-    if (isCreate && stops.filter((s) => s.hcpId).length === 0) {
+    if (stops.filter((s) => s.hcpId).length === 0) {
       setError(lang === 'ar' ? 'يرجى إضافة طبيب واحد على الأقل' : 'Please select at least one HCP stop')
       return false
     }
@@ -168,8 +197,29 @@ function EditVisitPlanDrawerInner({
           title: title.trim() || plan.name,
           period_start: startDate,
           period_end: endDate,
-          notes: notes.trim() || null,
+          notes: notes.trim(),
         })
+
+        const { removedIds, updated, added } = diffPlanStops(initialStops, stops)
+        for (const itemId of removedIds) {
+          saved = await apiDeleteVisitPlanItem(plan.id, itemId)
+        }
+        for (const st of updated) {
+          saved = await apiUpdateVisitPlanItem(plan.id, st.id, {
+            hcp_id: st.hcpId,
+            planned_date: st.plannedDate || startDate,
+            planned_time: st.plannedTime ? `${st.plannedTime.slice(0, 5)}:00` : null,
+            objective: st.objective.trim() || null,
+          })
+        }
+        for (const st of added) {
+          saved = await apiAddVisitPlanItem(plan.id, {
+            hcp_id: st.hcpId,
+            planned_date: st.plannedDate || startDate,
+            planned_time: st.plannedTime ? `${st.plannedTime.slice(0, 5)}:00` : null,
+            objective: st.objective.trim() || null,
+          })
+        }
       }
 
       if (submitForApproval && (saved.status === 'draft' || saved.status === 'rejected')) {
@@ -227,24 +277,38 @@ function EditVisitPlanDrawerInner({
           <Button variant="secondary" type="button" onClick={onClose} disabled={saving}>
             {lang === 'ar' ? 'إلغاء' : 'Cancel'}
           </Button>
-          <Button
-            variant="secondary"
-            type="button"
-            onClick={() => void persistPlan(false)}
-            loading={saving}
-            data-testid="save-visit-plan-draft-btn"
-          >
-            {lang === 'ar' ? 'حفظ كمسودة' : 'Save Draft'}
-          </Button>
-          <Button
-            variant="primary"
-            type="button"
-            onClick={() => void persistPlan(true)}
-            loading={saving}
-            data-testid="submit-visit-plan-btn"
-          >
-            {lang === 'ar' ? 'حفظ وإرسال للاعتماد' : 'Save & Submit for Approval'}
-          </Button>
+          {isCreate || plan?.status === 'Draft' || plan?.status === 'Rejected' ? (
+            <>
+              <Button
+                variant="secondary"
+                type="button"
+                onClick={() => void persistPlan(false)}
+                loading={saving}
+                data-testid="save-visit-plan-draft-btn"
+              >
+                {lang === 'ar' ? 'حفظ كمسودة' : 'Save Draft'}
+              </Button>
+              <Button
+                variant="primary"
+                type="button"
+                onClick={() => void persistPlan(true)}
+                loading={saving}
+                data-testid="submit-visit-plan-btn"
+              >
+                {lang === 'ar' ? 'حفظ وإرسال للاعتماد' : 'Save & Submit for Approval'}
+              </Button>
+            </>
+          ) : (
+            <Button
+              variant="primary"
+              type="button"
+              onClick={() => void persistPlan(false)}
+              loading={saving}
+              data-testid="save-visit-plan-changes-btn"
+            >
+              {lang === 'ar' ? 'حفظ التعديلات' : 'Save Changes'}
+            </Button>
+          )}
         </>
       }
     >
@@ -256,6 +320,7 @@ function EditVisitPlanDrawerInner({
             {lang === 'ar' ? 'عنوان الخطة' : 'Plan Title'}
             <input
               style={inputStyle}
+              name="title"
               data-testid="visit-plan-title-input"
               placeholder={lang === 'ar' ? 'مثال: خطة الأسبوع الأول - القاهرة' : 'e.g. Week 1 Cairo Coverage Plan'}
               value={title}
@@ -287,8 +352,7 @@ function EditVisitPlanDrawerInner({
           </label>
         </div>
 
-        {isCreate && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--heading-text)' }}>
                 {lang === 'ar' ? 'الزيارات المخططة (الأطباء)' : 'Planned Stops (HCPs)'} *
@@ -376,11 +440,12 @@ function EditVisitPlanDrawerInner({
                 </div>
               ))}
           </div>
-        )}
 
         <label style={labelStyle}>
           {lang === 'ar' ? 'ملاحظات' : 'Notes'}
           <textarea
+            name="notes"
+            data-testid="visit-plan-notes-input"
             style={{ ...inputStyle, minHeight: '56px', resize: 'vertical' }}
             value={notes}
             onChange={(e) => setNotes(e.target.value)}

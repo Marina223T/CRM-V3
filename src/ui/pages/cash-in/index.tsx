@@ -17,7 +17,7 @@ import { useT } from '@/lib/i18n'
 import { formatCurrency } from '@/lib/format'
 import { cashInApi } from '@/lib/cash-in/cash-in-service'
 import { useLiveRefresh } from '@/lib/hooks/use-live-resource'
-import { showSuccessToast } from '@/lib/feedback/mutation-feedback'
+import { showSuccessToast, emitDataChanged } from '@/lib/feedback/mutation-feedback'
 import type { CashInKPIs, CashReceiptRecord, DistributorARSummary } from '@/lib/cash-in/cash-in-service'
 import { RecordCollectionDrawer } from './components/RecordCollectionDrawer'
 import { OutstandingInvoicesView } from './components/OutstandingInvoicesView'
@@ -133,6 +133,7 @@ export default function CashInPage({
     loadKpis()
     loadReceipts()
     loadDistributorSummary()
+    emitDataChanged('cash-in', 'invoices', 'dashboard', 'reports')
   }, [lang, loadKpis, loadReceipts, loadDistributorSummary])
 
   const handleVoidReceipt = useCallback(async (receiptId: string, reason: string) => {
@@ -142,6 +143,7 @@ export default function CashInPage({
       loadKpis()
       loadReceipts()
       loadDistributorSummary()
+      emitDataChanged('cash-in', 'invoices', 'dashboard', 'reports')
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to void receipt'
       showToast(`Error: ${msg}`)
@@ -364,11 +366,11 @@ export default function CashInPage({
               <p style={{ fontSize: '13px', marginTop: '6px' }}>{lang === 'ar' ? 'سيظهر سجل التحصيلات الحقيقية هنا' : 'Real cash receipts will appear here once recorded'}</p>
             </div>
           )}
-          {receipts.filter(r => !searchQuery || r.receipt_number.toLowerCase().includes(searchQuery.toLowerCase()) || (r.distributor_name || '').toLowerCase().includes(searchQuery.toLowerCase())).map(receipt => (
+          {receipts.filter(r => !searchQuery || r.receipt_number.toLowerCase().includes(searchQuery.toLowerCase()) || ((r.distributor_name || r.hco_name || '')).toLowerCase().includes(searchQuery.toLowerCase())).map(receipt => (
             <div key={receipt.id} style={{ padding: '16px 20px', borderRadius: '14px', background: 'var(--card-bg, #ffffff)', border: '1px solid var(--border-card, #e2e8f0)', marginBottom: '12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
               <div>
                 <div style={{ fontWeight: 700, fontSize: '14px', color: 'var(--heading-text)' }}>{receipt.receipt_number}</div>
-                <div style={{ fontSize: '12px', color: 'var(--muted-text)', marginTop: '2px' }}>{receipt.distributor_name} · {receipt.receipt_date}</div>
+                <div style={{ fontSize: '12px', color: 'var(--muted-text)', marginTop: '2px' }}>{receipt.distributor_name || receipt.hco_name || 'Customer'} · {receipt.receipt_date}</div>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
                 <span style={{ fontWeight: 800, fontSize: '15px', color: receipt.status === 'voided' ? 'var(--muted-text)' : 'var(--green-text, #10b981)', textDecoration: receipt.status === 'voided' ? 'line-through' : 'none' }}>

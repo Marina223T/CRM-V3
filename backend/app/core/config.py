@@ -8,6 +8,12 @@ _ENV_FILE = Path(__file__).resolve().parent.parent.parent / ".env"
 
 DEFAULT_DEV_SECRET = "navigen-secret-key-change-in-production-2026-phase1b-secure"
 DEFAULT_DEV_BOOTSTRAP = "navigen-first-admin-bootstrap-secret-2026"
+DEFAULT_DEV_CORS_ORIGINS = [
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "http://localhost:3001",
+    "http://127.0.0.1:3001",
+]
 
 
 class Settings(BaseSettings):
@@ -18,12 +24,7 @@ class Settings(BaseSettings):
     SECRET_KEY: str = DEFAULT_DEV_SECRET
     BOOTSTRAP_SECRET: str = DEFAULT_DEV_BOOTSTRAP
     FRONTEND_URL: str = "http://localhost:3000"
-    CORS_ORIGINS: list[str] = [
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-        "http://localhost:3001",
-        "http://127.0.0.1:3001",
-    ]
+    CORS_ORIGINS: list[str] = list(DEFAULT_DEV_CORS_ORIGINS)
 
     # Session Cookies
     COOKIE_NAME: str = "navigen_session"
@@ -80,6 +81,7 @@ class Settings(BaseSettings):
     ADMIN_BOOTSTRAP_PASSWORD: str = ""
 
     # OCR Pipeline
+    UPLOAD_ROOT_DIR: str = ""
     OCR_ENABLED: bool = True
     OCR_ENGINE: Literal["local", "easyocr", "tesseract", "invoice_ocr", "hybrid", "paddle"] = "local"
     OCR_TABLE_PARSER: Literal["legacy", "new"] = "new"
@@ -182,6 +184,16 @@ class Settings(BaseSettings):
             self.COOKIE_SECURE = True
             self.CSRF_COOKIE_SECURE = True
             self.HSTS_ENABLED = True
+
+            # 4. Never silently retain localhost CORS defaults in production
+            if self.CORS_ORIGINS == DEFAULT_DEV_CORS_ORIGINS:
+                self.CORS_ORIGINS = [self.FRONTEND_URL.rstrip("/")]
+            for origin in self.CORS_ORIGINS:
+                low = origin.lower()
+                if "localhost" in low or "127.0.0.1" in low:
+                    raise ValueError(
+                        "In production, CORS_ORIGINS cannot include localhost or 127.0.0.1."
+                    )
 
         return self
 

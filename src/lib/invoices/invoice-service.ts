@@ -145,6 +145,71 @@ export interface InvoiceAgingSummary {
   distributors: DistributorReceivableSummary[]
 }
 
+export interface CreditNoteLineRecord {
+  id: string
+  invoice_line_id: string
+  product_id: string
+  product_name?: string | null
+  product_code?: string | null
+  credited_package_quantity: string
+  credited_quantity: string
+  base_unit: string
+  unit_price: string
+  line_subtotal: string
+  tax_amount: string
+  line_total: string
+  reason?: string | null
+  created_at: string
+}
+
+export interface CreditNoteRecord {
+  id: string
+  credit_note_number: string
+  invoice_id: string
+  invoice_number?: string | null
+  distributor_id?: string | null
+  distributor_name?: string | null
+  issue_date: string
+  currency: string
+  status: string
+  subtotal: string
+  tax_amount: string
+  total_amount: string
+  reason: string
+  notes?: string | null
+  rejection_reason?: string | null
+  created_by_id: string
+  created_by_name?: string | null
+  approved_by_id?: string | null
+  approved_by_name?: string | null
+  approved_at?: string | null
+  idempotency_key?: string | null
+  created_at: string
+  updated_at: string
+  lines: CreditNoteLineRecord[]
+}
+
+export interface CreditNoteListResponse {
+  items: CreditNoteRecord[]
+  total: number
+  page: number
+  page_size: number
+  total_pages: number
+}
+
+export interface CreditNoteCreatePayload {
+  invoice_id: string
+  issue_date?: string
+  reason: string
+  notes?: string
+  idempotency_key?: string
+  lines: Array<{
+    invoice_line_id: string
+    credited_package_quantity: number
+    reason?: string
+  }>
+}
+
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const method = (options.method || 'GET').toUpperCase()
   const headers = new Headers(options.headers || {})
@@ -254,19 +319,34 @@ export const invoiceApi = {
     )
   },
 
-  createCreditNote: (payload: {
-    invoice_id: string
-    reason: string
-    notes?: string
-    lines: Array<{
-      invoice_line_id: string
-      credited_package_quantity: number
-      reason?: string
-    }>
-  }) =>
-    request<any>('/invoices/credit-notes', {
+  getCreditNotes: (params: Record<string, any> = {}) => {
+    const sp = new URLSearchParams()
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '') {
+        sp.set(k, String(v))
+      }
+    })
+    const qs = sp.toString()
+    return request<CreditNoteListResponse>(`/invoices/credit-notes${qs ? `?${qs}` : ''}`)
+  },
+
+  getCreditNote: (id: string) => request<CreditNoteRecord>(`/invoices/credit-notes/${id}`),
+
+  createCreditNote: (payload: CreditNoteCreatePayload) =>
+    request<CreditNoteRecord>('/invoices/credit-notes', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  approveCreditNote: (id: string) =>
+    request<CreditNoteRecord>(`/invoices/credit-notes/${id}/approve`, {
+      method: 'POST',
+    }),
+
+  rejectCreditNote: (id: string, rejection_reason: string) =>
+    request<CreditNoteRecord>(`/invoices/credit-notes/${id}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({ rejection_reason }),
     }),
 
   getSummaryKPIs: (startDate?: string, endDate?: string) => {

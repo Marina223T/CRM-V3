@@ -56,7 +56,7 @@ export default function ClientsPage({
         status: item.status,
         active: item.active,
         specialty: item.specialty,
-        classification: item.classification,
+        classification: item.client_category === 'hcp' ? (item.classification || undefined) : undefined,
         region: item.region,
         repName: item.rep_name || 'Unassigned',
         rep_id: item.rep_id || undefined,
@@ -676,7 +676,7 @@ export default function ClientsPage({
                           color: isHco ? '#2563eb' : '#059669',
                         }}
                       >
-                        {isHco ? 'HCO' : 'HCP'} · {client.specialty || client.classification}
+                        {isHco ? `HCO · ${client.specialty}` : `HCP · ${client.specialty || client.classification}`}
                       </span>
                       <strong style={{ fontSize: '15px', display: 'block' }}>{client.name}</strong>
                       {client.name_ar && (

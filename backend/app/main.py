@@ -17,10 +17,12 @@ from app.api.v1.samples import router as samples_router
 from app.api.v1.sell_out import router as sell_out_router
 from app.api.v1.sell_in import router as sell_in_router
 from app.api.v1.invoices import router as invoices_router
+from app.api.v1.returns import router as returns_router
 from app.api.v1.cash_in import router as cash_in_router
 from app.api.v1.targets import router as targets_router
 from app.api.v1.reports import router as reports_router
 from app.api.v1.ocr_documents import router as ocr_router
+from app.api.v1.notifications import router as notifications_router
 from app.core.config import settings
 from app.core.middleware import (
     CSRFProtectionMiddleware,
@@ -118,10 +120,12 @@ app.include_router(samples_router, prefix="/api/v1")
 app.include_router(sell_out_router, prefix="/api/v1")
 app.include_router(sell_in_router, prefix="/api/v1")
 app.include_router(invoices_router, prefix="/api/v1")
+app.include_router(returns_router, prefix="/api/v1")
 app.include_router(cash_in_router, prefix="/api/v1")
 app.include_router(targets_router, prefix="/api/v1")
 app.include_router(reports_router, prefix="/api/v1")
 app.include_router(ocr_router, prefix="/api/v1")
+app.include_router(notifications_router, prefix="/api/v1")
 
 
 @app.get("/health")
