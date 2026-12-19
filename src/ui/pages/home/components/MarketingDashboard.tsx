@@ -2,7 +2,6 @@
 
 import { useEffect, useState } from 'react'
 import {
-  Package,
   TrendingUp,
   AlertTriangle,
   Activity,
@@ -12,10 +11,10 @@ import { formatCurrencyCompact } from '@/lib/format'
 import { reportsApi } from '@/lib/reports/reports-service'
 import type {
   SalesDistributionReport,
-  VisitsMedicalReport,
   InventoryReport,
 } from '@/lib/reports/reports-service'
 import type { User } from '@/lib/auth/types'
+import { loadMarketingDashboardData } from './marketing-dashboard-helpers'
 
 interface MarketingDashboardProps {
   user: User | null
@@ -30,18 +29,17 @@ export function MarketingDashboard({ user }: MarketingDashboardProps) {
   const isAr = lang === 'ar'
   const [dateRange, setDateRange] = useState<'month' | 'quarter' | 'year'>('month')
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [unauthorized, setUnauthorized] = useState(false)
+  const [salesError, setSalesError] = useState<string | null>(null)
+  const [inventoryError, setInventoryError] = useState<string | null>(null)
 
   const [salesReport, setSalesReport] = useState<SalesDistributionReport | null>(null)
-  const [visitsReport, setVisitsReport] = useState<VisitsMedicalReport | null>(null)
   const [inventoryReport, setInventoryReport] = useState<InventoryReport | null>(null)
 
   useEffect(() => {
     let active = true
     setLoading(true)
-    setError(null)
-    setUnauthorized(false)
+    setSalesError(null)
+    setInventoryError(null)
 
     const now = new Date()
     const start = new Date(
@@ -57,24 +55,13 @@ export function MarketingDashboard({ user }: MarketingDashboardProps) {
       end_date: fmt(now),
     }
 
-    Promise.all([
-      reportsApi.getSalesDistribution(params),
-      reportsApi.getVisitsMedical(params),
-      reportsApi.getInventory({}),
-    ])
-      .then(([sales, visits, inventory]) => {
+    loadMarketingDashboardData(reportsApi, params)
+      .then((res) => {
         if (!active) return
-        setSalesReport(sales)
-        setVisitsReport(visits)
-        setInventoryReport(inventory)
-      })
-      .catch((err: any) => {
-        if (!active) return
-        if (err?.status === 403 || err?.statusCode === 403) {
-          setUnauthorized(true)
-        } else {
-          setError(err instanceof Error ? err.message : 'Failed to load Marketing dashboard data')
-        }
+        setSalesReport(res.salesReport)
+        setInventoryReport(res.inventoryReport)
+        setSalesError(res.salesError)
+        setInventoryError(res.inventoryError)
       })
       .finally(() => {
         if (active) setLoading(false)
@@ -93,26 +80,8 @@ export function MarketingDashboard({ user }: MarketingDashboardProps) {
     )
   }
 
-  if (unauthorized) {
-    return (
-      <div className="panel" style={{ padding: '32px', textAlign: 'center' }}>
-        <AlertTriangle style={{ margin: '0 auto 8px' }} />
-        <p>{isAr ? 'غير مصرح لك بعرض هذه البيانات.' : 'You are not authorized to view this dashboard.'}</p>
-      </div>
-    )
-  }
-
-  if (error) {
-    return (
-      <div className="panel" style={{ padding: '32px', textAlign: 'center' }}>
-        <p className="text-red-500">{error}</p>
-      </div>
-    )
-  }
-
   const totalSales = Number(salesReport?.kpis.total_delivered_amount_egp ?? 0)
   const sellOutNetQty = Number(salesReport?.kpis.sell_out_net_qty ?? 0)
-  const samplesDistributed = Number(visitsReport?.kpis.total_samples_distributed ?? 0)
   const nearExpiryStock = Number(inventoryReport?.kpis.near_expiry_stock_base_units ?? 0)
   const productRows = (salesReport?.by_product ?? []).slice(0, 6)
 
@@ -143,34 +112,40 @@ export function MarketingDashboard({ user }: MarketingDashboardProps) {
             <span className="eyebrow">{isAr ? 'قيمة المبيعات المسلمة' : 'Delivered Sell-In Value'}</span>
             <TrendingUp size={16} />
           </div>
-          <strong style={{ fontSize: '1.5rem', display: 'block', marginTop: '8px' }}>{formatCurrencyCompact(totalSales, 'EGP', lang)}</strong>
+          <strong style={{ fontSize: '1.5rem', display: 'block', marginTop: '8px' }}>
+            {salesError ? '—' : formatCurrencyCompact(totalSales, 'EGP', lang)}
+          </strong>
         </div>
         <div className="panel" style={{ padding: '16px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <span className="eyebrow">{isAr ? 'صافي كمية البيع الثانوي' : 'Net Sell-Out Quantity'}</span>
             <Activity size={16} />
           </div>
-          <strong style={{ fontSize: '1.5rem', display: 'block', marginTop: '8px' }}>{sellOutNetQty.toLocaleString()}</strong>
-        </div>
-        <div className="panel" style={{ padding: '16px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span className="eyebrow">{isAr ? 'العينات الموزعة' : 'Samples Distributed'}</span>
-            <Package size={16} />
-          </div>
-          <strong style={{ fontSize: '1.5rem', display: 'block', marginTop: '8px' }}>{samplesDistributed.toLocaleString()}</strong>
+          <strong style={{ fontSize: '1.5rem', display: 'block', marginTop: '8px' }}>
+            {salesError ? '—' : sellOutNetQty.toLocaleString()}
+          </strong>
         </div>
         <div className="panel" style={{ padding: '16px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <span className="eyebrow">{isAr ? 'مخزون قريب الانتهاء' : 'Near-Expiry Stock'}</span>
             <AlertTriangle size={16} />
           </div>
-          <strong style={{ fontSize: '1.5rem', display: 'block', marginTop: '8px' }}>{nearExpiryStock.toLocaleString()}</strong>
+          <strong style={{ fontSize: '1.5rem', display: 'block', marginTop: '8px' }}>
+            {inventoryError ? '—' : nearExpiryStock.toLocaleString()}
+          </strong>
+          {inventoryError && (
+            <span style={{ fontSize: '0.8rem', color: 'var(--muted)' }}>
+              {isAr ? 'تعذر تحميل بيانات المخزون.' : 'Inventory data unavailable.'}
+            </span>
+          )}
         </div>
       </div>
 
       <div className="panel" style={{ padding: '20px' }}>
         <h3 style={{ margin: '0 0 12px' }}>{isAr ? 'أداء المنتجات' : 'Product Commercial Performance'}</h3>
-        {productRows.length === 0 ? (
+        {salesError ? (
+          <p>{isAr ? 'تعذر تحميل بيانات المبيعات لهذه الفترة.' : 'Sales performance data is currently unavailable.'}</p>
+        ) : productRows.length === 0 ? (
           <p>{isAr ? 'لا توجد بيانات منتجات لهذه الفترة.' : 'No product performance data for this period.'}</p>
         ) : (
           <div className="collection-list">

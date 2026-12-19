@@ -1,5 +1,6 @@
 import logging
 import smtplib
+import ssl
 import time
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -54,26 +55,31 @@ class EmailService:
         last_exc: Exception | None = None
 
         for attempt in range(len(backoffs) + 1):
+            server: smtplib.SMTP | None = None
             try:
+                tls_ctx = ssl.create_default_context()
                 if settings.SMTP_PORT == 465:
-                    with smtplib.SMTP_SSL(settings.SMTP_HOST, settings.SMTP_PORT, timeout=15) as server:
-                        server.ehlo()
-                        if settings.SMTP_USER and settings.SMTP_PASSWORD:
-                            server.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
-                        elif settings.SMTP_PASSWORD and not settings.SMTP_USER:
-                            raise EmailDeliveryError("SMTP_PASSWORD is set but SMTP_USER is empty.")
-                        server.send_message(msg)
+                    server = smtplib.SMTP_SSL(settings.SMTP_HOST, settings.SMTP_PORT, timeout=15, context=tls_ctx)
+                    server.ehlo()
                 else:
-                    with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=15) as server:
+                    server = smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=15)
+                    server.ehlo()
+                    if settings.SMTP_TLS:
+                        server.starttls(context=tls_ctx)
                         server.ehlo()
-                        if settings.SMTP_TLS:
-                            server.starttls()
-                            server.ehlo()
-                        if settings.SMTP_USER and settings.SMTP_PASSWORD:
-                            server.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
-                        elif settings.SMTP_PASSWORD and not settings.SMTP_USER:
-                            raise EmailDeliveryError("SMTP_PASSWORD is set but SMTP_USER is empty.")
-                        server.send_message(msg)
+
+                if settings.SMTP_USER and settings.SMTP_PASSWORD:
+                    auth_mechs = (server.esmtp_features.get("auth") or "").upper().split()
+                    if "PLAIN" in auth_mechs and hasattr(server, "auth_plain"):
+                        server.user = settings.SMTP_USER
+                        server.password = settings.SMTP_PASSWORD
+                        server.auth("PLAIN", server.auth_plain)
+                    else:
+                        server.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
+                elif settings.SMTP_PASSWORD and not settings.SMTP_USER:
+                    raise EmailDeliveryError("SMTP_PASSWORD is set but SMTP_USER is empty.")
+
+                server.send_message(msg)
 
                 logger.info("Email delivered successfully to %s (message_id=%s)", masked, msg_id)
                 return {
@@ -102,6 +108,15 @@ class EmailService:
                 last_exc = exc
             except (smtplib.SMTPException, TimeoutError, OSError) as exc:
                 last_exc = exc
+            finally:
+                if server is not None:
+                    try:
+                        server.quit()
+                    except Exception:
+                        try:
+                            server.close()
+                        except Exception:
+                            pass
 
             if attempt < len(backoffs):
                 time.sleep(backoffs[attempt])

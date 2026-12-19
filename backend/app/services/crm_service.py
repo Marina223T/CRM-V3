@@ -622,6 +622,22 @@ def create_hcp(db: Session, payload: HCPCreate, user: User) -> HCP:
 
     enforce_record_ownership(db, user, assigned_id, "create")
 
+    if assigned_id is not None and db.get(User, assigned_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Assigned user '{assigned_id}' not found.",
+        )
+    if payload.specialty_id is not None and db.get(Specialty, payload.specialty_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Specialty '{payload.specialty_id}' not found.",
+        )
+    if payload.territory_id is not None and db.get(Territory, payload.territory_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Territory '{payload.territory_id}' not found.",
+        )
+
     clean_name = payload.full_name.strip()
 
     # If license number is provided, ensure unique active license

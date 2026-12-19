@@ -73,15 +73,16 @@ function AppContent() {
   const [tabletMenuOpen, setTabletMenuOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
 
-  const { data: unreadCountRes } = useLiveResource(
+  const { data: unreadCountRes, setData: setUnreadCountRes } = useLiveResource(
     async () => {
-      if (!user) return { unread_count: 0 }
+      if (!user?.id) return { unread_count: 0 }
       return notificationApi.getUnreadCount().catch(() => ({ unread_count: 0 }))
     },
     ['dashboard', 'invoices', 'cash-in', 'visit-plans', 'visits', 'stock', 'sell-out', 'budgets', 'targets'],
     [user?.id],
+    { enabled: Boolean(user?.id), silentError: true },
   )
-  const unreadNotificationsCount = unreadCountRes?.unread_count ?? 0
+  const unreadNotificationsCount = user?.id ? (unreadCountRes?.unread_count ?? 0) : 0
 
   // Tablet Landscape responsiveness: default to collapsed on screens < 1200px
   useEffect(() => {
@@ -550,6 +551,7 @@ function AppContent() {
         onClose={() => setOverlay(null)}
         onConfirmLogout={() => {
           setOverlay(null)
+          setUnreadCountRes({ unread_count: 0 })
           signOut()
           setNavStack([])
           setActive('Login')

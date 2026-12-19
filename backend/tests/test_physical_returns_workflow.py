@@ -351,6 +351,7 @@ def test_physical_returns_full_lifecycle_quarantine_inspection_and_admin_credit(
 
         db.expire_all()
         inv_after = db.query(Invoice).filter(Invoice.id == inv.id).first()
+        assert inv_after.status == "partially_credited"
         assert Decimal(str(inv_after.credited_amount)) == Decimal("400.00")
         assert Decimal(str(inv_after.remaining_receivable)) == Decimal("600.00")
 
@@ -415,6 +416,112 @@ def test_physical_returns_full_lifecycle_quarantine_inspection_and_admin_credit(
             },
         )
         assert issue_over.status_code == 400
+    finally:
+        app.dependency_overrides.clear()
+        db.close()
+
+
+def test_approve_credit_atomic_rollback_and_retry_idempotency(monkeypatch):
+    from app.models.invoice import CreditNote
+    from app.services.notification_service import NotificationService
+
+    db = SessionLocal()
+    try:
+        admin = _get_or_create_user(db, "admin")
+        rep = _get_or_create_user(db, "rep")
+        inv, inv_line, prod, batch, _other_batch, wh = _seed_data(db, rep)
+        client = TestClient(app)
+
+        app.dependency_overrides[get_current_user] = lambda: _auth(rep)
+        req_res = client.post(
+            "/api/v1/returns",
+            json={
+                "invoice_id": str(inv.id),
+                "reason": "Atomicity test return",
+                "lines": [{"invoice_line_id": str(inv_line.id), "requested_package_quantity": "3"}],
+            },
+        )
+        assert req_res.status_code == 201, req_res.text
+        ret = req_res.json()
+        req_line_id = ret["lines"][0]["id"]
+
+        app.dependency_overrides[get_current_user] = lambda: _auth(admin)
+        recv_res = client.post(
+            f"/api/v1/returns/{ret['id']}/receive",
+            json={
+                "warehouse_id": str(wh.id),
+                "lines": [
+                    {
+                        "return_request_line_id": req_line_id,
+                        "received_package_quantity": "3",
+                        "batch_id": str(batch.id),
+                    }
+                ],
+            },
+        )
+        assert recv_res.status_code == 200, recv_res.text
+        receipt_line_id = recv_res.json()["receipts"][0]["lines"][0]["id"]
+
+        insp_res = client.post(
+            f"/api/v1/returns/{ret['id']}/inspect",
+            json={
+                "lines": [
+                    {
+                        "receipt_line_id": receipt_line_id,
+                        "saleable_quantity": "3",
+                        "quarantine_quantity": "0",
+                        "damaged_quantity": "0",
+                    }
+                ],
+            },
+        )
+        assert insp_res.status_code == 200, insp_res.text
+
+        # Inject failure after credit note creation/approval step (during notification)
+        orig_notify = NotificationService.notify_users
+
+        def _boom(*args, **kwargs):
+            raise RuntimeError("Injected failure after credit note step")
+
+        monkeypatch.setattr(NotificationService, "notify_users", staticmethod(_boom))
+        try:
+            fail_res = client.post(f"/api/v1/returns/{ret['id']}/approve-credit", json={})
+            assert fail_res.status_code == 500
+        except RuntimeError:
+            pass
+        finally:
+            monkeypatch.setattr(NotificationService, "notify_users", orig_notify)
+
+        # Verify full rollback: invoice untouched, 0 credit notes, return still inspected & unlinked
+        db.expire_all()
+        inv_mid = db.query(Invoice).filter(Invoice.id == inv.id).first()
+        assert inv_mid.status == "issued"
+        assert Decimal(str(inv_mid.credited_amount)) == Decimal("0.00")
+        assert Decimal(str(inv_mid.remaining_receivable)) == Decimal("1000.00")
+        assert db.query(CreditNote).filter(CreditNote.invoice_id == inv.id).count() == 0
+
+        get_mid = client.get(f"/api/v1/returns/{ret['id']}")
+        assert get_mid.status_code == 200
+        assert get_mid.json()["status"] == "inspected"
+        assert get_mid.json()["credit_note_id"] is None
+
+        # Retry succeeds cleanly
+        retry_res = client.post(f"/api/v1/returns/{ret['id']}/approve-credit", json={})
+        assert retry_res.status_code == 200, retry_res.text
+        ret_done = retry_res.json()
+        assert ret_done["status"] == "approved"
+        assert ret_done["credit_note_id"] is not None
+
+        # Second consecutive identical call is blocked and produces no second credit note
+        second_res = client.post(f"/api/v1/returns/{ret['id']}/approve-credit", json={})
+        assert second_res.status_code == 400
+
+        db.expire_all()
+        inv_after = db.query(Invoice).filter(Invoice.id == inv.id).first()
+        assert inv_after.status == "partially_credited"
+        assert Decimal(str(inv_after.credited_amount)) == Decimal("300.00")
+        assert Decimal(str(inv_after.remaining_receivable)) == Decimal("700.00")
+        assert db.query(CreditNote).filter(CreditNote.invoice_id == inv.id).count() == 1
     finally:
         app.dependency_overrides.clear()
         db.close()

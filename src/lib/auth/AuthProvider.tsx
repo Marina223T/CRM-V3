@@ -94,8 +94,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   const handleSignOut = async () => {
-    await authService.signOut()
     setUser(null)
+    await authService.signOut()
   }
 
   const role: UserRole = user?.role || 'rep'

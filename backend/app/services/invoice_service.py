@@ -1091,6 +1091,7 @@ class InvoiceService:
         db: Session,
         payload: CreditNoteCreate,
         current_user: User,
+        commit: bool = True,
     ) -> Dict[str, Any]:
         """
         Issue a commercial credit note against an issued invoice:
@@ -1273,7 +1274,10 @@ class InvoiceService:
                 "status": "pending",
             },
         )
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
         db.refresh(cn)
         return InvoiceService._enrich_credit_note(cn)
 
@@ -1282,6 +1286,7 @@ class InvoiceService:
         db: Session,
         credit_note_id: uuid.UUID,
         current_user: User,
+        commit: bool = True,
     ) -> Dict[str, Any]:
         """Admin-only: approve a pending credit note and reconcile parent invoice balances."""
         if current_user.role != "admin":
@@ -1359,7 +1364,10 @@ class InvoiceService:
             entity_type="credit_note", entity_id=str(cn.id), action_page="Returns",
             event_key=f"cn-approved-{cn.id}",
         )
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
         db.refresh(cn)
         return InvoiceService._enrich_credit_note(cn)
 

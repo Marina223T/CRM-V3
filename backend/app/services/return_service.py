@@ -837,38 +837,47 @@ class ReturnService:
             idempotency_key=payload.idempotency_key or f"ret-cn-{ret.id}",
             lines=cn_lines,
         )
-        cn_dict = InvoiceService.create_credit_note(db=db, payload=cn_payload, current_user=actor)
-        cn_dict = InvoiceService.approve_credit_note(db=db, credit_note_id=cn_dict["id"], current_user=actor)
+        try:
+            cn_dict = InvoiceService.create_credit_note(
+                db=db, payload=cn_payload, current_user=actor, commit=False
+            )
+            if cn_dict.get("status") == "pending":
+                cn_dict = InvoiceService.approve_credit_note(
+                    db=db, credit_note_id=cn_dict["id"], current_user=actor, commit=False
+                )
 
-        now = datetime.now(timezone.utc)
-        ret.credit_note_id = cn_dict["id"]
-        ret.status = "approved"
-        ret.financial_status = "approved"
-        ret.request_status = "closed"
-        ret.approved_by_id = actor.id
-        ret.approved_at = now
-        ret.updated_at = now
+            now = datetime.now(timezone.utc)
+            ret.credit_note_id = cn_dict["id"]
+            ret.status = "approved"
+            ret.financial_status = "approved"
+            ret.request_status = "closed"
+            ret.approved_by_id = actor.id
+            ret.approved_at = now
+            ret.updated_at = now
 
-        log_action(
-            db=db,
-            action="RETURN_CREDIT_APPROVED",
-            actor_id=actor.id,
-            target_type="return_request",
-            target_id=str(ret.id),
-            new_value={"credit_note_id": str(cn_dict["id"]), "credit_note_number": cn_dict["credit_note_number"]},
-            ip_address=ip,
-        )
-        from app.services.notification_service import NotificationService
-        NotificationService.notify_users(
-            db, [ret.created_by_id], "returns",
-            title=f"Physical Return Credited: {ret.return_number}",
-            title_ar=f"تم اعتماد المرتجع المادي: {ret.return_number}",
-            message=f"Return {ret.return_number} approved with credit note {cn_dict['credit_note_number']}.",
-            message_ar=f"تم اعتماد المرتجع {ret.return_number} بإشعار خصم {cn_dict['credit_note_number']}.",
-            entity_type="return_request", entity_id=str(ret.id), action_page="Returns",
-            event_key=f"ret-approved-{ret.id}",
-        )
-        db.commit()
+            log_action(
+                db=db,
+                action="RETURN_CREDIT_APPROVED",
+                actor_id=actor.id,
+                target_type="return_request",
+                target_id=str(ret.id),
+                new_value={"credit_note_id": str(cn_dict["id"]), "credit_note_number": cn_dict["credit_note_number"]},
+                ip_address=ip,
+            )
+            from app.services.notification_service import NotificationService
+            NotificationService.notify_users(
+                db, [ret.requested_by_id], "returns",
+                title=f"Physical Return Credited: {ret.return_number}",
+                title_ar=f"تم اعتماد المرتجع المادي: {ret.return_number}",
+                message=f"Return {ret.return_number} approved with credit note {cn_dict['credit_note_number']}.",
+                message_ar=f"تم اعتماد المرتجع {ret.return_number} بإشعار خصم {cn_dict['credit_note_number']}.",
+                entity_type="return_request", entity_id=str(ret.id), action_page="Returns",
+                event_key=f"ret-approved-{ret.id}",
+            )
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
         db.refresh(ret)
         return ReturnService._enrich_return(ret)
 
