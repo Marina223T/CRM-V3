@@ -619,10 +619,12 @@ class SellOutService:
                 db, product.id, line_in.packaging_id, line_in.package_quantity
             )
 
-            # Calculate or store total_value_egp
+            # Calculate or store total_value_egp (unit_price is per package/box)
             val_egp = line_in.total_value_egp
             if val_egp is not None and val_egp < 0:
                 raise HTTPException(status_code=400, detail="Sales value in EGP cannot be negative.")
+            if val_egp is None and line_in.unit_price is not None:
+                val_egp = (line_in.package_quantity * line_in.unit_price).quantize(Decimal("0.01"))
 
             lines_to_add.append({
                 "product_id": product.id,

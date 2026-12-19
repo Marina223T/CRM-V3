@@ -483,7 +483,7 @@ export default function SellOutPage({
               <h3 style={{ fontSize: '24px', margin: '4px 0 0' }}>
                 {kpis.totalQuantity.toLocaleString()}{' '}
                 <small style={{ fontSize: '14px', color: 'var(--muted-text)', fontWeight: 600 }}>
-                  {t('sellOut.kpi.boxes')}
+                  {kpiData ? (lang === 'ar' ? 'وحدة أساسية' : 'base units') : t('sellOut.kpi.boxes')}
                 </small>
               </h3>
             </div>

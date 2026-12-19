@@ -219,12 +219,7 @@ def calculate_sell_out_kpi(
         select(
             SellOutTransaction.transaction_type,
             func.coalesce(
-                func.sum(
-                    func.coalesce(
-                        SellOutLine.total_value_egp,
-                        SellOutLine.quantity * func.coalesce(SellOutLine.unit_price, Decimal("0.00")),
-                    )
-                ),
+                func.sum(SellOutLine.total_value_egp),
                 Decimal("0.00"),
             ).label("total_val"),
             func.coalesce(func.sum(SellOutLine.quantity), Decimal("0.00")).label("total_qty"),
@@ -434,12 +429,7 @@ def get_product_commercial_matrix(
             SellOutTransaction.transaction_type,
             func.coalesce(func.sum(SellOutLine.quantity), Decimal("0.00")).label("qty"),
             func.coalesce(
-                func.sum(
-                    func.coalesce(
-                        SellOutLine.total_value_egp,
-                        SellOutLine.quantity * func.coalesce(SellOutLine.unit_price, Decimal("0.00")),
-                    )
-                ),
+                func.sum(SellOutLine.total_value_egp),
                 Decimal("0.00"),
             ).label("val"),
         )
