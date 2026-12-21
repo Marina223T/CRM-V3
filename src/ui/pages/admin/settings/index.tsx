@@ -14,6 +14,7 @@ import {
   ArrowLeft,
   ChevronRight,
   Sparkles,
+  CalendarDays,
 } from 'lucide-react'
 import { Button } from '@/ui/design-system/components/Button'
 import { useT } from '@/lib/i18n'
@@ -25,11 +26,15 @@ import { SecurityAccessSection } from './components/SecurityAccessSection'
 import { SystemInfoSection } from './components/SystemInfoSection'
 import { VisitFrequencySection } from './components/VisitFrequencySection'
 import { SampleQuotaSection } from './components/SampleQuotaSection'
+import { RolePermissionsSection } from './components/RolePermissionsSection'
+import { BusinessPlanSection } from './components/BusinessPlanSection'
 
 export type SettingsSectionId =
   | 'account'
   | 'visit-frequency'
   | 'sample-quota'
+  | 'business-plan'
+  | 'role-permissions'
   | 'appearance'
   | 'language'
   | 'notifications'
@@ -98,6 +103,19 @@ export default function AdminSettingsPage({
       color: '#2563eb',
       bgColor: 'rgba(37, 99, 235, 0.12)',
     },
+    {
+      id: 'business-plan',
+      group: 'commercial',
+      titleEn: 'Business Plan & Holidays',
+      titleAr: 'خطة العمل والإجازات الرسمية',
+      descEn: 'Configure working days, Daily Report deadline, timezone, and official holidays.',
+      descAr: 'إعداد أيام العمل والموعد النهائي للتقرير اليومي والإجازات الرسمية.',
+      tagEn: 'Daily Report Policy',
+      tagAr: 'سياسة التقارير اليومية',
+      icon: CalendarDays,
+      color: '#0f766e',
+      bgColor: 'rgba(13, 148, 136, 0.12)',
+    },
 
     // 2. Personal Preferences & Localization
     {
@@ -141,6 +159,19 @@ export default function AdminSettingsPage({
     },
 
     // 3. Platform Security & System
+    {
+      id: 'role-permissions',
+      group: 'security',
+      titleEn: 'Centralized Role & Manager Permissions',
+      titleAr: 'الصلاحيات المركزية للأدوار والمديرين',
+      descEn: 'Manage shared FLM/BUM permissions including Transfer Doctor and allowed pages.',
+      descAr: 'إدارة الصلاحيات المشتركة لمديري الخط الأول والوحدات بما في ذلك نقل الأطباء.',
+      tagEn: 'Unified FLM/BUM',
+      tagAr: 'صلاحيات موحدة',
+      icon: ShieldCheck,
+      color: '#2563eb',
+      bgColor: 'rgba(37, 99, 235, 0.12)',
+    },
     {
       id: 'security',
       group: 'security',
@@ -383,6 +414,14 @@ export default function AdminSettingsPage({
 
             {activeSection === 'sample-quota' && (
               <SampleQuotaSection />
+            )}
+
+            {activeSection === 'business-plan' && (
+              <BusinessPlanSection onAction={onAction} />
+            )}
+
+            {activeSection === 'role-permissions' && (
+              <RolePermissionsSection onAction={onAction} />
             )}
 
             {activeSection === 'appearance' && (

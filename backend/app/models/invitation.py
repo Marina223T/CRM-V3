@@ -49,7 +49,6 @@ class Invitation(Base):
         nullable=True,
     )
     region = Column(Text, nullable=True)
-    business_unit = Column(Text, nullable=True)
     expires_at = Column(DateTime(timezone=True), nullable=False)
     accepted_at = Column(DateTime(timezone=True), nullable=True)
     revoked_at = Column(DateTime(timezone=True), nullable=True)
@@ -63,6 +62,9 @@ class Invitation(Base):
         nullable=False,
         default=lambda: datetime.now(timezone.utc),
     )
+    delivery_status = Column(Text, nullable=False, default="pending", server_default="pending")
+    last_delivery_attempt_at = Column(DateTime(timezone=True), nullable=True)
+    delivery_error = Column(Text, nullable=True)
 
     user = relationship(
         "User",

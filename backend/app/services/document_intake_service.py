@@ -172,15 +172,14 @@ class DocumentIntakeService:
             can_inspect_dup = True
             if uploader and uploader.role == "rep" and existing_dup.submitted_by_id != user_id:
                 can_inspect_dup = False
-            elif (
-                uploader
-                and uploader.role in ("business_unit_manager", "first_line_manager")
-                and dup_owner
-                and uploader.business_unit
-                and dup_owner.business_unit
-                and dup_owner.business_unit != uploader.business_unit
-            ):
-                can_inspect_dup = False
+            elif uploader and uploader.role in ("business_unit_manager", "first_line_manager"):
+                from app.services.org_scope import get_scoped_flm_ids, get_scoped_rep_ids
+
+                allowed_ids = {uploader.id}
+                allowed_ids |= get_scoped_rep_ids(db, uploader, include_inactive=True) or set()
+                allowed_ids |= get_scoped_flm_ids(db, uploader, include_inactive=True) or set()
+                if existing_dup.submitted_by_id not in allowed_ids:
+                    can_inspect_dup = False
 
             if can_inspect_dup:
                 raise HTTPException(
@@ -679,18 +678,25 @@ class DocumentIntakeService:
         if not doc:
             raise HTTPException(status_code=404, detail="Invoice document not found.")
 
-        # Permissions check: Only Admin, BUM, or authorized reviewer can approve/reject
-        if reviewer.role not in ["admin", "business_unit_manager", "first_line_manager"]:
+        from app.services.org_scope import has_effective_page, has_effective_permission
+
+        # Permissions check: Admin, manager, or user explicitly granted invoice review/approval access
+        if (
+            reviewer.role not in ["admin", "business_unit_manager", "first_line_manager"]
+            and not has_effective_permission(db, reviewer, "can_approve_invoices")
+            and not has_effective_page(db, reviewer, "Invoices")
+            and not has_effective_page(db, reviewer, "Invoices & Sell-in")
+        ):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="You do not have permission to review invoice documents.",
             )
 
         if action == "approve":
-            if reviewer.role != "admin":
+            if not has_effective_permission(db, reviewer, "can_approve_invoices"):
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Only Administrators can approve invoice documents.",
+                    detail="You do not have permission to approve invoice documents.",
                 )
             if doc.posted_at is not None:
                 raise HTTPException(
@@ -2740,12 +2746,16 @@ class DocumentIntakeService:
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Representatives can only delete their own unapproved intake documents.",
             )
-        if actor.role in ("business_unit_manager", "first_line_manager") and actor.business_unit:
-            submitter = db.query(User).filter(User.id == doc.submitted_by_id).first()
-            if submitter and submitter.business_unit != actor.business_unit:
+        if actor.role in ("business_unit_manager", "first_line_manager"):
+            from app.services.org_scope import get_scoped_flm_ids, get_scoped_rep_ids
+
+            allowed_ids = {actor.id}
+            allowed_ids |= get_scoped_rep_ids(db, actor, include_inactive=True) or set()
+            allowed_ids |= get_scoped_flm_ids(db, actor, include_inactive=True) or set()
+            if doc.submitted_by_id not in allowed_ids:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Access denied: Document belongs to a different business unit.",
+                    detail="Access denied: Document is outside your organizational scope.",
                 )
 
         if doc.status == "approved":
@@ -2904,33 +2914,17 @@ class DocumentIntakeService:
                 doc.id,
             )
 
-        if submitter.business_unit:
-            bums = (
-                db.query(User)
-                .filter(
-                    User.role == "business_unit_manager",
-                    User.business_unit == submitter.business_unit,
-                    User.is_active.is_(True),
+        # Walk up the manager_id chain so a BUM above an FLM is also notified
+        if submitter.manager_id:
+            direct_mgr = db.query(User).filter(User.id == submitter.manager_id).first()
+            if direct_mgr and direct_mgr.manager_id:
+                upper_mgr = (
+                    db.query(User)
+                    .filter(User.id == direct_mgr.manager_id, User.is_active.is_(True))
+                    .first()
                 )
-                .all()
-            )
-            if not bums:
-                logger.warning(
-                    "No active business_unit_manager found for business_unit='%s' (rep %s, document %s).",
-                    submitter.business_unit,
-                    submitter.id,
-                    doc.id,
-                )
-            for bum in bums:
-                if bum.email:
-                    recipients_by_id[bum.id] = bum
-        else:
-            logger.warning(
-                "Rep %s (%s) has no business_unit configured for document %s.",
-                submitter.id,
-                submitter.full_name,
-                doc.id,
-            )
+                if upper_mgr and upper_mgr.email:
+                    recipients_by_id[upper_mgr.id] = upper_mgr
 
         if not recipients_by_id:
             logger.warning(

@@ -7,7 +7,7 @@ from typing import List, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-BUDGET_SCOPES = ("company", "business_unit", "territory", "rep")
+BUDGET_SCOPES = ("company", "bum", "territory", "rep")
 BUDGET_STATUSES = ("draft", "active", "closed")
 
 
@@ -21,6 +21,8 @@ class BudgetCreate(BaseModel):
     amount_allocated: Decimal = Field(..., gt=Decimal("0"))
     currency: str = Field("EGP", min_length=3, max_length=10)
     status: str = "active"
+    notes: Optional[str] = Field(None, max_length=2000)
+    parent_budget_id: Optional[uuid.UUID] = None
 
     @field_validator("scope_type")
     @classmethod
@@ -54,6 +56,7 @@ class BudgetUpdate(BaseModel):
     category: Optional[str] = Field(None, min_length=1, max_length=100)
     amount_allocated: Optional[Decimal] = Field(None, gt=Decimal("0"))
     status: Optional[str] = None
+    notes: Optional[str] = Field(None, max_length=2000)
 
     @field_validator("status")
     @classmethod
@@ -121,13 +124,18 @@ class BudgetResponse(BaseModel):
     period_end: date
     scope_type: str
     scope_id: Optional[str] = None
+    scope_name: Optional[str] = None
     category: str
     amount_allocated: Decimal
+    allocated_to_children: Decimal = Decimal("0.00")
+    unallocated_amount: Decimal = Decimal("0.00")
     spent_amount: Decimal = Decimal("0.00")
     remaining_amount: Decimal = Decimal("0.00")
     pct_used: Decimal = Decimal("0.00")
     currency: str
     status: str
+    notes: Optional[str] = None
+    parent_budget_id: Optional[uuid.UUID] = None
     created_at: datetime
     updated_at: datetime
 
@@ -143,11 +151,43 @@ class BudgetListResponse(BaseModel):
     total_pages: int
 
 
+class BudgetReallocateRequest(BaseModel):
+    source_budget_id: uuid.UUID
+    recipient_user_id: uuid.UUID
+    amount: Decimal = Field(..., gt=Decimal("0"))
+    notes: Optional[str] = None
+
+
+class BudgetAllocationLogResponse(BaseModel):
+    id: uuid.UUID
+    action_type: str
+    source_budget_id: Optional[uuid.UUID] = None
+    source_budget_name: Optional[str] = None
+    target_budget_id: Optional[uuid.UUID] = None
+    target_budget_name: Optional[str] = None
+    source_user_id: Optional[uuid.UUID] = None
+    source_user_name: Optional[str] = None
+    recipient_user_id: Optional[uuid.UUID] = None
+    recipient_user_name: Optional[str] = None
+    amount: Decimal
+    notes: Optional[str] = None
+    actor_id: Optional[uuid.UUID] = None
+    actor_name: Optional[str] = None
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
 class BudgetOverviewResponse(BaseModel):
     total_allocated: Decimal
+    total_assigned: Decimal = Decimal("0.00")
+    total_allocated_to_team: Decimal = Decimal("0.00")
+    unallocated_amount: Decimal = Decimal("0.00")
     total_spent: Decimal
     total_remaining: Decimal
     pct_used: Decimal
     active_budgets_count: int
     budgets: List[BudgetResponse]
     recent_expenses: List[BudgetExpenseResponse]
+    allocations_history: List[BudgetAllocationLogResponse] = Field(default_factory=list)

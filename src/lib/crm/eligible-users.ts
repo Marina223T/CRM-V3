@@ -7,7 +7,6 @@ export interface EligibleUserOption {
   role: string
   roleLabel: string
   region?: string
-  businessUnit?: string
   email?: string
 }
 
@@ -50,7 +49,6 @@ export async function fetchEligibleUsers(role?: string): Promise<EligibleUserOpt
         role: u.role,
         roleLabel: formatUserRoleLabel(u.role),
         region: u.region || undefined,
-        businessUnit: u.businessUnit || undefined,
         email: u.email,
       }))
   }
@@ -74,7 +72,6 @@ export async function fetchEligibleUsers(role?: string): Promise<EligibleUserOpt
     full_name: string
     role: string
     phone?: string | null
-    business_unit?: string | null
   }> = await res.json()
 
   return (rows || []).map((u) => ({
@@ -82,6 +79,5 @@ export async function fetchEligibleUsers(role?: string): Promise<EligibleUserOpt
     name: u.full_name,
     role: u.role,
     roleLabel: formatUserRoleLabel(u.role),
-    businessUnit: u.business_unit || undefined,
   }))
 }

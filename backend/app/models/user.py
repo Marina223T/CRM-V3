@@ -103,7 +103,6 @@ class User(Base):
     )
 
     region = Column(Text, nullable=True)
-    business_unit = Column(Text, nullable=True)
 
     created_at = Column(
         DateTime(timezone=True),

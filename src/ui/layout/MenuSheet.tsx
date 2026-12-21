@@ -25,9 +25,15 @@ export function MenuSheet({
 
   const displayAccountType =
     lang === 'ar'
-      ? accountType === 'Admin account'
+      ? accountType === 'Admin account' || accountType === 'مسؤول النظام'
         ? 'حساب المدير'
-        : 'مندوب دعاية طبية'
+        : accountType === 'Business Unit Manager'
+          ? 'مدير وحدة الأعمال'
+          : accountType === 'First Line Manager'
+            ? 'مشرف خط أول'
+            : accountType === 'Marketing Manager'
+              ? 'مدير التسويق'
+              : 'مندوب دعاية طبية'
       : accountType
 
   return (

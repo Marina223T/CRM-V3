@@ -25,12 +25,28 @@ ALL_STANDARD_PAGES = [
     "Targets",
     "Visits",
     "Visit plan",
+    "Daily Report",
     "Budgets",
     "Reports",
 ]
 
+ALL_OPERATIONAL_PAGES = ALL_STANDARD_PAGES + [
+    "Home",
+    "Territories",
+    "Products & Batches",
+]
+
+ALL_ADMIN_ONLY_PAGES = [
+    "Admin",
+    "Organization Management",
+    "Users",
+    "Audit log",
+    "Settings",
+]
+
 ALL_ADMIN_PAGES = [
     "Admin",
+    "Organization Management",
     "Users",
     "Products & Batches",
     "Territories",
@@ -47,6 +63,7 @@ DEFAULT_ROLE_PERMISSIONS: Dict[str, Dict[str, Any]] = {
         "can_approve_invoices": True,
         "can_export": True,
         "can_delete_data": True,
+        "can_transfer_doctor": True,
         "pages": ALL_PAGES,
     },
     "business_unit_manager": {
@@ -54,9 +71,11 @@ DEFAULT_ROLE_PERMISSIONS: Dict[str, Dict[str, Any]] = {
         "can_approve_invoices": False,
         "can_export": True,
         "can_delete_data": False,
+        "can_transfer_doctor": True,
         "pages": [
-            "Dashboard", "Clients", "Visits", "Visit plan", "Sell-out",
-            "Performance Analytics", "Targets", "Reports", "Territories",
+            "Dashboard", "Clients", "Visits", "Visit plan", "Daily Report",
+            "Sell-out", "Performance Analytics", "Targets", "Budgets",
+            "Reports", "Territories",
         ],
     },
     "first_line_manager": {
@@ -64,9 +83,11 @@ DEFAULT_ROLE_PERMISSIONS: Dict[str, Dict[str, Any]] = {
         "can_approve_invoices": False,
         "can_export": True,
         "can_delete_data": False,
+        "can_transfer_doctor": True,
         "pages": [
-            "Dashboard", "Clients", "Visits", "Visit plan", "Sell-out",
-            "Performance Analytics", "Targets", "Reports",
+            "Dashboard", "Clients", "Visits", "Visit plan", "Daily Report",
+            "Sell-out", "Performance Analytics", "Targets", "Budgets",
+            "Reports", "Territories",
         ],
     },
     "marketing_manager": {
@@ -74,6 +95,7 @@ DEFAULT_ROLE_PERMISSIONS: Dict[str, Dict[str, Any]] = {
         "can_approve_invoices": False,
         "can_export": True,
         "can_delete_data": False,
+        "can_transfer_doctor": False,
         "pages": [
             "Dashboard", "Reports", "Products & Batches", "Performance Analytics",
         ],
@@ -83,55 +105,42 @@ DEFAULT_ROLE_PERMISSIONS: Dict[str, Dict[str, Any]] = {
         "can_approve_invoices": False,
         "can_export": False,
         "can_delete_data": False,
+        "can_transfer_doctor": False,
         "pages": [
             "Dashboard", "Clients", "Invoices", "Stock", "Sell-in", "Sell-out",
             "Distribution Overview", "Invoices & Sell-in", "Warehouses",
             "Performance Analytics", "Cash In", "Returns", "Targets",
-            "Visits", "Visit plan", "Budgets", "Reports",
+            "Visits", "Visit plan", "Daily Report", "Budgets", "Reports",
         ],
     },
 }
 
-# Role permission ceilings (Section 9.4)
-# Invoice approval is strictly Admin-only. Rep can_export can be overridden to True by Admin.
+# Role permission ceilings removed: Administrator has full authority to grant or revoke
+# any supported operational action permission for any employee regardless of role.
+_UNRESTRICTED_OPERATIONAL_CEILINGS: Dict[str, bool] = {
+    "can_edit_prices": True,
+    "can_approve_invoices": True,
+    "can_export": True,
+    "can_delete_data": True,
+    "can_transfer_doctor": True,
+}
+
 ROLE_PERMISSION_CEILINGS: Dict[str, Dict[str, bool]] = {
-    "admin": {
-        "can_edit_prices": True,
-        "can_approve_invoices": True,
-        "can_export": True,
-        "can_delete_data": True,
-    },
-    "business_unit_manager": {
-        "can_edit_prices": False,
-        "can_approve_invoices": False,
-        "can_export": True,
-        "can_delete_data": False,
-    },
-    "first_line_manager": {
-        "can_edit_prices": False,
-        "can_approve_invoices": False,
-        "can_export": True,
-        "can_delete_data": False,
-    },
-    "marketing_manager": {
-        "can_edit_prices": False,
-        "can_approve_invoices": False,
-        "can_export": True,
-        "can_delete_data": False,
-    },
-    "rep": {
-        "can_edit_prices": False,
-        "can_approve_invoices": False,
-        "can_export": True,  # Admin override permitted
-        "can_delete_data": False,
-    },
+    "admin": dict(_UNRESTRICTED_OPERATIONAL_CEILINGS),
+    "business_unit_manager": dict(_UNRESTRICTED_OPERATIONAL_CEILINGS),
+    "first_line_manager": dict(_UNRESTRICTED_OPERATIONAL_CEILINGS),
+    "marketing_manager": dict(_UNRESTRICTED_OPERATIONAL_CEILINGS),
+    "rep": dict(_UNRESTRICTED_OPERATIONAL_CEILINGS),
 }
 
 
-# Role allowed pages mapping
+# Role allowed pages mapping (all operational pages are grantable by Admin)
 ROLE_ALLOWED_PAGES: Dict[str, list[str]] = {
-    role: DEFAULT_ROLE_PERMISSIONS[role]["pages"]
-    for role in DEFAULT_ROLE_PERMISSIONS
+    "admin": ALL_PAGES,
+    "business_unit_manager": ALL_OPERATIONAL_PAGES,
+    "first_line_manager": ALL_OPERATIONAL_PAGES,
+    "marketing_manager": ALL_OPERATIONAL_PAGES,
+    "rep": ALL_OPERATIONAL_PAGES,
 }
 
 
@@ -149,6 +158,7 @@ class UserPermission(Base):
     can_approve_invoices = Column(Boolean, nullable=False, default=False)
     can_export = Column(Boolean, nullable=False, default=False)
     can_delete_data = Column(Boolean, nullable=False, default=False)
+    can_transfer_doctor = Column(Boolean, nullable=False, default=False, server_default="false")
 
     created_at = Column(
         DateTime(timezone=True),
@@ -175,9 +185,5 @@ class UserPermission(Base):
 
     @classmethod
     def validate_permission_ceilings(cls, role: str, permissions: Dict[str, Any]) -> bool:
-        """Validates that requested permissions do not exceed the role's maximum ceilings."""
-        ceilings = ROLE_PERMISSION_CEILINGS.get(role, ROLE_PERMISSION_CEILINGS["rep"])
-        for perm, value in permissions.items():
-            if perm in ceilings and value is True and ceilings[perm] is False:
-                return False
+        """Admin has full authority to grant operational permissions regardless of role."""
         return True

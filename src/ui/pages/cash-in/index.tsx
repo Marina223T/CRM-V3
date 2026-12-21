@@ -16,6 +16,7 @@ import { Toast } from '@/ui/design-system/components/Toast'
 import { useT } from '@/lib/i18n'
 import { formatCurrency } from '@/lib/format'
 import { cashInApi } from '@/lib/cash-in/cash-in-service'
+import { invoiceApi, type InvoiceRecord } from '@/lib/invoices/invoice-service'
 import { useLiveRefresh } from '@/lib/hooks/use-live-resource'
 import { showSuccessToast, emitDataChanged } from '@/lib/feedback/mutation-feedback'
 import type { CashInKPIs, CashReceiptRecord, DistributorARSummary } from '@/lib/cash-in/cash-in-service'
@@ -23,6 +24,11 @@ import { RecordCollectionDrawer } from './components/RecordCollectionDrawer'
 import { OutstandingInvoicesView } from './components/OutstandingInvoicesView'
 import { CustomerStatementView } from './components/CustomerStatementView'
 import { OverdueCollectionsView } from './components/OverdueCollectionsView'
+import {
+  getInvoiceCustomerId,
+  isOutstandingInvoice,
+  type OutstandingStatusFilter,
+} from './cash-in-helpers'
 import type { UserRole } from '@/lib/auth/types'
 
 export interface CashInPageProps {
@@ -57,12 +63,17 @@ export default function CashInPage({
   const [receiptsTotal, setReceiptsTotal] = useState(0)
 
   const [distributorSummary, setDistributorSummary] = useState<DistributorARSummary[]>([])
+  const [invoices, setInvoices] = useState<InvoiceRecord[]>([])
+  const [invoicesLoading, setInvoicesLoading] = useState(true)
+  const [invoicesError, setInvoicesError] = useState<string | null>(null)
 
   // ── UI state ────────────────────────────────────────────────────────────────
   const [activeTab, setActiveTab] = useState<'outstanding' | 'statement' | 'overdue' | 'receipts'>('outstanding')
   const [searchQuery, setSearchQuery] = useState('')
+  const [outstandingStatusFilter, setOutstandingStatusFilter] = useState<OutstandingStatusFilter>('all')
   const [isRecordDrawerOpen, setIsRecordDrawerOpen] = useState(false)
   const [preselectedDistributorId, setPreselectedDistributorId] = useState<string | null>(null)
+  const [preselectedInvoiceId, setPreselectedInvoiceId] = useState<string | null>(null)
   const [toastMessage, setToastMessage] = useState<string | null>(null)
 
   const showToast = (msg: string) => {
@@ -111,16 +122,39 @@ export default function CashInPage({
     }
   }, [])
 
+  // ── Load Invoices (paginated to include all issued/outstanding invoices) ────
+  const loadInvoices = useCallback(async () => {
+    setInvoicesLoading(true)
+    setInvoicesError(null)
+    try {
+      const first = await invoiceApi.getInvoices({ page: 1, page_size: 100 })
+      const all = [...(first.items || [])]
+      const totalPages = first.total_pages || 1
+      for (let p = 2; p <= totalPages; p += 1) {
+        const next = await invoiceApi.getInvoices({ page: p, page_size: 100 })
+        all.push(...(next.items || []))
+      }
+      setInvoices(all)
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to load invoices'
+      setInvoicesError(msg)
+    } finally {
+      setInvoicesLoading(false)
+    }
+  }, [])
+
   useEffect(() => {
     loadKpis()
     loadReceipts()
     loadDistributorSummary()
-  }, [loadKpis, loadReceipts, loadDistributorSummary])
+    loadInvoices()
+  }, [loadKpis, loadReceipts, loadDistributorSummary, loadInvoices])
 
   useLiveRefresh(['cash-in', 'invoices'], () => {
     void loadKpis()
     void loadReceipts()
     void loadDistributorSummary()
+    void loadInvoices()
   })
 
   // ── Handlers ────────────────────────────────────────────────────────────────
@@ -133,8 +167,9 @@ export default function CashInPage({
     loadKpis()
     loadReceipts()
     loadDistributorSummary()
+    loadInvoices()
     emitDataChanged('cash-in', 'invoices', 'dashboard', 'reports')
-  }, [lang, loadKpis, loadReceipts, loadDistributorSummary])
+  }, [lang, loadKpis, loadReceipts, loadDistributorSummary, loadInvoices])
 
   const handleVoidReceipt = useCallback(async (receiptId: string, reason: string) => {
     try {
@@ -143,22 +178,31 @@ export default function CashInPage({
       loadKpis()
       loadReceipts()
       loadDistributorSummary()
+      loadInvoices()
       emitDataChanged('cash-in', 'invoices', 'dashboard', 'reports')
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to void receipt'
       showToast(`Error: ${msg}`)
     }
-  }, [lang, loadKpis, loadReceipts, loadDistributorSummary])
+  }, [lang, loadKpis, loadReceipts, loadDistributorSummary, loadInvoices])
 
   const handleOpenCollectForDistributor = (distributorId: string) => {
     setPreselectedDistributorId(distributorId)
+    setPreselectedInvoiceId(null)
+    setIsRecordDrawerOpen(true)
+  }
+
+  const handleOpenCollectForInvoice = (inv: InvoiceRecord) => {
+    const customerId = getInvoiceCustomerId(inv)
+    setPreselectedDistributorId(customerId || null)
+    setPreselectedInvoiceId(inv.id)
     setIsRecordDrawerOpen(true)
   }
 
   // ── Derived counts for tab badges ────────────────────────────────────────────
-  const outstandingCount = useMemo(() =>
-    distributorSummary.filter(d => Number(d.outstanding) > 0).length,
-    [distributorSummary]
+  const outstandingCount = useMemo(
+    () => invoices.filter(isOutstandingInvoice).length,
+    [invoices]
   )
   const overdueCount = useMemo(() =>
     distributorSummary.filter(d => Number(d.overdue) > 0).length,
@@ -195,7 +239,7 @@ export default function CashInPage({
         <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
           <button
             type="button"
-            onClick={() => { loadKpis(); loadReceipts(); loadDistributorSummary() }}
+            onClick={() => { loadKpis(); loadReceipts(); loadDistributorSummary(); loadInvoices() }}
             style={{ border: 0, background: 'transparent', cursor: 'pointer', color: 'var(--muted-text)', padding: '8px', borderRadius: '8px' }}
             title={lang === 'ar' ? 'تحديث' : 'Refresh'}
           >
@@ -203,7 +247,7 @@ export default function CashInPage({
           </button>
           <Button
             variant="primary"
-            onClick={() => { setPreselectedDistributorId(null); setIsRecordDrawerOpen(true) }}
+            onClick={() => { setPreselectedDistributorId(null); setPreselectedInvoiceId(null); setIsRecordDrawerOpen(true) }}
             style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', height: '42px', padding: '0 18px', borderRadius: '14px', fontWeight: 700 }}
           >
             <Plus size={17} />
@@ -305,7 +349,7 @@ export default function CashInPage({
 
       {/* Search Bar */}
       {(activeTab === 'outstanding' || activeTab === 'overdue' || activeTab === 'receipts') && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '20px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '14px' }}>
           <div style={{ position: 'relative', flex: '1 1 260px', maxWidth: '420px' }}>
             <Search size={16} style={{ position: 'absolute', top: '50%', transform: 'translateY(-50%)', insetInlineStart: '14px', color: 'var(--muted-text)', pointerEvents: 'none' }} />
             <input
@@ -327,10 +371,14 @@ export default function CashInPage({
       {/* Tab Content */}
       {activeTab === 'outstanding' && (
         <OutstandingInvoicesView
-          distributorSummary={distributorSummary}
-          loading={receiptsLoading}
-          onCollect={handleOpenCollectForDistributor}
+          invoices={invoices}
+          loading={invoicesLoading}
+          error={invoicesError}
+          onRetry={loadInvoices}
+          onCollectInvoice={handleOpenCollectForInvoice}
           searchQuery={searchQuery}
+          statusFilter={outstandingStatusFilter}
+          onStatusFilterChange={setOutstandingStatusFilter}
         />
       )}
 
@@ -338,6 +386,8 @@ export default function CashInPage({
         <CustomerStatementView
           receipts={receipts}
           distributorSummary={distributorSummary}
+          invoices={invoices}
+          invoicesLoading={invoicesLoading}
           onCollectPayment={handleOpenCollectForDistributor}
         />
       )}
@@ -402,9 +452,10 @@ export default function CashInPage({
       {/* Record Collection Drawer */}
       <RecordCollectionDrawer
         isOpen={isRecordDrawerOpen}
-        onClose={() => { setIsRecordDrawerOpen(false); setPreselectedDistributorId(null) }}
+        onClose={() => { setIsRecordDrawerOpen(false); setPreselectedDistributorId(null); setPreselectedInvoiceId(null) }}
         onReceiptCreated={handleReceiptCreated}
         preselectedDistributorId={preselectedDistributorId}
+        preselectedInvoiceId={preselectedInvoiceId}
         lang={lang}
       />
 

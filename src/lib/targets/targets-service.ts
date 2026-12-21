@@ -86,7 +86,7 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
     const body = await res.json().catch(() => ({ detail: res.statusText }))
     const message = formatApiError(res.status, res.statusText, body)
     if (process.env.NODE_ENV !== 'production') {
-      console.error('[targetsApi] HTTP error:', { url, method: init.method || 'GET', status: res.status, body })
+      console.error(`[targetsApi] HTTP ${res.status} (${init.method || 'GET'} ${path}): ${message}`)
     }
     throw new Error(message)
   }
@@ -105,7 +105,7 @@ export type TargetType =
 
 export type ScopeType =
   | 'company'
-  | 'business_unit'
+  | 'bum'
   | 'territory'
   | 'flm_team'
   | 'rep'
@@ -128,7 +128,14 @@ export interface Target {
   period_start: string
   period_end: string
   target_value: string
+  parent_target_id?: string | null
+  allocated_amount?: string
+  unallocated_amount?: string
   achieved_value: string | null
+  automatic_achieved?: string | null
+  approved_manual_achieved?: string | null
+  pending_manual_achieved?: string | null
+  remaining_to_achieve?: string | null
   achievement_pct: string | null
   status: TargetStatus
   notes: string | null
@@ -174,17 +181,61 @@ export interface TargetUpdateRequest {
   notes?: string
 }
 
+export interface InvoiceAchievementSource {
+  invoice_id: string
+  invoice_number: string
+  customer_name: string | null
+  issue_date: string
+  salesperson_name: string | null
+  eligible_net_amount: string
+  status: string
+}
+
+export interface ManualAchievementEntry {
+  id: string
+  target_id: string
+  target_name?: string | null
+  submitted_by_id: string
+  submitted_by_name?: string | null
+  submitted_by_role?: string | null
+  amount: string
+  achievement_date: string
+  description: string
+  invoice_reference?: string | null
+  evidence_filename?: string | null
+  status: 'pending' | 'approved' | 'rejected' | 'reversed'
+  approved_by_id?: string | null
+  approved_by_name?: string | null
+  decision_comment?: string | null
+  decided_at?: string | null
+  created_at: string
+}
+
+export interface ManualAchievementCreateRequest {
+  amount: number
+  achievement_date: string
+  description: string
+  invoice_reference?: string
+  evidence_filename?: string
+}
+
 export interface TargetAchievementDetail {
   target_id: string
   target_type: TargetType
   target_value: string
   achieved_value: string
+  automatic_achieved: string
+  approved_manual_achieved: string
+  pending_manual_achieved: string
+  remaining_target: string
   achievement_pct: string
   formula: string
   source_table: string
   filters_applied: Record<string, unknown>
   period_start: string
   period_end: string
+  invoice_sources: InvoiceAchievementSource[]
+  manual_entries: ManualAchievementEntry[]
 }
 
 export interface TargetSummary {
@@ -192,6 +243,9 @@ export interface TargetSummary {
   active_targets: number
   total_target_value: string
   total_achieved_value: string
+  total_automatic_achieved?: string
+  total_approved_manual_achieved?: string
+  total_pending_manual_achieved?: string
   overall_attainment_pct: string | null
   by_type: Record<
     TargetType,
@@ -240,11 +294,11 @@ function buildQuery(params: Record<string, string | number | undefined>): string
 }
 
 export interface TargetScopeOptions {
-  reps: { id: string; name: string; email?: string; business_unit?: string | null }[]
-  flms: { id: string; name: string; email?: string; business_unit?: string | null }[]
+  reps: { id: string; name: string; email?: string }[]
+  flms: { id: string; name: string; email?: string }[]
+  bums?: { id: string; name: string; email?: string }[]
   territories: { id: string; name: string }[]
   distributors: { id: string; name: string }[]
-  businessUnits: string[]
 }
 
 export const targetsApi = {
@@ -257,39 +311,9 @@ export const targetsApi = {
     })
   },
 
-  /** Fetch live selectable entities for Target scope assignment. */
-  async getScopeOptions(): Promise<TargetScopeOptions> {
-    const [usersRes, terrRes, distRes] = await Promise.all([
-      apiFetch<{ items: Array<{ id: string; full_name: string; email?: string; role: string; business_unit?: string | null }> }>(
-        '/admin/users?is_active=true&page_size=100'
-      ).catch(() => ({ items: [] })),
-      apiFetch<{ items: Array<{ id: string; name: string }> }>(
-        '/crm/territories?active_only=true'
-      ).catch(() => ({ items: [] })),
-      apiFetch<Array<{ id: string; name: string }>>(
-        '/sell-out/distributors?is_active=true&page_size=200'
-      ).catch(() => []),
-    ])
-
-    const users = usersRes.items || []
-    const reps = users
-      .filter((u) => u.role === 'rep')
-      .map((u) => ({ id: u.id, name: u.full_name, email: u.email, business_unit: u.business_unit }))
-    const flms = users
-      .filter((u) => u.role === 'first_line_manager')
-      .map((u) => ({ id: u.id, name: u.full_name, email: u.email, business_unit: u.business_unit }))
-    const buSet = new Set<string>()
-    users.forEach((u) => {
-      if (u.business_unit && u.business_unit.trim()) buSet.add(u.business_unit.trim())
-    })
-
-    return {
-      reps,
-      flms,
-      territories: (terrRes.items || []).map((t) => ({ id: t.id, name: t.name })),
-      distributors: (Array.isArray(distRes) ? distRes : []).map((d) => ({ id: d.id, name: d.name })),
-      businessUnits: Array.from(buSet).sort(),
-    }
+  /** Fetch live selectable entities for Target scope assignment (role-scoped on backend). */
+  getScopeOptions(): Promise<TargetScopeOptions> {
+    return apiFetch<TargetScopeOptions>('/targets/scope-options')
   },
 
   /** List targets scoped by the current user's role. */
@@ -330,6 +354,23 @@ export const targetsApi = {
     return apiFetch(`/targets/${targetId}/achievement`)
   },
 
+  /** Distribute part or all of a parent target to a subordinate FLM or Rep. */
+  allocateTarget(
+    parentTargetId: string,
+    payload: {
+      recipient_scope_type: 'flm_team' | 'rep'
+      recipient_scope_id: string
+      amount: number
+      name?: string
+      notes?: string
+    },
+  ): Promise<Target> {
+    return apiFetch(`/targets/${parentTargetId}/allocate`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+  },
+
   /** Get aggregate KPI summary across all visible targets. */
   getSummary(): Promise<TargetSummary> {
     return apiFetch('/targets/summary')
@@ -339,5 +380,29 @@ export const targetsApi = {
   getRepLeaderboard(periodStart?: string, periodEnd?: string): Promise<RepLeaderboard> {
     const query = buildQuery({ period_start: periodStart, period_end: periodEnd })
     return apiFetch(`/targets/rep-leaderboard${query}`)
+  },
+
+  /** Submit a manual target achievement entry (Rep / FLM / BUM). */
+  submitManualAchievement(targetId: string, payload: ManualAchievementCreateRequest): Promise<ManualAchievementEntry> {
+    return apiFetch(`/targets/${targetId}/manual-achievements`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+  },
+
+  /** List pending manual achievement submissions authorized for the current approver. */
+  listPendingManualAchievements(): Promise<ManualAchievementEntry[]> {
+    return apiFetch('/targets/manual-achievements/pending')
+  },
+
+  /** Approve or reject a pending manual achievement submission. */
+  decideManualAchievement(
+    entryId: string,
+    payload: { decision: 'approved' | 'rejected'; comment?: string },
+  ): Promise<ManualAchievementEntry> {
+    return apiFetch(`/targets/manual-achievements/${entryId}/decide`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
   },
 }

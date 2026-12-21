@@ -18,8 +18,11 @@ from app.schemas.auth import (
     ResetPasswordRequest,
     ResendVerificationRequest,
     StandardResponse,
+    UpdateProfileRequest,
     UserPermissionsSchema,
     UserResponse,
+    ValidateInvitationRequest,
+    ValidateInvitationResponse,
     VerifyEmailRequest,
 )
 from app.services import auth_service
@@ -29,16 +32,32 @@ logger = logging.getLogger("navigen")
 
 
 def _serialize_user(user: User) -> UserResponse:
+    from sqlalchemy.orm import object_session
+    from app.services.org_scope import get_effective_permissions
+
     perms = user.permissions
-    perm_schema = None
-    if perms:
+    db = object_session(user)
+    if db is not None:
+        eff = get_effective_permissions(db, user, perms)
+        perm_schema = UserPermissionsSchema(
+            pages=eff.get("pages", []),
+            can_edit_prices=eff.get("can_edit_prices", False),
+            can_approve_invoices=eff.get("can_approve_invoices", False),
+            can_export=eff.get("can_export", False),
+            can_delete_data=eff.get("can_delete_data", False),
+            can_transfer_doctor=eff.get("can_transfer_doctor", False),
+        )
+    elif perms:
         perm_schema = UserPermissionsSchema(
             pages=perms.pages or [],
             can_edit_prices=perms.can_edit_prices,
             can_approve_invoices=perms.can_approve_invoices,
             can_export=perms.can_export,
             can_delete_data=perms.can_delete_data,
+            can_transfer_doctor=getattr(perms, "can_transfer_doctor", False),
         )
+    else:
+        perm_schema = None
     return UserResponse(
         id=str(user.id),
         email=user.email,
@@ -50,7 +69,6 @@ def _serialize_user(user: User) -> UserResponse:
         approval_status=user.approval_status,
         registration_source=user.registration_source,
         region=user.region,
-        business_unit=user.business_unit,
         manager_id=str(user.manager_id) if user.manager_id else None,
         created_at=user.created_at,
         updated_by_id=str(user.updated_by_id) if user.updated_by_id else None,
@@ -252,6 +270,28 @@ def get_me(
     return _serialize_user(current_user)
 
 
+@router.patch("/me", response_model=UserResponse)
+def update_me(
+    payload: UpdateProfileRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    ip_addr = request.client.host if request.client else None
+    user_agent = request.headers.get("user-agent")
+    updated_user = auth_service.update_own_profile(
+        db=db,
+        user=current_user,
+        full_name=payload.full_name,
+        phone=payload.phone,
+        ip_address=ip_addr,
+        user_agent=user_agent,
+    )
+    db.commit()
+    db.refresh(updated_user)
+    return _serialize_user(updated_user)
+
+
 @router.post("/forgot-password", response_model=StandardResponse)
 def forgot_password(
     payload: ForgotPasswordRequest,
@@ -344,6 +384,23 @@ def change_password(
     return StandardResponse(
         message="Password changed successfully.",
     )
+
+
+@router.post("/validate-invitation", response_model=ValidateInvitationResponse)
+def validate_invitation(
+    payload: ValidateInvitationRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    ip_addr = request.client.host if request.client else None
+    check_rate_limit(
+        key=f"validate_invite:{ip_addr}",
+        limit=20,
+        window_seconds=settings.RATE_LIMIT_INVITATION_ACCEPT_WINDOW_SECONDS,
+        error_message="Too many invitation validation attempts. Please wait before trying again.",
+    )
+    result = auth_service.validate_invitation(db=db, raw_token=payload.token)
+    return ValidateInvitationResponse(**result)
 
 
 @router.post("/accept-invitation", response_model=StandardResponse)

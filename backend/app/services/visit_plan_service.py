@@ -27,16 +27,13 @@ from app.services.audit_service import log_action
 class VisitPlanService:
     @staticmethod
     def _visible_rep_ids(db: Session, user: User) -> Optional[Set[uuid.UUID]]:
-        if user.role == "admin":
+        from app.services.org_scope import get_scoped_rep_ids
+
+        scoped = get_scoped_rep_ids(db, user, include_inactive=True)
+        if scoped is None:
             return None
-        if user.role == "business_unit_manager":
-            if not user.business_unit:
-                return {user.id}
-            rows = db.query(User.id).filter(User.business_unit == user.business_unit).all()
-            return {r[0] for r in rows} | {user.id}
-        if user.role == "first_line_manager":
-            rows = db.query(User.id).filter(User.manager_id == user.id).all()
-            return {r[0] for r in rows} | {user.id}
+        if user.role in ("business_unit_manager", "first_line_manager"):
+            return scoped | {user.id}
         return {user.id}
 
     @staticmethod
@@ -47,20 +44,17 @@ class VisitPlanService:
 
     @staticmethod
     def _assert_can_approve(db: Session, plan: VisitPlan, user: User) -> None:
+        from app.services.org_scope import get_scoped_user_ids
+
         if user.role == "admin":
             return
         if plan.rep_id == user.id:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="A user cannot approve or reject their own visit plan.")
-        if user.role == "business_unit_manager":
-            rep = db.query(User).filter(User.id == plan.rep_id).first()
-            if rep and user.business_unit and rep.business_unit == user.business_unit:
+        if user.role in ("business_unit_manager", "first_line_manager"):
+            scoped_users = get_scoped_user_ids(db, user, include_inactive=True)
+            if scoped_users is None or plan.rep_id in scoped_users:
                 return
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Visit plan outside your business unit.")
-        if user.role == "first_line_manager":
-            rep = db.query(User).filter(User.id == plan.rep_id).first()
-            if rep and rep.manager_id == user.id:
-                return
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Visit plan does not belong to your team.")
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Visit plan is outside your organizational scope.")
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient permissions to review visit plans.")
 
     @staticmethod
@@ -263,18 +257,13 @@ class VisitPlanService:
         if actor.role != "admin":
             q = q.filter(VisitPlan.rep_id != actor.id)
 
-        if actor.role == "first_line_manager":
-            sub_ids = [r[0] for r in db.query(User.id).filter(User.manager_id == actor.id).all()]
+        if actor.role in ("first_line_manager", "business_unit_manager"):
+            from app.services.org_scope import get_scoped_rep_ids
+
+            sub_ids = list(get_scoped_rep_ids(db, actor, include_inactive=True) or set())
             if not sub_ids:
                 return [], 0
             q = q.filter(VisitPlan.rep_id.in_(sub_ids))
-        elif actor.role == "business_unit_manager":
-            if not actor.business_unit:
-                return [], 0
-            bu_ids = [r[0] for r in db.query(User.id).filter(User.business_unit == actor.business_unit).all()]
-            if not bu_ids:
-                return [], 0
-            q = q.filter(VisitPlan.rep_id.in_(bu_ids))
         elif actor.role != "admin":
             return [], 0
 

@@ -1,9 +1,11 @@
 'use client'
 
 import { useState, useEffect } from 'react'
-import { Award, Users, CheckCircle2, Gift } from 'lucide-react'
+import { Award, Users, CheckCircle2, Gift, Wallet, Target } from 'lucide-react'
 import { useT } from '@/lib/i18n'
 import { reportsApi, type VisitsMedicalReport, type TargetsPerformanceReport } from '@/lib/reports/reports-service'
+import { fetchBudgetsOverview, type ApiBudgetOverview } from '@/lib/budgets/budgets-service'
+import { formatCurrencyCompact } from '@/lib/format'
 import type { ReportFiltersState } from './ReportFilters'
 
 export interface RepScorecardReportProps {
@@ -18,6 +20,7 @@ export function RepScorecardReport({ filters }: RepScorecardReportProps) {
   const { lang } = useT()
   const [visitsData, setVisitsData] = useState<VisitsMedicalReport | null>(null)
   const [targetsData, setTargetsData] = useState<TargetsPerformanceReport | null>(null)
+  const [budgetData, setBudgetData] = useState<ApiBudgetOverview | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
@@ -29,11 +32,13 @@ export function RepScorecardReport({ filters }: RepScorecardReportProps) {
     Promise.all([
       reportsApi.getVisitsMedical({}),
       reportsApi.getTargetsPerformance({}),
+      fetchBudgetsOverview().catch(() => null),
     ])
-      .then(([v, t]) => {
+      .then(([v, t, b]) => {
         if (!cancelled) {
           setVisitsData(v)
           setTargetsData(t)
+          setBudgetData(b)
           setLoading(false)
         }
       })
@@ -168,6 +173,41 @@ export function RepScorecardReport({ filters }: RepScorecardReportProps) {
               )}
             </tbody>
           </table>
+        </div>
+      </div>
+
+      {/* Connected Target & Budget Summary */}
+      <div className="panel" style={{ padding: '20px', borderRadius: '18px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--card-bg, #fff)', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+        <h3 style={{ fontSize: '15px', fontWeight: 700, margin: 0, color: 'var(--heading-text)' }}>
+          {lang === 'ar' ? 'ملخص الهدف والميزانية' : 'Target & Expense Budget Summary'}
+        </h3>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '14px' }}>
+          <div style={{ padding: '14px', borderRadius: '12px', background: 'var(--surface-raised, #f8fafc)', border: '1px solid var(--border-subtle, #e2e8f0)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 700, color: '#2563eb', marginBottom: '6px' }}>
+              <Target size={14} /> {lang === 'ar' ? 'المستهدف' : 'Sales / Activity Target'}
+            </div>
+            {targetsData && targetsData.items.length > 0 ? (
+              <div style={{ fontSize: '13px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <div>{lang === 'ar' ? 'الإجمالي:' : 'Target:'} <strong>{formatCurrencyCompact(targetsData.items.reduce((s, t) => s + Number(t.target_value || 0), 0), 'EGP', lang)}</strong></div>
+                <div>{lang === 'ar' ? 'المحقق:' : 'Achieved:'} <strong>{formatCurrencyCompact(targetsData.items.reduce((s, t) => s + Number(t.achieved_value || 0), 0), 'EGP', lang)}</strong> ({targetsKpis?.overall_attainment_pct ? `${parseFloat(targetsKpis.overall_attainment_pct).toFixed(1)}%` : '0%'})</div>
+              </div>
+            ) : (
+              <div style={{ fontSize: '13px', color: 'var(--muted-text)' }}>{lang === 'ar' ? 'غير معين' : 'Not assigned'}</div>
+            )}
+          </div>
+          <div style={{ padding: '14px', borderRadius: '12px', background: 'var(--surface-raised, #f8fafc)', border: '1px solid var(--border-subtle, #e2e8f0)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 700, color: '#059669', marginBottom: '6px' }}>
+              <Wallet size={14} /> {lang === 'ar' ? 'الميزانية' : 'Expense Budget'}
+            </div>
+            {budgetData && budgetData.budgets.length > 0 ? (
+              <div style={{ fontSize: '13px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <div>{lang === 'ar' ? 'المخصص:' : 'Allocated:'} <strong>{formatCurrencyCompact(Number(budgetData.total_assigned || 0), 'EGP', lang)}</strong></div>
+                <div>{lang === 'ar' ? 'المنصرف:' : 'Spent:'} <strong>{formatCurrencyCompact(Number(budgetData.total_spent || 0), 'EGP', lang)}</strong> · {lang === 'ar' ? 'المتاح:' : 'Available:'} <strong style={{ color: '#059669' }}>{formatCurrencyCompact(Number(budgetData.total_remaining || 0), 'EGP', lang)}</strong></div>
+              </div>
+            ) : (
+              <div style={{ fontSize: '13px', color: 'var(--muted-text)' }}>{lang === 'ar' ? 'غير معين' : 'Not assigned'}</div>
+            )}
+          </div>
         </div>
       </div>
     </div>

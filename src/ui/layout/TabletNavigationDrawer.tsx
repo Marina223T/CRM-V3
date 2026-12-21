@@ -4,8 +4,8 @@ import React from 'react'
 import {
   Boxes, FileText, Warehouse, Activity, TrendingUp,
   BadgeDollarSign, LayoutGrid, Users, Package, RotateCcw,
-  Target, Stethoscope, CalendarDays, Wallet, BarChart2, Shield,
-  Settings2, X, ChevronRight, LogOut, Moon, Sun, Languages,
+  Target, Stethoscope, CalendarDays, FileCheck2, GitBranch, Wallet, BarChart2, Shield,
+  Settings2, User as UserIcon, X, ChevronRight, LogOut, Moon, Sun, Languages,
 } from 'lucide-react'
 import { canAccessPage, type User, type UserRole } from '@/lib/auth'
 import { useT, type TranslationKey } from '@/lib/i18n'
@@ -73,6 +73,7 @@ export function TabletNavigationDrawer({
     { label: 'Targets', activeKey: 'Targets', icon: Target },
     { label: 'Visits', activeKey: 'Visits', icon: Stethoscope },
     { label: 'Visit plan', activeKey: 'Visit plan', icon: CalendarDays },
+    { label: 'Daily Report', activeKey: 'Daily Report', icon: FileCheck2 },
     { label: 'Budgets', activeKey: 'Budgets', icon: Wallet },
   ].filter((item) => canAccessPage(item.activeKey, role, user))
 
@@ -88,12 +89,14 @@ export function TabletNavigationDrawer({
   const adminItems = [
     { label: 'Reports', activeKey: 'Reports', icon: BarChart2 },
     { label: 'Admin', activeKey: 'Admin', icon: Shield },
+    { label: 'Organization Management', activeKey: 'Organization Management', icon: GitBranch },
     { label: 'Users', activeKey: 'Users', icon: Users },
     { label: 'Products & Batches', activeKey: 'Products & Batches', icon: Package },
     { label: 'Territories', activeKey: 'Territories', icon: Target },
     { label: 'Audit log', activeKey: 'Audit log', icon: FileText },
     { label: 'Settings', activeKey: 'Settings', icon: Settings2 },
-  ].filter((item) => canAccessPage(item.activeKey, role, user))
+    { label: 'My profile', activeKey: 'Profile', icon: UserIcon },
+  ].filter((item) => item.activeKey === 'Profile' || canAccessPage(item.activeKey, role, user))
 
   const handleItemClick = (page: string) => {
     onSelect(page)

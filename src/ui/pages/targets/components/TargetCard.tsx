@@ -87,10 +87,20 @@ export interface TargetCardProps {
   onViewDetails?: (target: Target) => void
   onEdit: (target: Target) => void
   onArchive: (target: Target) => void
+  onAllocate?: (target: Target) => void
   canManage?: boolean
+  canAllocate?: boolean
 }
 
-export function TargetCard({ target, onViewDetails, onEdit, onArchive, canManage = false }: TargetCardProps) {
+export function TargetCard({
+  target,
+  onViewDetails,
+  onEdit,
+  onArchive,
+  onAllocate,
+  canManage = false,
+  canAllocate = false,
+}: TargetCardProps) {
   const { lang } = useT()
 
   const displayName = lang === 'ar' && target.name_ar ? target.name_ar : target.name
@@ -263,6 +273,26 @@ export function TargetCard({ target, onViewDetails, onEdit, onArchive, canManage
               : '—'}
           </strong>
         </div>
+        {(target.scope_type === 'bum' || target.scope_type === 'flm_team') && (
+          <>
+            <div>
+              <span style={{ color: 'var(--muted-text)', display: 'block', fontSize: '11px', marginBottom: '2px' }}>
+                {lang === 'ar' ? 'الموزع' : 'Allocated'}
+              </span>
+              <strong style={{ color: 'var(--heading-text)', fontSize: '13px' }}>
+                {formatValue(target.allocated_amount || '0', target.target_type, lang)}
+              </strong>
+            </div>
+            <div>
+              <span style={{ color: 'var(--muted-text)', display: 'block', fontSize: '11px', marginBottom: '2px' }}>
+                {lang === 'ar' ? 'غير موزع' : 'Unallocated'}
+              </span>
+              <strong style={{ color: '#059669', fontSize: '13px' }}>
+                {formatValue(target.unallocated_amount ?? target.target_value, target.target_type, lang)}
+              </strong>
+            </div>
+          </>
+        )}
       </div>
 
       {/* Card Footer Actions (accessible across desktop, tablet, and mobile) */}
@@ -298,6 +328,28 @@ export function TargetCard({ target, onViewDetails, onEdit, onArchive, canManage
           >
             <Eye size={13} />
             <span>{lang === 'ar' ? 'التفاصيل' : 'Details'}</span>
+          </button>
+        )}
+
+        {canAllocate && onAllocate && !isArchived && (
+          <button
+            type="button"
+            onClick={() => onAllocate(target)}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '5px',
+              padding: '6px 11px',
+              borderRadius: '8px',
+              border: '1px solid rgba(16, 185, 129, 0.35)',
+              background: 'rgba(16, 185, 129, 0.1)',
+              color: '#059669',
+              fontSize: '12px',
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            <span>{lang === 'ar' ? 'توزيع' : 'Allocate'}</span>
           </button>
         )}
 

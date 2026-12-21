@@ -9,6 +9,7 @@ import { EmptyState } from '@/ui/design-system/components/EmptyState'
 import { StatusPill } from '@/ui/design-system/components/StatusPill'
 import { formatCurrency, formatDate } from '@/lib/format'
 import { useT } from '@/lib/i18n'
+import { canPerformAction, useAuth } from '@/lib/auth'
 import {
   invoiceApi,
   type InvoiceRecord,
@@ -30,6 +31,10 @@ export default function InvoicesPage({
   role = 'admin',
 }: InvoicesPageProps) {
   const { t, lang } = useT()
+  const { user } = useAuth()
+  const effectiveRole = user?.role || (role as import('@/lib/auth').UserRole) || 'rep'
+  const canApproveInvoices = canPerformAction('canApproveInvoices', effectiveRole, user)
+  const canDeleteDraft = effectiveRole !== 'rep' || canPerformAction('canDeleteData', effectiveRole, user)
 
   const {
     data: invoiceBundle,
@@ -320,9 +325,9 @@ export default function InvoicesPage({
                   Details
                 </Button>
 
-                {inv.status === 'draft' && role !== 'rep' && (
+                {inv.status === 'draft' && (canApproveInvoices || canDeleteDraft) && (
                   <>
-                    {role === 'admin' && (
+                    {canApproveInvoices && (
                       <Button
                         variant="primary"
                         onClick={() => handleIssueInvoice(inv.id)}
@@ -331,26 +336,28 @@ export default function InvoicesPage({
                         Issue
                       </Button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => { setDeleteTarget(inv); setDeleteReason('') }}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '4px',
-                        padding: '8px 12px',
-                        borderRadius: '8px',
-                        border: '1px solid rgba(239,68,68,0.45)',
-                        background: 'rgba(239,68,68,0.08)',
-                        color: 'var(--rose-text, #ef4444)',
-                        fontSize: '13px',
-                        fontWeight: 600,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      <Trash2 size={14} />
-                      Delete
-                    </button>
+                    {canDeleteDraft && (
+                      <button
+                        type="button"
+                        onClick={() => { setDeleteTarget(inv); setDeleteReason('') }}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '4px',
+                          padding: '8px 12px',
+                          borderRadius: '8px',
+                          border: '1px solid rgba(239,68,68,0.45)',
+                          background: 'rgba(239,68,68,0.08)',
+                          color: 'var(--rose-text, #ef4444)',
+                          fontSize: '13px',
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <Trash2 size={14} />
+                        Delete
+                      </button>
+                    )}
                   </>
                 )}
               </div>
@@ -370,7 +377,7 @@ export default function InvoicesPage({
           selectedInvoice ? (
             <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', gap: '10px', flexWrap: 'wrap' }}>
               <div>
-                {selectedInvoice.status === 'draft' && role !== 'rep' && (
+                {selectedInvoice.status === 'draft' && canDeleteDraft && (
                   <button
                     type="button"
                     onClick={() => { setDeleteTarget(selectedInvoice); setDeleteReason('') }}
@@ -394,7 +401,7 @@ export default function InvoicesPage({
                 )}
               </div>
               <div style={{ display: 'flex', gap: '8px' }}>
-                {selectedInvoice.status === 'draft' && role === 'admin' && (
+                {selectedInvoice.status === 'draft' && canApproveInvoices && (
                   <Button variant="primary" onClick={() => handleIssueInvoice(selectedInvoice.id)} loading={issuingId === selectedInvoice.id}>
                     Issue Invoice
                   </Button>

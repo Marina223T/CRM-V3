@@ -44,6 +44,7 @@ import {
 } from '@/lib/ocr/ocr-review-view'
 import { DuplicateDocumentError, filterLiveOcrMessages, ocrApi, type InvoiceDocumentRecord } from '@/lib/ocr/ocr-service'
 import { exportSingleInvoiceToExcel } from '@/lib/export/excelInvoiceExport'
+import { canPerformAction, useAuth } from '@/lib/auth'
 
 export interface UploadInvoiceModalProps {
   isOpen: boolean
@@ -63,6 +64,7 @@ export function UploadInvoiceModal({
   role = 'admin',
 }: UploadInvoiceModalProps) {
   const { t, lang } = useT()
+  const { user } = useAuth()
   const isManagerRole = ['admin', 'business_unit_manager', 'first_line_manager'].includes(role)
   const isAuthorized = isManagerRole || role === 'rep'
   const [dbCustomers, setDbCustomers] = useState<Array<CustomerCandidate & { type?: string }>>([])
@@ -625,6 +627,10 @@ export function UploadInvoiceModal({
   }
 
   const handleExportSingleExcel = () => {
+    if (!canPerformAction('canExport', user?.role, user)) {
+      setErrorMessage(lang === 'ar' ? 'ليس لديك صلاحية تصدير البيانات.' : "You don't have permission to export data.")
+      return
+    }
     const activeCustomer = dbCustomers.find((c) => c.id === (selectedWarehouseId || selectedHcoId || selectedCustomerId))
     exportSingleInvoiceToExcel({
       id: orderNumber.trim() || 'INV-DRAFT',

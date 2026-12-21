@@ -240,7 +240,7 @@ export function TargetDetailModal({
               </strong>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', fontSize: '13px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '10px', fontSize: '13px' }}>
               <div>
                 <span style={{ fontSize: '11px', color: 'var(--muted-text)', display: 'block' }}>
                   {lang === 'ar' ? 'المستهدف' : 'Target Goal'}
@@ -251,32 +251,136 @@ export function TargetDetailModal({
               </div>
               <div>
                 <span style={{ fontSize: '11px', color: 'var(--muted-text)', display: 'block' }}>
-                  {lang === 'ar' ? 'المتحقق الفعلي' : 'Achieved Value'}
+                  {lang === 'ar' ? 'تحقيق الفواتير التلقائي' : 'Invoice Achievement'}
+                </span>
+                <strong style={{ color: '#2563eb' }}>
+                  {loading ? '...' : Number(detail?.automatic_achieved ?? target.automatic_achieved ?? 0).toLocaleString()}
+                </strong>
+              </div>
+              <div>
+                <span style={{ fontSize: '11px', color: 'var(--muted-text)', display: 'block' }}>
+                  {lang === 'ar' ? 'اليدوي المعتمد' : 'Approved Manual'}
+                </span>
+                <strong style={{ color: '#059669' }}>
+                  {loading ? '...' : Number(detail?.approved_manual_achieved ?? target.approved_manual_achieved ?? 0).toLocaleString()}
+                </strong>
+              </div>
+              <div>
+                <span style={{ fontSize: '11px', color: 'var(--muted-text)', display: 'block' }}>
+                  {lang === 'ar' ? 'إجمالي المتحقق' : 'Total Achievement'}
+                </span>
+                <strong style={{ color: 'var(--heading-text)' }}>
+                  {loading ? '...' : Number(detail?.achieved_value ?? target.achieved_value ?? 0).toLocaleString()}
+                </strong>
+              </div>
+              <div>
+                <span style={{ fontSize: '11px', color: 'var(--muted-text)', display: 'block' }}>
+                  {lang === 'ar' ? 'المتبقي' : 'Remaining Target'}
                 </span>
                 <strong style={{ color: 'var(--heading-text)' }}>
                   {loading
                     ? '...'
-                    : Number(detail?.achieved_value ?? target.achieved_value ?? 0).toLocaleString()}
+                    : Number(
+                        detail?.remaining_target ??
+                          Math.max(0, Number(target.target_value) - Number(target.achieved_value ?? 0)),
+                      ).toLocaleString()}
                 </strong>
               </div>
             </div>
 
+            {!loading && Number(detail?.pending_manual_achieved ?? target.pending_manual_achieved ?? 0) > 0 && (
+              <div style={{ fontSize: '12px', color: '#b45309', background: 'rgba(245,158,11,0.1)', padding: '6px 10px', borderRadius: '8px' }}>
+                {lang === 'ar'
+                  ? `يوجد ${Number(detail?.pending_manual_achieved ?? target.pending_manual_achieved).toLocaleString()} قيد المراجعة (لا يُحتسب قبل الاعتماد).`
+                  : `${Number(detail?.pending_manual_achieved ?? target.pending_manual_achieved).toLocaleString()} pending approval (not counted until approved).`}
+              </div>
+            )}
+
             {loading ? (
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: 'var(--muted-text)' }}>
                 <RefreshCw size={12} className="animate-spin" />
-                {lang === 'ar' ? 'جارٍ تحميل معادلة الحساب...' : 'Loading live calculation formula...'}
+                {lang === 'ar' ? 'جارٍ تحميل مصادر التحقيق...' : 'Loading achievement sources...'}
               </div>
             ) : detailError ? (
               <div style={{ fontSize: '12px', color: 'var(--rose-text)' }}>{detailError}</div>
             ) : detail ? (
-              <div style={{ fontSize: '11.5px', color: 'var(--muted-text)', borderTop: '1px solid var(--border-subtle)', paddingTop: '8px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', borderTop: '1px solid var(--border-subtle)', paddingTop: '10px' }}>
+                {/* Invoice Achievement Sources */}
                 <div>
-                  <strong style={{ color: 'var(--text-secondary)' }}>{lang === 'ar' ? 'المعادلة:' : 'Formula:'}</strong>{' '}
-                  <span className="mono">{detail.formula}</span>
+                  <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--heading-text)', marginBottom: '6px' }}>
+                    {lang === 'ar' ? 'مصادر الفواتير المعتمدة' : 'Invoice Achievement'} ({detail.invoice_sources.length})
+                  </div>
+                  {detail.invoice_sources.length === 0 ? (
+                    <div style={{ fontSize: '12px', color: 'var(--muted-text)' }}>
+                      {lang === 'ar' ? 'لا توجد فواتير مؤهلة في هذه الفترة.' : 'No eligible issued invoices in this period.'}
+                    </div>
+                  ) : (
+                    <div style={{ overflowX: 'auto' }}>
+                      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
+                        <thead>
+                          <tr style={{ borderBottom: '1px solid var(--border-subtle)', textAlign: 'start', color: 'var(--muted-text)' }}>
+                            <th style={{ padding: '6px' }}>{lang === 'ar' ? 'الفاتورة' : 'Invoice #'}</th>
+                            <th style={{ padding: '6px' }}>{lang === 'ar' ? 'العميل' : 'Customer'}</th>
+                            <th style={{ padding: '6px' }}>{lang === 'ar' ? 'التاريخ' : 'Date'}</th>
+                            <th style={{ padding: '6px' }}>{lang === 'ar' ? 'المندوب' : 'Salesperson'}</th>
+                            <th style={{ padding: '6px', textAlign: 'end' }}>{lang === 'ar' ? 'الصافي' : 'Net Amount'}</th>
+                            <th style={{ padding: '6px' }}>{lang === 'ar' ? 'الحالة' : 'Status'}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {detail.invoice_sources.map((inv) => (
+                            <tr key={inv.invoice_id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                              <td style={{ padding: '6px', fontWeight: 600 }}>{inv.invoice_number}</td>
+                              <td style={{ padding: '6px' }}>{inv.customer_name || '—'}</td>
+                              <td style={{ padding: '6px' }}>{inv.issue_date}</td>
+                              <td style={{ padding: '6px' }}>{inv.salesperson_name || '—'}</td>
+                              <td style={{ padding: '6px', textAlign: 'end', fontWeight: 600 }}>{Number(inv.eligible_net_amount).toLocaleString()}</td>
+                              <td style={{ padding: '6px' }}>{inv.status}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </div>
+
+                {/* Manual Achievement Sources */}
                 <div>
-                  <strong style={{ color: 'var(--text-secondary)' }}>{lang === 'ar' ? 'المصدر:' : 'Source:'}</strong>{' '}
-                  <span className="mono">{detail.source_table}</span>
+                  <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--heading-text)', marginBottom: '6px' }}>
+                    {lang === 'ar' ? 'إدخالات التحقيق اليدوي' : 'Manual Achievement'} ({detail.manual_entries.length})
+                  </div>
+                  {detail.manual_entries.length === 0 ? (
+                    <div style={{ fontSize: '12px', color: 'var(--muted-text)' }}>
+                      {lang === 'ar' ? 'لا توجد إدخالات يدوية لهذا المستهدف.' : 'No manual achievement submissions for this target.'}
+                    </div>
+                  ) : (
+                    <div style={{ overflowX: 'auto' }}>
+                      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
+                        <thead>
+                          <tr style={{ borderBottom: '1px solid var(--border-subtle)', textAlign: 'start', color: 'var(--muted-text)' }}>
+                            <th style={{ padding: '6px' }}>{lang === 'ar' ? 'القيمة' : 'Amount'}</th>
+                            <th style={{ padding: '6px' }}>{lang === 'ar' ? 'التاريخ' : 'Date'}</th>
+                            <th style={{ padding: '6px' }}>{lang === 'ar' ? 'مقدم الطلب' : 'Submitted By'}</th>
+                            <th style={{ padding: '6px' }}>{lang === 'ar' ? 'الحالة' : 'Status'}</th>
+                            <th style={{ padding: '6px' }}>{lang === 'ar' ? 'المعتمد' : 'Approver'}</th>
+                            <th style={{ padding: '6px' }}>{lang === 'ar' ? 'الوصف' : 'Description'}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {detail.manual_entries.map((me) => (
+                            <tr key={me.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                              <td style={{ padding: '6px', fontWeight: 600 }}>{Number(me.amount).toLocaleString()}</td>
+                              <td style={{ padding: '6px' }}>{me.achievement_date}</td>
+                              <td style={{ padding: '6px' }}>{me.submitted_by_name || '—'}</td>
+                              <td style={{ padding: '6px', fontWeight: 600, color: me.status === 'approved' ? '#059669' : me.status === 'rejected' ? '#e11d48' : '#d97706' }}>{me.status}</td>
+                              <td style={{ padding: '6px' }}>{me.approved_by_name || '—'}</td>
+                              <td style={{ padding: '6px' }}>{me.description}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </div>
               </div>
             ) : null}

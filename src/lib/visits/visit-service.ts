@@ -67,6 +67,9 @@ export interface VisitRecord {
   rep_id: string
   rep_name?: string | null
   planned_date: string
+  visit_date?: string | null
+  plan_item_id?: string | null
+  is_unplanned?: boolean
   actual_date?: string | null
   next_visit_date?: string | null
   status: 'scheduled' | 'completed' | 'cancelled' | string
@@ -104,6 +107,7 @@ export interface VisitCreatePayload {
   hco_id?: string | null
   rep_id: string
   planned_date: string
+  plan_item_id?: string | null
   purpose?: string | null
   notes?: string | null
   products?: { product_id: string; reaction?: string | null }[]

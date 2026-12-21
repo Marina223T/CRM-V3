@@ -11,7 +11,6 @@ class CreateInvitationRequest(BaseModel):
     role: str = Field(pattern="^(admin|business_unit_manager|first_line_manager|marketing_manager|rep)$")
     manager_id: str | None = None
     region: str | None = None
-    business_unit: str | None = None
     pages: list[str] | None = None
     can_edit_prices: bool | None = None
     can_approve_invoices: bool | None = None
@@ -26,17 +25,19 @@ class InvitationResponse(BaseModel):
     role: str
     manager_id: str | None = None
     region: str | None = None
-    business_unit: str | None = None
     expires_at: datetime
     accepted_at: datetime | None = None
     revoked_at: datetime | None = None
     created_at: datetime
+    invitation_status: str = "Pending"
+    delivery_status: str = "pending"
+    last_delivery_attempt_at: datetime | None = None
+    delivery_error: str | None = None
 
 
 class ApproveRegistrationRequest(BaseModel):
     manager_id: str | None = None
     region: str | None = None
-    business_unit: str | None = None
 
 
 class RejectRegistrationRequest(BaseModel):
@@ -59,7 +60,6 @@ class UpdateEmployeeRequest(BaseModel):
     role: str | None = Field(default=None, pattern="^(admin|business_unit_manager|first_line_manager|marketing_manager|rep)$")
     manager_id: str | None = None
     region: str | None = None
-    business_unit: str | None = None
 
 
 class UpdatePermissionsRequest(BaseModel):
@@ -68,6 +68,7 @@ class UpdatePermissionsRequest(BaseModel):
     can_approve_invoices: bool | None = None
     can_export: bool | None = None
     can_delete_data: bool | None = None
+    can_transfer_doctor: bool | None = None
 
 
 class ReassignManagerRequest(BaseModel):
@@ -88,7 +89,6 @@ class HierarchyNode(BaseModel):
     email: str
     role: str
     region: str | None = None
-    business_unit: str | None = None
     is_active: bool
     manager_id: str | None = None
     subordinates: list["HierarchyNode"] = Field(default_factory=list)
@@ -108,6 +108,33 @@ class PermissionDefinitionItem(BaseModel):
 class PermissionDefinitionsResponse(BaseModel):
     all_pages: list[str]
     roles: list[PermissionDefinitionItem]
+
+
+class RolePermissionConfigItem(BaseModel):
+    role_key: str
+    label: str
+    pages: list[str] = Field(default_factory=list)
+    can_edit_prices: bool = False
+    can_approve_invoices: bool = False
+    can_export: bool = False
+    can_delete_data: bool = False
+    can_transfer_doctor: bool = False
+    allowed_pages: list[str] = Field(default_factory=list)
+    ceilings: dict[str, bool] = Field(default_factory=dict)
+
+
+class RolePermissionConfigListResponse(BaseModel):
+    all_pages: list[str]
+    configs: list[RolePermissionConfigItem]
+
+
+class UpdateRolePermissionConfigRequest(BaseModel):
+    pages: list[str] | None = None
+    can_edit_prices: bool | None = None
+    can_approve_invoices: bool | None = None
+    can_export: bool | None = None
+    can_delete_data: bool | None = None
+    can_transfer_doctor: bool | None = None
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -173,7 +200,6 @@ class AdminDashboardProductPerformance(BaseModel):
 class AdminDashboardTopRep(BaseModel):
     id: str
     name: str
-    business_unit: str | None = None
     achievement_pct: float | None = None
     sales_egp: float
 

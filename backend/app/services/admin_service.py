@@ -92,10 +92,10 @@ def _validate_manager_hierarchy(
                 detail="A First Line Manager must report to a Business Unit Manager or an Administrator.",
             )
     elif employee_role == "rep":
-        if manager.role not in ("first_line_manager", "admin"):
+        if manager.role not in ("first_line_manager", "business_unit_manager", "admin"):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="A Medical Representative must report to a First Line Manager or an Administrator.",
+                detail="A Medical Representative must report to a First Line Manager, Business Unit Manager, or Administrator.",
             )
 
     # Circular hierarchy detection if employee exists
@@ -123,7 +123,6 @@ def create_employee_invitation(
     role: str,
     manager_id: str | None = None,
     region: str | None = None,
-    business_unit: str | None = None,
     permissions_dict: dict | None = None,
     ip_address: str | None = None,
     user_agent: str | None = None,
@@ -142,11 +141,6 @@ def create_employee_invitation(
 
     effective_perms = UserPermission.get_defaults_for_role(role)
     if permissions_dict:
-        if not UserPermission.validate_permission_ceilings(role, permissions_dict):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Configured permissions exceed the maximum allowable ceiling for this role.",
-            )
         effective_perms.update({k: v for k, v in permissions_dict.items() if v is not None})
 
     user = db.execute(
@@ -163,7 +157,6 @@ def create_employee_invitation(
         user.role = role
         user.manager_id = mgr_uuid
         user.region = region.strip() if region else None
-        user.business_unit = business_unit.strip() if business_unit else None
         user.approval_status = "approved"
 
         db.execute(
@@ -185,7 +178,6 @@ def create_employee_invitation(
             role=role,
             manager_id=mgr_uuid,
             region=region.strip() if region else None,
-            business_unit=business_unit.strip() if business_unit else None,
             is_active=False,
             is_email_verified=False,
             approval_status="approved",
@@ -205,7 +197,6 @@ def create_employee_invitation(
         role=role,
         manager_id=mgr_uuid,
         region=user.region,
-        business_unit=user.business_unit,
         expires_at=expires_at,
         created_at=_get_utc_now(),
     )
@@ -245,30 +236,98 @@ def create_employee_invitation(
             "role": role,
             "manager_id": str(mgr_uuid) if mgr_uuid else None,
             "region": user.region,
-            "business_unit": user.business_unit,
             "expires_at": expires_at.isoformat(),
         },
         ip_address=ip_address,
         user_agent=user_agent,
     )
 
-    try:
-        EmailService.send_invitation(
-            to_email=clean_email,
-            full_name=full_name,
-            raw_token=raw_token,
-            role_display=role,
-        )
-    except EmailDeliveryError as exc:
-        if settings.APP_ENV == "test" and not settings.EMAIL_REQUIRED and not settings.SMTP_HOST:
-            pass
-        else:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Unable to send employee invitation email. Please check email configuration.",
-            ) from exc
+    _attempt_send_invitation(
+        db=db,
+        invitation=invitation,
+        admin_user=admin_user,
+        to_email=clean_email,
+        full_name=full_name,
+        raw_token=raw_token,
+        role_display=role,
+        ip_address=ip_address,
+        user_agent=user_agent,
+    )
 
     return invitation, raw_token
+
+
+def compute_invitation_status(inv: Invitation) -> str:
+    if inv.accepted_at is not None:
+        return "Accepted"
+    exp = inv.expires_at
+    if exp is not None:
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=timezone.utc)
+        if exp <= _get_utc_now():
+            return "Expired"
+    ds = (getattr(inv, "delivery_status", None) or "pending").lower()
+    if ds == "sent":
+        return "Sent"
+    if ds == "delivery_failed":
+        return "Delivery Failed"
+    return "Pending"
+
+
+def _sanitize_delivery_error(raw: str) -> str:
+    msg = str(raw or "Email delivery failed.")
+    if settings.SMTP_PASSWORD:
+        msg = msg.replace(settings.SMTP_PASSWORD, "***")
+    return msg[:300]
+
+
+def _attempt_send_invitation(
+    db: Session,
+    invitation: Invitation,
+    admin_user: User,
+    to_email: str,
+    full_name: str,
+    raw_token: str,
+    role_display: str,
+    ip_address: str | None = None,
+    user_agent: str | None = None,
+) -> None:
+    invitation.last_delivery_attempt_at = _get_utc_now()
+    try:
+        EmailService.send_invitation(
+            to_email=to_email,
+            full_name=full_name,
+            raw_token=raw_token,
+            role_display=role_display,
+        )
+        invitation.delivery_status = "sent"
+        invitation.delivery_error = None
+        db.flush()
+        log_action(
+            db=db,
+            action="invitation_email_sent",
+            actor_id=admin_user.id,
+            target_type="Invitation",
+            target_id=str(invitation.id),
+            new_value={"delivery_status": "sent"},
+            ip_address=ip_address,
+            user_agent=user_agent,
+        )
+    except EmailDeliveryError as exc:
+        safe_err = _sanitize_delivery_error(str(exc))
+        invitation.delivery_status = "delivery_failed"
+        invitation.delivery_error = safe_err
+        db.flush()
+        log_action(
+            db=db,
+            action="invitation_email_failed",
+            actor_id=admin_user.id,
+            target_type="Invitation",
+            target_id=str(invitation.id),
+            new_value={"delivery_status": "delivery_failed", "delivery_error": safe_err},
+            ip_address=ip_address,
+            user_agent=user_agent,
+        )
 
 
 def resend_employee_invitation(
@@ -315,7 +374,6 @@ def resend_employee_invitation(
         role=user.role if user else old_inv.role,
         manager_id=user.manager_id if user else old_inv.manager_id,
         region=user.region if user else old_inv.region,
-        business_unit=user.business_unit if user else old_inv.business_unit,
         expires_at=expires_at,
         created_at=_get_utc_now(),
     )
@@ -336,21 +394,109 @@ def resend_employee_invitation(
 
     recipient_email = user.email if user else ""
     recipient_name = user.full_name if user else "Employee"
-    try:
-        EmailService.send_invitation(
-            to_email=recipient_email,
-            full_name=recipient_name,
-            raw_token=raw_token,
-            role_display=new_inv.role,
+    _attempt_send_invitation(
+        db=db,
+        invitation=new_inv,
+        admin_user=admin_user,
+        to_email=recipient_email,
+        full_name=recipient_name,
+        raw_token=raw_token,
+        role_display=new_inv.role,
+        ip_address=ip_address,
+        user_agent=user_agent,
+    )
+
+    return new_inv, raw_token
+
+
+def resend_user_invitation(
+    db: Session,
+    admin_user: User,
+    user_id: uuid.UUID,
+    ip_address: str | None = None,
+    user_agent: str | None = None,
+) -> tuple[Invitation, str]:
+    if admin_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only administrators can manage invitations.",
         )
-    except EmailDeliveryError as exc:
-        if settings.APP_ENV == "test" and not settings.EMAIL_REQUIRED and not settings.SMTP_HOST:
-            pass
-        else:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Unable to resend employee invitation email. Please check email configuration.",
-            ) from exc
+
+    user = db.execute(select(User).where(User.id == user_id).with_for_update()).scalar_one_or_none()
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Employee not found.",
+        )
+
+    if user.is_active and user.is_email_verified:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Employee account is already active and email-verified.",
+        )
+
+    # Revoke any previously active (non-accepted, non-revoked) invitations for this user
+    prev_invs = (
+        db.execute(
+            select(Invitation)
+            .where(
+                Invitation.user_id == user.id,
+                Invitation.accepted_at.is_(None),
+                Invitation.revoked_at.is_(None),
+            )
+            .with_for_update()
+        )
+        .scalars()
+        .all()
+    )
+    now = _get_utc_now()
+    revoked_ids = []
+    for old_inv in prev_invs:
+        old_inv.revoked_at = now
+        old_inv.revoked_by_id = admin_user.id
+        revoked_ids.append(str(old_inv.id))
+    db.flush()
+
+    raw_token, token_hash = generate_secure_token()
+    expires_at = now + timedelta(hours=settings.INVITATION_EXPIRY_HOURS)
+
+    new_inv = Invitation(
+        user_id=user.id,
+        token_hash=token_hash,
+        invited_by_id=admin_user.id,
+        role=user.role,
+        manager_id=user.manager_id,
+        region=user.region,
+        expires_at=expires_at,
+        created_at=now,
+        delivery_status="pending",
+    )
+    db.add(new_inv)
+    db.flush()
+
+    log_action(
+        db=db,
+        action="invitation_resent",
+        actor_id=admin_user.id,
+        target_type="Invitation",
+        target_id=str(new_inv.id),
+        old_value={"revoked_invitation_ids": revoked_ids},
+        new_value={"new_invitation_id": str(new_inv.id), "user_id": str(user.id), "expires_at": expires_at.isoformat()},
+        ip_address=ip_address,
+        user_agent=user_agent,
+    )
+
+    _attempt_send_invitation(
+        db=db,
+        invitation=new_inv,
+        admin_user=admin_user,
+        to_email=user.email,
+        full_name=user.full_name,
+        raw_token=raw_token,
+        role_display=user.role,
+        ip_address=ip_address,
+        user_agent=user_agent,
+    )
 
     return new_inv, raw_token
 
@@ -424,7 +570,6 @@ def approve_user_registration(
     user_id: uuid.UUID,
     manager_id: str | None = None,
     region: str | None = None,
-    business_unit: str | None = None,
     ip_address: str | None = None,
     user_agent: str | None = None,
 ) -> User:
@@ -464,8 +609,6 @@ def approve_user_registration(
 
     if region:
         user.region = region.strip()
-    if business_unit:
-        user.business_unit = business_unit.strip()
 
     user.approval_status = "approved"
     user.is_active = True
@@ -629,7 +772,6 @@ def update_employee(
     role: str | None = None,
     manager_id: str | None = None,
     region: str | None = None,
-    business_unit: str | None = None,
     ip_address: str | None = None,
     user_agent: str | None = None,
 ) -> User:
@@ -660,7 +802,6 @@ def update_employee(
         "role": user.role,
         "manager_id": str(user.manager_id) if user.manager_id else None,
         "region": user.region,
-        "business_unit": user.business_unit,
     }
 
     _acquire_hierarchy_lock(db)
@@ -701,8 +842,6 @@ def update_employee(
         user.manager_id = mgr_uuid
     if region is not None:
         user.region = region.strip() if region else None
-    if business_unit is not None:
-        user.business_unit = business_unit.strip() if business_unit else None
 
     user.updated_by_id = admin_user.id
     db.flush()
@@ -713,7 +852,6 @@ def update_employee(
         "role": user.role,
         "manager_id": str(user.manager_id) if user.manager_id else None,
         "region": user.region,
-        "business_unit": user.business_unit,
     }
 
     log_action(
@@ -945,12 +1083,15 @@ def update_user_permissions(
             detail="Employee not found.",
         )
 
-    # Validate against role ceilings
-    if not UserPermission.validate_permission_ceilings(user.role, permissions_dict):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Requested permissions exceed the role ceiling for this employee.",
-        )
+    # Admin has full authority over per-user operational permissions regardless of role.
+    if user.role != "admin" and "pages" in permissions_dict and permissions_dict["pages"] is not None:
+        from app.models.user_permission import ALL_ADMIN_ONLY_PAGES
+
+        admin_only = set(ALL_ADMIN_ONLY_PAGES)
+        permissions_dict = {
+            **permissions_dict,
+            "pages": [p for p in permissions_dict["pages"] if p not in admin_only],
+        }
 
     perm = db.execute(
         select(UserPermission).where(UserPermission.user_id == user.id).with_for_update()
@@ -965,6 +1106,7 @@ def update_user_permissions(
             can_approve_invoices=defaults.get("can_approve_invoices", False),
             can_export=defaults.get("can_export", False),
             can_delete_data=defaults.get("can_delete_data", False),
+            can_transfer_doctor=defaults.get("can_transfer_doctor", False),
         )
         db.add(perm)
         db.flush()
@@ -975,6 +1117,7 @@ def update_user_permissions(
         "can_approve_invoices": perm.can_approve_invoices,
         "can_export": perm.can_export,
         "can_delete_data": perm.can_delete_data,
+        "can_transfer_doctor": getattr(perm, "can_transfer_doctor", False),
     }
 
     if "pages" in permissions_dict and permissions_dict["pages"] is not None:
@@ -987,6 +1130,8 @@ def update_user_permissions(
         perm.can_export = permissions_dict["can_export"]
     if "can_delete_data" in permissions_dict and permissions_dict["can_delete_data"] is not None:
         perm.can_delete_data = permissions_dict["can_delete_data"]
+    if "can_transfer_doctor" in permissions_dict and permissions_dict["can_transfer_doctor"] is not None:
+        perm.can_transfer_doctor = permissions_dict["can_transfer_doctor"]
 
     # Invalidate existing active sessions so modified permissions take immediate effect upon re-login
     db.execute(
@@ -1003,6 +1148,7 @@ def update_user_permissions(
         "can_approve_invoices": perm.can_approve_invoices,
         "can_export": perm.can_export,
         "can_delete_data": perm.can_delete_data,
+        "can_transfer_doctor": getattr(perm, "can_transfer_doctor", False),
     }
 
     log_action(
@@ -1035,7 +1181,6 @@ def get_reporting_hierarchy(db: Session, admin_user: User) -> list[dict]:
             "email": u.email,
             "role": u.role,
             "region": u.region,
-            "business_unit": u.business_unit,
             "is_active": u.is_active,
             "manager_id": str(u.manager_id) if u.manager_id else None,
             "subordinates": [],
@@ -1075,4 +1220,163 @@ def get_permission_definitions(admin_user: User) -> dict:
     return {
         "all_pages": ALL_PAGES,
         "roles": roles_data,
+    }
+
+
+ROLE_CONFIG_METADATA = [
+    ("manager_shared", "FLM & BUM (Shared Manager Permissions)", "first_line_manager"),
+    ("rep", "Medical Representative (Rep)", "rep"),
+    ("marketing_manager", "Marketing Manager", "marketing_manager"),
+]
+
+
+def get_role_permission_configs(db: Session, admin_user: User) -> dict:
+    from app.models.role_permission import RolePermissionConfig
+
+    if admin_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only administrators can view centralized role permissions.",
+        )
+
+    existing = {
+        cfg.role_key: cfg
+        for cfg in db.execute(select(RolePermissionConfig)).scalars().all()
+    }
+
+    configs = []
+    for role_key, label, base_role in ROLE_CONFIG_METADATA:
+        defaults = UserPermission.get_defaults_for_role(base_role)
+        ceilings = ROLE_PERMISSION_CEILINGS.get(base_role, {})
+        allowed_pages = ROLE_ALLOWED_PAGES.get(base_role, [])
+        cfg = existing.get(role_key)
+        configs.append({
+            "role_key": role_key,
+            "label": label,
+            "pages": list(cfg.pages) if cfg and cfg.pages is not None else list(defaults.get("pages", [])),
+            "can_edit_prices": cfg.can_edit_prices if cfg else bool(defaults.get("can_edit_prices", False)),
+            "can_approve_invoices": cfg.can_approve_invoices if cfg else bool(defaults.get("can_approve_invoices", False)),
+            "can_export": cfg.can_export if cfg else bool(defaults.get("can_export", False)),
+            "can_delete_data": cfg.can_delete_data if cfg else bool(defaults.get("can_delete_data", False)),
+            "can_transfer_doctor": cfg.can_transfer_doctor if cfg else bool(defaults.get("can_transfer_doctor", False)),
+            "allowed_pages": allowed_pages,
+            "ceilings": ceilings,
+        })
+
+    return {"all_pages": ALL_PAGES, "configs": configs}
+
+
+def update_role_permission_config(
+    db: Session,
+    admin_user: User,
+    role_key: str,
+    payload_dict: dict,
+    ip_address: str | None = None,
+    user_agent: str | None = None,
+) -> dict:
+    from app.models.role_permission import RolePermissionConfig
+
+    if admin_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only administrators can update centralized role permissions.",
+        )
+
+    meta = next((m for m in ROLE_CONFIG_METADATA if m[0] == role_key), None)
+    if meta is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported role_key '{role_key}'.",
+        )
+
+    _, label, base_role = meta
+    if not UserPermission.validate_permission_ceilings(base_role, payload_dict):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Requested permissions exceed the role ceiling.",
+        )
+
+    cfg = db.execute(
+        select(RolePermissionConfig).where(RolePermissionConfig.role_key == role_key).with_for_update()
+    ).scalar_one_or_none()
+    defaults = UserPermission.get_defaults_for_role(base_role)
+
+    if cfg is None:
+        cfg = RolePermissionConfig(
+            role_key=role_key,
+            pages=list(defaults.get("pages", [])),
+            can_edit_prices=bool(defaults.get("can_edit_prices", False)),
+            can_approve_invoices=bool(defaults.get("can_approve_invoices", False)),
+            can_export=bool(defaults.get("can_export", False)),
+            can_delete_data=bool(defaults.get("can_delete_data", False)),
+            can_transfer_doctor=bool(defaults.get("can_transfer_doctor", False)),
+            updated_by_id=admin_user.id,
+        )
+        db.add(cfg)
+        db.flush()
+
+    old_val = {
+        "pages": list(cfg.pages or []),
+        "can_edit_prices": cfg.can_edit_prices,
+        "can_approve_invoices": cfg.can_approve_invoices,
+        "can_export": cfg.can_export,
+        "can_delete_data": cfg.can_delete_data,
+        "can_transfer_doctor": cfg.can_transfer_doctor,
+    }
+
+    for field in ("pages", "can_edit_prices", "can_approve_invoices", "can_export", "can_delete_data", "can_transfer_doctor"):
+        if field in payload_dict and payload_dict[field] is not None:
+            setattr(cfg, field, payload_dict[field])
+    cfg.updated_by_id = admin_user.id
+    db.flush()
+
+    # Sync shared manager permission changes to existing FLM and BUM UserPermission records
+    target_roles = ["business_unit_manager", "first_line_manager"] if role_key == "manager_shared" else [base_role]
+    target_user_ids = list(db.execute(select(User.id).where(User.role.in_(target_roles))).scalars().all())
+    if target_user_ids:
+        perms = db.execute(select(UserPermission).where(UserPermission.user_id.in_(target_user_ids))).scalars().all()
+        for p in perms:
+            for field in ("pages", "can_edit_prices", "can_approve_invoices", "can_export", "can_delete_data", "can_transfer_doctor"):
+                if field in payload_dict and payload_dict[field] is not None:
+                    setattr(p, field, payload_dict[field])
+        # Invalidate active sessions for affected users so centralized permission changes take effect reliably
+        db.execute(
+            update(SessionModel)
+            .where(SessionModel.user_id.in_(target_user_ids), SessionModel.is_revoked.is_(False))
+            .values(is_revoked=True)
+        )
+        db.flush()
+
+    new_val = {
+        "pages": list(cfg.pages or []),
+        "can_edit_prices": cfg.can_edit_prices,
+        "can_approve_invoices": cfg.can_approve_invoices,
+        "can_export": cfg.can_export,
+        "can_delete_data": cfg.can_delete_data,
+        "can_transfer_doctor": cfg.can_transfer_doctor,
+    }
+
+    log_action(
+        db=db,
+        action="role_permissions_updated",
+        actor_id=admin_user.id,
+        target_type="RolePermissionConfig",
+        target_id=role_key,
+        old_value=old_val,
+        new_value=new_val,
+        ip_address=ip_address,
+        user_agent=user_agent,
+    )
+
+    return {
+        "role_key": role_key,
+        "label": label,
+        "pages": new_val["pages"],
+        "can_edit_prices": new_val["can_edit_prices"],
+        "can_approve_invoices": new_val["can_approve_invoices"],
+        "can_export": new_val["can_export"],
+        "can_delete_data": new_val["can_delete_data"],
+        "can_transfer_doctor": new_val["can_transfer_doctor"],
+        "allowed_pages": ROLE_ALLOWED_PAGES.get(base_role, []),
+        "ceilings": ROLE_PERMISSION_CEILINGS.get(base_role, {}),
     }

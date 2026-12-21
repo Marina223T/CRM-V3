@@ -100,10 +100,15 @@ export interface ReturnRequestLineRecord {
 export interface ReturnRequestRecord {
   id: string
   return_number: string
-  invoice_id: string
+  invoice_id: string | null
   invoice_number?: string | null
   distributor_id?: string | null
   distributor_name?: string | null
+  hco_id?: string | null
+  hco_name?: string | null
+  customer_type?: 'distributor' | 'hco' | string | null
+  customer_id?: string | null
+  customer_name?: string | null
   receiving_warehouse_id?: string | null
   receiving_warehouse_name?: string | null
   credit_note_id?: string | null
@@ -127,6 +132,38 @@ export interface ReturnRequestRecord {
   receipts: ReturnReceiptRecord[]
 }
 
+export interface ReturnSummaryRecord {
+  total_count: number
+  open_count: number
+  expired_returns_count: number
+}
+
+export interface EligibleReturnCustomer {
+  customer_type: 'distributor' | 'hco'
+  customer_id: string
+  customer_name: string
+  has_eligible_sales: boolean
+}
+
+export interface EligibleReturnBatch {
+  batch_id?: string | null
+  batch_number: string
+  expiry_date?: string | null
+  remaining_package_quantity: string | number
+  remaining_quantity: string | number
+}
+
+export interface EligibleReturnProduct {
+  product_id: string
+  product_name: string
+  product_code?: string | null
+  base_unit: string
+  remaining_package_quantity: string | number
+  remaining_quantity: string | number
+  unit_price: string | number
+  batches: EligibleReturnBatch[]
+}
+
 export const returnApi = {
   listReturns: (params: Record<string, any> = {}) => {
     const sp = new URLSearchParams()
@@ -146,13 +183,18 @@ export const returnApi = {
   getReturn: (id: string) => request<ReturnRequestRecord>(`/returns/${id}`),
 
   createReturn: (payload: {
-    invoice_id: string
+    invoice_id?: string
+    customer_type?: 'distributor' | 'hco'
+    customer_id?: string
     receiving_warehouse_id?: string
     reason: string
     notes?: string
     idempotency_key?: string
     lines: Array<{
-      invoice_line_id: string
+      invoice_line_id?: string
+      product_id?: string
+      batch_id?: string
+      batch_number?: string
       requested_package_quantity: number
       reason?: string
     }>
@@ -215,4 +257,18 @@ export const returnApi = {
       method: 'POST',
       body: JSON.stringify({ rejection_reason }),
     }),
+
+  getExpiredReturnsCount: () =>
+    request<{ expired_returns_count: number }>('/returns/expired-count'),
+
+  getSummary: () =>
+    request<ReturnSummaryRecord>('/returns/summary'),
+
+  getEligibleCustomers: () =>
+    request<{ items: EligibleReturnCustomer[] }>('/returns/eligible-customers'),
+
+  getEligibleProducts: (customerType: 'distributor' | 'hco', customerId: string) =>
+    request<{ items: EligibleReturnProduct[] }>(
+      `/returns/eligible-products?customer_type=${encodeURIComponent(customerType)}&customer_id=${encodeURIComponent(customerId)}`
+    ),
 }

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Search } from 'lucide-react'
 import { StandardModal } from '@/ui/design-system/components/Modal'
+import { canAccessPage, useAuth } from '@/lib/auth'
 
 export interface CommandPaletteProps {
   isOpen: boolean
@@ -26,6 +27,7 @@ export function CommandPalette({
   onAction,
   onNavigate,
 }: CommandPaletteProps) {
+  const { user, role } = useAuth()
   const [query, setQuery] = useState('')
 
   if (!isOpen) return null
@@ -39,7 +41,10 @@ export function CommandPalette({
     'Reports',
     'Products',
     'Settings',
-  ]
+  ].filter((actionName) => {
+    const targetPage = ACTION_PAGES[actionName]
+    return !targetPage || canAccessPage(targetPage, role, user)
+  })
 
   const filtered = quickActions.filter((x) =>
     x.toLowerCase().includes(query.trim().toLowerCase())

@@ -10,6 +10,7 @@ from app.core.security import (
     generate_session_token,
     hash_otp,
     hash_password,
+    hash_secure_token,
     hash_session_token,
     validate_password_strength,
     verify_otp_hash,
@@ -638,6 +639,70 @@ def change_password(
     )
 
 
+def _mask_email(email: str) -> str:
+    if "@" not in email:
+        return "***"
+    local, domain = email.split("@", 1)
+    masked_local = local[0] + "***" + (local[-1] if len(local) > 1 else "")
+    return f"{masked_local}@{domain}"
+
+
+def validate_invitation(db: Session, raw_token: str) -> dict:
+    """Validate an invitation token without consuming it."""
+    token_hash = hash_secure_token(raw_token)
+    invitation = db.execute(
+        select(Invitation).where(Invitation.token_hash == token_hash)
+    ).scalar_one_or_none()
+
+    if not invitation:
+        return {
+            "valid": False,
+            "status": "invalid",
+            "message": "Invitation is invalid or not found.",
+        }
+
+    if invitation.revoked_at is not None:
+        return {
+            "valid": False,
+            "status": "revoked",
+            "message": "Invitation has been revoked. Please ask your administrator to resend it.",
+        }
+
+    if invitation.accepted_at is not None:
+        return {
+            "valid": False,
+            "status": "accepted",
+            "message": "Invitation has already been accepted. You can sign in with your credentials.",
+        }
+
+    if invitation.expires_at < _get_utc_now():
+        return {
+            "valid": False,
+            "status": "expired",
+            "message": "Invitation has expired. Please ask your administrator to resend it.",
+        }
+
+    user = db.execute(
+        select(User).where(User.id == invitation.user_id)
+    ).scalar_one_or_none()
+    if not user:
+        return {
+            "valid": False,
+            "status": "invalid",
+            "message": "Invitation is invalid or not found.",
+        }
+
+    return {
+        "valid": True,
+        "status": "valid",
+        "message": "Invitation is valid.",
+        "full_name": user.full_name,
+        "email_masked": _mask_email(user.email),
+        "role": invitation.role,
+        "expires_at": invitation.expires_at,
+    }
+
+
 def accept_invitation(
     db: Session,
     raw_token: str,
@@ -653,17 +718,7 @@ def accept_invitation(
             detail=pw_err,
         )
 
-    # In invitation model, token_hash is stored
-    from app.core.security import verify_secure_token
-    import hmac
-    import hashlib
-
-    # Compute expected token_hash
-    token_hash = hmac.new(
-        settings.SECRET_KEY.encode("utf-8"),
-        raw_token.strip().encode("utf-8"),
-        hashlib.sha256,
-    ).hexdigest()
+    token_hash = hash_secure_token(raw_token)
 
     invitation = db.execute(
         select(Invitation)
@@ -723,3 +778,46 @@ def accept_invitation(
     )
 
     return user
+
+
+def update_own_profile(
+    db: Session,
+    user: User,
+    full_name: str | None = None,
+    phone: str | None = None,
+    ip_address: str | None = None,
+    user_agent: str | None = None,
+) -> User:
+    """Update only safe, self-editable profile fields (full_name, phone) for the current user."""
+    db_user = db.execute(
+        select(User).where(User.id == user.id).with_for_update()
+    ).scalar_one()
+
+    old_val = {"full_name": db_user.full_name, "phone": db_user.phone}
+    if full_name is not None:
+        cleaned_name = full_name.strip()
+        if len(cleaned_name) < 2:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Full name must be at least 2 characters.",
+            )
+        db_user.full_name = cleaned_name
+    if phone is not None:
+        cleaned_phone = phone.strip()
+        db_user.phone = cleaned_phone if cleaned_phone else None
+
+    db_user.updated_by_id = db_user.id
+    db.flush()
+
+    log_action(
+        db=db,
+        action="profile_updated",
+        actor_id=db_user.id,
+        target_type="User",
+        target_id=str(db_user.id),
+        old_value=old_val,
+        new_value={"full_name": db_user.full_name, "phone": db_user.phone},
+        ip_address=ip_address,
+        user_agent=user_agent,
+    )
+    return db_user

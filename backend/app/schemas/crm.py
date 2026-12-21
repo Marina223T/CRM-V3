@@ -7,9 +7,15 @@ from pydantic import BaseModel, Field, EmailStr, model_validator
 
 # ─── Territory Schemas ────────────────────────────────────────────────────────
 
+TERRITORY_LEVELS = ("country", "governorate", "city", "district", "area")
+
+
 class TerritoryCreate(BaseModel):
     name: str = Field(..., min_length=2, max_length=150)
     name_ar: Optional[str] = Field(None, max_length=150)
+    level: Literal["country", "governorate", "city", "district", "area"] = "city"
+    parent_id: Optional[uuid.UUID] = None
+    primary_manager_id: Optional[uuid.UUID] = None
     region: Optional[str] = Field(None, max_length=100)
     target: Decimal = Field(default=Decimal("0.00"), ge=0)
     target_currency: str = Field(default="EGP", max_length=10)
@@ -18,6 +24,11 @@ class TerritoryCreate(BaseModel):
 class TerritoryUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=2, max_length=150)
     name_ar: Optional[str] = Field(None, max_length=150)
+    level: Optional[Literal["country", "governorate", "city", "district", "area"]] = None
+    parent_id: Optional[uuid.UUID] = None
+    clear_parent: bool = False
+    primary_manager_id: Optional[uuid.UUID] = None
+    clear_primary_manager: bool = False
     region: Optional[str] = Field(None, max_length=100)
     target: Optional[Decimal] = Field(None, ge=0)
     target_currency: Optional[str] = Field(None, max_length=10)
@@ -27,6 +38,16 @@ class TerritoryUpdate(BaseModel):
 class UserTerritoryAssignmentCreate(BaseModel):
     user_id: uuid.UUID
     role_in_territory: str = Field(default="assigned_rep")
+    confirm_hierarchy_conflict: bool = False
+
+
+class TerritoryAssignedUserItem(BaseModel):
+    id: str
+    full_name: str
+    email: str
+    role: str
+    role_in_territory: str
+    manager_id: Optional[str] = None
 
 
 class UserTerritoryAssignmentResponse(BaseModel):
@@ -45,12 +66,25 @@ class TerritoryResponse(BaseModel):
     id: str
     name: str
     name_ar: Optional[str] = None
+    level: str = "city"
+    parent_id: Optional[str] = None
+    parent_name: Optional[str] = None
+    primary_manager_id: Optional[str] = None
+    primary_manager_name: Optional[str] = None
+    primary_manager_role: Optional[str] = None
+    effective_manager_id: Optional[str] = None
+    effective_manager_name: Optional[str] = None
+    effective_manager_role: Optional[str] = None
+    is_inherited_manager: bool = False
+    inherited_from_id: Optional[str] = None
+    inherited_from_name: Optional[str] = None
     region: Optional[str] = None
     target: Decimal
     target_currency: str
     is_active: bool
     lead_rep: Optional[str] = None
     assigned_reps_count: int = 0
+    assigned_users: list[TerritoryAssignedUserItem] = Field(default_factory=list)
     accounts_count: int = 0
     created_at: datetime
     updated_at: datetime
@@ -255,9 +289,15 @@ class HCPResponse(BaseModel):
     notes: Optional[str] = None
     is_active: bool
     associated_hco_count: int = 0
+    created_by_id: Optional[str] = None
     created_at: datetime
     updated_at: datetime
     updated_by_id: Optional[str] = None
+
+
+class HCPTransferRequest(BaseModel):
+    new_rep_id: uuid.UUID
+    reason: Optional[str] = Field(None, max_length=500)
 
 
 class HCPListResponse(BaseModel):

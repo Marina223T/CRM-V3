@@ -525,3 +525,172 @@ def test_approve_credit_atomic_rollback_and_retry_idempotency(monkeypatch):
     finally:
         app.dependency_overrides.clear()
         db.close()
+
+
+def test_inspection_disposition_totals_switching_and_repeat_apply():
+    db = SessionLocal()
+    try:
+        admin = _get_or_create_user(db, "admin")
+        inv, inv_line, prod, batch, _other, wh = _seed_data(db, admin)
+
+        app.dependency_overrides[get_current_user] = lambda: _auth(admin)
+        client = TestClient(app)
+
+        ret = client.post(
+            "/api/v1/returns",
+            json={
+                "invoice_id": str(inv.id),
+                "reason": "Inspection disposition regression",
+                "lines": [{"invoice_line_id": str(inv_line.id), "requested_package_quantity": "5"}],
+            },
+        ).json()
+        req_line_id = ret["lines"][0]["id"]
+
+        recv = client.post(
+            f"/api/v1/returns/{ret['id']}/receive",
+            json={
+                "warehouse_id": str(wh.id),
+                "lines": [
+                    {
+                        "return_request_line_id": req_line_id,
+                        "received_package_quantity": "5",
+                        "batch_id": str(batch.id),
+                    }
+                ],
+            },
+        )
+        assert recv.status_code == 200, recv.text
+        rcpt_line_id = recv.json()["receipts"][0]["lines"][0]["id"]
+        rcpt_num = recv.json()["receipts"][0]["receipt_number"]
+
+        # Totals below (4) or above (10) received quantity (5) must be rejected
+        for bad_split in (
+            {"saleable_quantity": "0", "quarantine_quantity": "5", "damaged_quantity": "5"},
+            {"saleable_quantity": "0", "quarantine_quantity": "2", "damaged_quantity": "2"},
+        ):
+            bad_res = client.post(
+                f"/api/v1/returns/{ret['id']}/inspect",
+                json={"lines": [{"receipt_line_id": rcpt_line_id, **bad_split}]},
+            )
+            assert bad_res.status_code == 400
+
+        # 1. All Damaged = 5
+        dmg_res = client.post(
+            f"/api/v1/returns/{ret['id']}/inspect",
+            json={
+                "lines": [
+                    {
+                        "receipt_line_id": rcpt_line_id,
+                        "saleable_quantity": "0",
+                        "quarantine_quantity": "0",
+                        "damaged_quantity": "5",
+                        "inspection_notes": "Crushed cartons",
+                    }
+                ]
+            },
+        )
+        assert dmg_res.status_code == 200, dmg_res.text
+        dmg_data = dmg_res.json()
+        assert dmg_data["inspection_status"] == "completed"
+        assert dmg_data["status"] == "inspected"
+        assert dmg_data["financial_status"] == "pending"
+        assert dmg_data["credit_note_id"] is None
+        assert dmg_data["receipts"][0]["lines"][0]["inspection_status"] == "damaged"
+        assert Decimal(str(dmg_data["lines"][0]["damaged_quantity"])) == Decimal("5.0000")
+        assert Decimal(str(dmg_data["lines"][0]["quarantine_quantity"])) == Decimal("0.0000")
+        assert Decimal(str(dmg_data["lines"][0]["saleable_quantity"])) == Decimal("0.0000")
+
+        db.expire_all()
+        bal_dmg = (
+            db.query(StockBalance)
+            .filter(
+                StockBalance.warehouse_id == wh.id,
+                StockBalance.product_id == prod.id,
+                StockBalance.batch_id == batch.id,
+            )
+            .first()
+        )
+        assert bal_dmg is not None
+        assert Decimal(str(bal_dmg.quantity)) == Decimal("0.0000")  # Damaged must never become available stock
+        assert Decimal(str(bal_dmg.quarantine_quantity)) == Decimal("0.0000")
+        assert Decimal(str(bal_dmg.damaged_quantity)) == Decimal("5.0000")
+
+        mv_count_after_dmg = db.query(StockMovement).filter(StockMovement.reference_number == rcpt_num).count()
+
+        # 2. Repeated Apply with identical Damaged = 5 creates NO duplicate movements
+        repeat_res = client.post(
+            f"/api/v1/returns/{ret['id']}/inspect",
+            json={
+                "lines": [
+                    {
+                        "receipt_line_id": rcpt_line_id,
+                        "saleable_quantity": "0",
+                        "quarantine_quantity": "0",
+                        "damaged_quantity": "5",
+                        "inspection_notes": "Crushed cartons",
+                    }
+                ]
+            },
+        )
+        assert repeat_res.status_code == 200
+        assert db.query(StockMovement).filter(StockMovement.reference_number == rcpt_num).count() == mv_count_after_dmg
+
+        # 3. Switch to All Quarantine = 5, then All Saleable = 5 (no duplication)
+        quar_res = client.post(
+            f"/api/v1/returns/{ret['id']}/inspect",
+            json={
+                "lines": [
+                    {
+                        "receipt_line_id": rcpt_line_id,
+                        "saleable_quantity": "0",
+                        "quarantine_quantity": "5",
+                        "damaged_quantity": "0",
+                    }
+                ]
+            },
+        )
+        assert quar_res.status_code == 200
+        assert quar_res.json()["inspection_status"] == "in_quarantine"
+        assert quar_res.json()["status"] == "received"
+        assert quar_res.json()["receipts"][0]["lines"][0]["inspection_status"] == "quarantine"
+        assert Decimal(str(quar_res.json()["lines"][0]["quarantine_quantity"])) == Decimal("5.0000")
+        assert Decimal(str(quar_res.json()["lines"][0]["damaged_quantity"])) == Decimal("0.0000")
+
+        sale_res = client.post(
+            f"/api/v1/returns/{ret['id']}/inspect",
+            json={
+                "lines": [
+                    {
+                        "receipt_line_id": rcpt_line_id,
+                        "saleable_quantity": "5",
+                        "quarantine_quantity": "0",
+                        "damaged_quantity": "0",
+                    }
+                ]
+            },
+        )
+        assert sale_res.status_code == 200
+        assert sale_res.json()["inspection_status"] == "completed"
+        assert sale_res.json()["status"] == "inspected"
+        assert sale_res.json()["receipts"][0]["lines"][0]["inspection_status"] == "saleable"
+        assert Decimal(str(sale_res.json()["lines"][0]["saleable_quantity"])) == Decimal("5.0000")
+        assert Decimal(str(sale_res.json()["lines"][0]["quarantine_quantity"])) == Decimal("0.0000")
+        assert Decimal(str(sale_res.json()["lines"][0]["damaged_quantity"])) == Decimal("0.0000")
+
+        db.expire_all()
+        bal = (
+            db.query(StockBalance)
+            .filter(
+                StockBalance.warehouse_id == wh.id,
+                StockBalance.product_id == prod.id,
+                StockBalance.batch_id == batch.id,
+            )
+            .first()
+        )
+        assert bal is not None
+        assert Decimal(str(bal.quantity)) == Decimal("5.0000")
+        assert Decimal(str(bal.quarantine_quantity)) == Decimal("0.0000")
+        assert Decimal(str(bal.damaged_quantity)) == Decimal("0.0000")
+    finally:
+        app.dependency_overrides.clear()
+        db.close()

@@ -55,41 +55,19 @@ def get_authorized_rep_ids(db: Session, user: User) -> Optional[set[uuid.UUID]]:
     """
     Returns the set of User UUIDs whose assigned records the caller is authorized to view/mutate:
     - Admin: None (unrestricted, company-wide access)
-    - Business Unit Manager: Users in the same business unit + managed subordinates
-    - First Line Manager: Self + direct subordinate Reps
+    - Business Unit Manager: Direct reps + FLM subordinate reps + self
+    - First Line Manager: Direct subordinate reps + self
     - Medical Representative: Self only
-    - Marketing Manager: Empty set for commercial mutations (read-only marketing access)
+    - Marketing Manager: Empty set for commercial mutations
     """
-    if user.role == "admin":
+    from app.services.org_scope import get_scoped_rep_ids
+
+    scoped_reps = get_scoped_rep_ids(db, user, include_inactive=True)
+    if scoped_reps is None:
         return None
-
-    if user.role == "marketing_manager":
-        return set()
-
-    if user.role == "rep":
-        return {user.id}
-
-    if user.role == "first_line_manager":
-        # Subordinates who directly report to this manager
-        sub_query = select(User.id).where(User.manager_id == user.id, User.is_active.is_(True))
-        sub_ids = set(db.scalars(sub_query).all())
-        sub_ids.add(user.id)
-        return sub_ids
-
-    if user.role == "business_unit_manager":
-        # All users sharing the same business unit, plus direct/indirect reports
-        sub_query = select(User.id).where(
-            or_(
-                User.business_unit == user.business_unit,
-                User.manager_id == user.id,
-            ),
-            User.is_active.is_(True),
-        )
-        sub_ids = set(db.scalars(sub_query).all())
-        sub_ids.add(user.id)
-        return sub_ids
-
-    return {user.id}
+    if user.role in ("first_line_manager", "business_unit_manager"):
+        return scoped_reps | {user.id}
+    return scoped_reps
 
 
 def check_commercial_write_access(user: User):
@@ -131,6 +109,188 @@ def seed_default_specialties_if_empty(db: Session):
         db.commit()
 
 
+_VALID_PARENT_LEVELS: dict[str, set[Optional[str]]] = {
+    "country": {None},
+    "governorate": {None, "country"},
+    "city": {"governorate"},
+    "district": {"city", "district"},
+    "area": {"city", "district", "area"},
+}
+
+
+def _validate_territory_parent_and_level(
+    db: Session,
+    *,
+    territory_id: Optional[uuid.UUID],
+    level: str,
+    parent_id: Optional[uuid.UUID],
+    allow_legacy_root_city: bool = False,
+) -> Optional[Territory]:
+    if level not in _VALID_PARENT_LEVELS:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Invalid territory level '{level}'.")
+
+    parent: Optional[Territory] = None
+    if parent_id is not None:
+        if territory_id is not None and parent_id == territory_id:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="A territory cannot be its own parent.")
+        parent = db.get(Territory, parent_id)
+        if not parent:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Parent geographic location not found.")
+
+        # Circular relationship check
+        if territory_id is not None:
+            cursor = parent
+            visited: set[uuid.UUID] = set()
+            while cursor is not None:
+                if cursor.id == territory_id:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Circular parent-child geographic relationship is not allowed.",
+                    )
+                if cursor.id in visited or cursor.parent_id is None:
+                    break
+                visited.add(cursor.id)
+                cursor = db.get(Territory, cursor.parent_id)
+
+        allowed_parents = _VALID_PARENT_LEVELS[level]
+        if parent.level not in allowed_parents:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"A '{level}' location cannot be placed under a '{parent.level}' parent.",
+            )
+    else:
+        if level == "city" and allow_legacy_root_city:
+            return None
+        if None not in _VALID_PARENT_LEVELS[level]:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"A '{level}' location must have a valid parent location.",
+            )
+    return parent
+
+
+def _validate_primary_manager(db: Session, manager_id: Optional[uuid.UUID]) -> Optional[User]:
+    if manager_id is None:
+        return None
+    mgr = db.get(User, manager_id)
+    if not mgr:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Selected manager was not found.")
+    if not mgr.is_active:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Primary territory manager must be active.")
+    if mgr.role not in ("business_unit_manager", "first_line_manager"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Primary territory manager must have role Business Unit Manager (BUM) or First Line Manager (FLM).",
+        )
+    return mgr
+
+
+def _check_duplicate_under_parent(
+    db: Session,
+    clean_name: str,
+    parent_id: Optional[uuid.UUID],
+    exclude_id: Optional[uuid.UUID] = None,
+) -> None:
+    q = select(Territory).where(func.lower(Territory.name) == clean_name.lower())
+    if parent_id is None:
+        q = q.where(Territory.parent_id.is_(None))
+    else:
+        q = q.where(Territory.parent_id == parent_id)
+    if exclude_id is not None:
+        q = q.where(Territory.id != exclude_id)
+    if db.execute(q).scalar_one_or_none():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Geographic location '{clean_name}' already exists under the same parent.",
+        )
+
+
+def resolve_effective_territory_manager(
+    db: Session,
+    territory_id: uuid.UUID,
+    territories_by_id: Optional[dict[uuid.UUID, Territory]] = None,
+) -> tuple[Optional[uuid.UUID], Optional[uuid.UUID]]:
+    """
+    Walks from territory_id up through parent_id.
+    Returns (effective_manager_id, source_territory_id).
+    A child location with its own primary_manager_id overrides inherited parent ownership for its branch.
+    """
+    visited: set[uuid.UUID] = set()
+    cur_id: Optional[uuid.UUID] = territory_id
+    while cur_id is not None and cur_id not in visited:
+        visited.add(cur_id)
+        t = territories_by_id.get(cur_id) if territories_by_id is not None else db.get(Territory, cur_id)
+        if t is None:
+            break
+        if t.primary_manager_id is not None:
+            return t.primary_manager_id, t.id
+        cur_id = t.parent_id
+    return None, None
+
+
+def get_authorized_territory_ids(db: Session, user: User) -> Optional[set[uuid.UUID]]:
+    """
+    Shared helper resolving authorized Territory UUIDs:
+    - Admin: None (unrestricted)
+    - BUM / FLM (same management level): territories where they are effective_manager_id,
+      plus territories assigned to their authorized subordinate Reps.
+    - Rep: territories directly assigned to them (plus descendant locations).
+    """
+    if user.role == "admin":
+        return None
+
+    all_terrs = db.scalars(select(Territory)).all()
+    by_id = {t.id: t for t in all_terrs}
+    children_map: dict[uuid.UUID, list[uuid.UUID]] = {}
+    for t in all_terrs:
+        if t.parent_id is not None:
+            children_map.setdefault(t.parent_id, []).append(t.id)
+
+    def _collect_descendants(root_ids: set[uuid.UUID]) -> set[uuid.UUID]:
+        res = set(root_ids)
+        stack = list(root_ids)
+        while stack:
+            cid = stack.pop()
+            for ch in children_map.get(cid, []):
+                if ch not in res:
+                    res.add(ch)
+                    stack.append(ch)
+        return res
+
+    if user.role == "rep":
+        direct_ids = set(
+            db.scalars(
+                select(UserTerritoryAssignment.territory_id).where(
+                    UserTerritoryAssignment.user_id == user.id,
+                    UserTerritoryAssignment.is_active.is_(True),
+                )
+            ).all()
+        )
+        return _collect_descendants(direct_ids)
+
+    if user.role in ("business_unit_manager", "first_line_manager"):
+        authorized: set[uuid.UUID] = set()
+        for t in all_terrs:
+            eff_mgr_id, _ = resolve_effective_territory_manager(db, t.id, by_id)
+            if eff_mgr_id == user.id:
+                authorized.add(t.id)
+
+        rep_ids = get_authorized_rep_ids(db, user)
+        if rep_ids:
+            rep_terr_ids = set(
+                db.scalars(
+                    select(UserTerritoryAssignment.territory_id).where(
+                        UserTerritoryAssignment.user_id.in_(rep_ids),
+                        UserTerritoryAssignment.is_active.is_(True),
+                    )
+                ).all()
+            )
+            authorized |= rep_terr_ids
+        return authorized
+
+    return set()
+
+
 def create_territory(db: Session, payload: TerritoryCreate, user: User) -> Territory:
     if user.role != "admin":
         raise HTTPException(
@@ -139,16 +299,22 @@ def create_territory(db: Session, payload: TerritoryCreate, user: User) -> Terri
         )
 
     clean_name = payload.name.strip()
-    existing = db.execute(select(Territory).where(func.lower(Territory.name) == clean_name.lower())).scalar_one_or_none()
-    if existing:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Territory with name '{clean_name}' already exists.",
-        )
+    _validate_territory_parent_and_level(
+        db,
+        territory_id=None,
+        level=payload.level,
+        parent_id=payload.parent_id,
+        allow_legacy_root_city=False,
+    )
+    _validate_primary_manager(db, payload.primary_manager_id)
+    _check_duplicate_under_parent(db, clean_name, payload.parent_id)
 
     terr = Territory(
         name=clean_name,
         name_ar=payload.name_ar.strip() if payload.name_ar else None,
+        level=payload.level,
+        parent_id=payload.parent_id,
+        primary_manager_id=payload.primary_manager_id,
         region=payload.region.strip() if payload.region else None,
         target=payload.target,
         target_currency=payload.target_currency.strip().upper(),
@@ -163,7 +329,14 @@ def create_territory(db: Session, payload: TerritoryCreate, user: User) -> Terri
         actor_id=user.id,
         target_type="Territory",
         target_id=str(terr.id),
-        new_value={"name": terr.name, "target": str(terr.target), "region": terr.region},
+        new_value={
+            "name": terr.name,
+            "level": terr.level,
+            "parent_id": str(terr.parent_id) if terr.parent_id else None,
+            "primary_manager_id": str(terr.primary_manager_id) if terr.primary_manager_id else None,
+            "target": str(terr.target),
+            "region": terr.region,
+        },
     )
     return terr
 
@@ -179,18 +352,44 @@ def update_territory(db: Session, territory_id: uuid.UUID, payload: TerritoryUpd
     if not terr:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Territory not found.")
 
-    old_vals = {"name": terr.name, "target": str(terr.target), "is_active": terr.is_active}
+    old_vals = {
+        "name": terr.name,
+        "level": terr.level,
+        "parent_id": str(terr.parent_id) if terr.parent_id else None,
+        "primary_manager_id": str(terr.primary_manager_id) if terr.primary_manager_id else None,
+        "target": str(terr.target),
+        "is_active": terr.is_active,
+    }
 
+    eff_level = payload.level if payload.level is not None else terr.level
+    if payload.clear_parent:
+        eff_parent_id = None
+    elif payload.parent_id is not None:
+        eff_parent_id = payload.parent_id
+    else:
+        eff_parent_id = terr.parent_id
+
+    if payload.level is not None or payload.parent_id is not None or payload.clear_parent:
+        _validate_territory_parent_and_level(
+            db,
+            territory_id=terr.id,
+            level=eff_level,
+            parent_id=eff_parent_id,
+            allow_legacy_root_city=(terr.parent_id is None and eff_parent_id is None and eff_level == "city"),
+        )
+        terr.level = eff_level
+        terr.parent_id = eff_parent_id
+
+    if payload.clear_primary_manager:
+        terr.primary_manager_id = None
+    elif payload.primary_manager_id is not None:
+        _validate_primary_manager(db, payload.primary_manager_id)
+        terr.primary_manager_id = payload.primary_manager_id
+
+    clean_name = payload.name.strip() if payload.name is not None else terr.name
+    if payload.name is not None or payload.parent_id is not None or payload.clear_parent:
+        _check_duplicate_under_parent(db, clean_name, terr.parent_id, exclude_id=terr.id)
     if payload.name is not None:
-        clean_name = payload.name.strip()
-        existing = db.execute(
-            select(Territory).where(func.lower(Territory.name) == clean_name.lower(), Territory.id != territory_id)
-        ).scalar_one_or_none()
-        if existing:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"Another territory already has the name '{clean_name}'.",
-            )
         terr.name = clean_name
 
     if payload.name_ar is not None:
@@ -214,7 +413,14 @@ def update_territory(db: Session, territory_id: uuid.UUID, payload: TerritoryUpd
         target_type="Territory",
         target_id=str(terr.id),
         old_value=old_vals,
-        new_value={"name": terr.name, "target": str(terr.target), "is_active": terr.is_active},
+        new_value={
+            "name": terr.name,
+            "level": terr.level,
+            "parent_id": str(terr.parent_id) if terr.parent_id else None,
+            "primary_manager_id": str(terr.primary_manager_id) if terr.primary_manager_id else None,
+            "target": str(terr.target),
+            "is_active": terr.is_active,
+        },
     )
     return terr
 
@@ -246,27 +452,77 @@ def archive_territory(db: Session, territory_id: uuid.UUID, user: User) -> Terri
     return terr
 
 
-def list_territories(db: Session, active_only: bool = False) -> list[dict]:
-    query = select(Territory).order_by(Territory.name.asc())
-    if active_only:
-        query = query.where(Territory.is_active.is_(True))
+def list_territories(
+    db: Session,
+    active_only: bool = False,
+    current_user: Optional[User] = None,
+    governorate_id: Optional[uuid.UUID] = None,
+    city_id: Optional[uuid.UUID] = None,
+    manager_id: Optional[uuid.UUID] = None,
+    unassigned_only: bool = False,
+    level: Optional[str] = None,
+) -> list[dict]:
+    all_terrs = db.scalars(select(Territory).order_by(Territory.name.asc())).all()
+    by_id = {t.id: t for t in all_terrs}
 
-    territories = db.scalars(query).all()
+    # Preload manager users
+    mgr_ids = {t.primary_manager_id for t in all_terrs if t.primary_manager_id is not None}
+    mgr_map: dict[uuid.UUID, User] = {}
+    if mgr_ids:
+        for u in db.scalars(select(User).where(User.id.in_(mgr_ids))).all():
+            mgr_map[u.id] = u
+
+    authorized_ids = get_authorized_territory_ids(db, current_user) if current_user is not None else None
+    authorized_rep_ids = get_authorized_rep_ids(db, current_user) if current_user is not None else None
+
+    def _has_ancestor(t_id: uuid.UUID, anc_id: uuid.UUID) -> bool:
+        cur: Optional[uuid.UUID] = t_id
+        seen: set[uuid.UUID] = set()
+        while cur is not None and cur not in seen:
+            if cur == anc_id:
+                return True
+            seen.add(cur)
+            node = by_id.get(cur)
+            cur = node.parent_id if node else None
+        return False
+
     results = []
+    for t in all_terrs:
+        if active_only and not t.is_active:
+            continue
+        if authorized_ids is not None and t.id not in authorized_ids:
+            continue
+        if level and t.level != level:
+            continue
+        if governorate_id is not None and not _has_ancestor(t.id, governorate_id):
+            continue
+        if city_id is not None and not _has_ancestor(t.id, city_id):
+            continue
 
-    for t in territories:
-        # Count assigned reps and find lead rep
+        eff_mgr_id, source_id = resolve_effective_territory_manager(db, t.id, by_id)
+        if manager_id is not None and eff_mgr_id != manager_id:
+            continue
+        if unassigned_only and eff_mgr_id is not None:
+            continue
+
+        primary_mgr = mgr_map.get(t.primary_manager_id) if t.primary_manager_id else None
+        eff_mgr = mgr_map.get(eff_mgr_id) if eff_mgr_id else None
+        is_inherited = bool(eff_mgr_id is not None and source_id != t.id)
+        source_terr = by_id.get(source_id) if source_id else None
+        parent_terr = by_id.get(t.parent_id) if t.parent_id else None
+
         assignments = db.scalars(
             select(UserTerritoryAssignment)
             .options(joinedload(UserTerritoryAssignment.user))
             .where(UserTerritoryAssignment.territory_id == t.id, UserTerritoryAssignment.is_active.is_(True))
         ).all()
+        if authorized_rep_ids is not None:
+            assignments = [a for a in assignments if a.user_id in authorized_rep_ids]
 
         lead = next((a.user.full_name for a in assignments if a.role_in_territory == "lead_rep"), None)
         if not lead and assignments:
             lead = assignments[0].user.full_name
 
-        # Count active accounts in territory (HCOs + HCPs)
         hco_cnt = db.scalar(select(func.count(HCO.id)).where(HCO.territory_id == t.id, HCO.is_active.is_(True))) or 0
         hcp_cnt = db.scalar(select(func.count(HCP.id)).where(HCP.territory_id == t.id, HCP.is_active.is_(True))) or 0
 
@@ -274,12 +530,36 @@ def list_territories(db: Session, active_only: bool = False) -> list[dict]:
             "id": str(t.id),
             "name": t.name,
             "name_ar": t.name_ar,
+            "level": t.level,
+            "parent_id": str(t.parent_id) if t.parent_id else None,
+            "parent_name": parent_terr.name if parent_terr else None,
+            "primary_manager_id": str(t.primary_manager_id) if t.primary_manager_id else None,
+            "primary_manager_name": primary_mgr.full_name if primary_mgr else None,
+            "primary_manager_role": primary_mgr.role if primary_mgr else None,
+            "effective_manager_id": str(eff_mgr_id) if eff_mgr_id else None,
+            "effective_manager_name": eff_mgr.full_name if eff_mgr else None,
+            "effective_manager_role": eff_mgr.role if eff_mgr else None,
+            "is_inherited_manager": is_inherited,
+            "inherited_from_id": str(source_terr.id) if is_inherited and source_terr else None,
+            "inherited_from_name": source_terr.name if is_inherited and source_terr else None,
             "region": t.region,
             "target": t.target,
             "target_currency": t.target_currency,
             "is_active": t.is_active,
             "lead_rep": lead,
             "assigned_reps_count": len(assignments),
+            "assigned_users": [
+                {
+                    "id": str(a.user.id),
+                    "full_name": a.user.full_name,
+                    "email": a.user.email,
+                    "role": a.user.role,
+                    "role_in_territory": a.role_in_territory,
+                    "manager_id": str(a.user.manager_id) if a.user.manager_id else None,
+                }
+                for a in assignments
+                if a.user is not None
+            ],
             "accounts_count": hco_cnt + hcp_cnt,
             "created_at": t.created_at,
             "updated_at": t.updated_at,
@@ -288,12 +568,30 @@ def list_territories(db: Session, active_only: bool = False) -> list[dict]:
     return results
 
 
+def get_territory_by_id(db: Session, territory_id: uuid.UUID, current_user: User) -> dict:
+    terr = db.get(Territory, territory_id)
+    if not terr:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Territory not found.")
+    authorized_ids = get_authorized_territory_ids(db, current_user)
+    if authorized_ids is not None and territory_id not in authorized_ids:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: territory is outside your authorized geographic scope.",
+        )
+    items = list_territories(db, active_only=False, current_user=current_user)
+    match = next((item for item in items if item["id"] == str(territory_id)), None)
+    if not match:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Territory not found.")
+    return match
+
+
 def assign_user_to_territory(
     db: Session,
     territory_id: uuid.UUID,
     user_id: uuid.UUID,
     role_in_territory: str,
     admin_user: User,
+    confirm_hierarchy_conflict: bool = False,
 ) -> UserTerritoryAssignment:
     if admin_user.role != "admin":
         raise HTTPException(
@@ -304,6 +602,8 @@ def assign_user_to_territory(
     terr = db.get(Territory, territory_id)
     if not terr:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Territory not found.")
+    if not terr.is_active:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot assign employees to an inactive territory.")
 
     target_user = db.get(User, user_id)
     if not target_user:
@@ -311,6 +611,27 @@ def assign_user_to_territory(
 
     if not target_user.is_active:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot assign inactive users to territories.")
+
+    # Check reporting-manager vs territory-manager consistency without silently mutating manager_id
+    eff_mgr_id, _ = resolve_effective_territory_manager(db, terr.id)
+    if target_user.role == "rep" and eff_mgr_id is not None and target_user.manager_id is not None:
+        direct_mgr = db.get(User, target_user.manager_id)
+        is_same_or_under = (
+            target_user.manager_id == eff_mgr_id
+            or (direct_mgr is not None and direct_mgr.manager_id == eff_mgr_id)
+        )
+        if not is_same_or_under and not confirm_hierarchy_conflict:
+            terr_mgr = db.get(User, eff_mgr_id)
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"Hierarchy conflict: {target_user.full_name} reports to "
+                    f"{direct_mgr.full_name if direct_mgr else target_user.manager_id}, "
+                    f"whereas '{terr.name}' is managed by "
+                    f"{terr_mgr.full_name if terr_mgr else eff_mgr_id}. "
+                    "Confirm explicitly to assign without changing reporting hierarchy."
+                ),
+            )
 
     # Deactivate any previous active assignment for this user in this territory
     db.execute(
@@ -340,27 +661,82 @@ def assign_user_to_territory(
         actor_id=admin_user.id,
         target_type="Territory",
         target_id=str(territory_id),
-        new_value={"user_id": str(user_id), "role": role_in_territory, "territory_name": terr.name},
+        new_value={
+            "user_id": str(user_id),
+            "role": role_in_territory,
+            "territory_name": terr.name,
+            "confirm_hierarchy_conflict": confirm_hierarchy_conflict,
+        },
     )
     return assignment
 
 
-# ─── Specialty Service ───────────────────────────────────────────────────────
-
-def create_specialty(db: Session, payload: SpecialtyCreate, user: User) -> Specialty:
-    if user.role != "admin":
+def unassign_user_from_territory(
+    db: Session,
+    territory_id: uuid.UUID,
+    user_id: uuid.UUID,
+    admin_user: User,
+) -> None:
+    if admin_user.role != "admin":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Administrator access required to manage specialties.",
+            detail="Administrator access required to remove territory assignments.",
         )
 
-    clean_name = payload.name.strip()
-    existing = db.execute(select(Specialty).where(func.lower(Specialty.name) == clean_name.lower())).scalar_one_or_none()
+    terr = db.get(Territory, territory_id)
+    if not terr:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Territory not found.")
+
+    res = db.execute(
+        update(UserTerritoryAssignment)
+        .where(
+            UserTerritoryAssignment.user_id == user_id,
+            UserTerritoryAssignment.territory_id == territory_id,
+            UserTerritoryAssignment.is_active.is_(True),
+        )
+        .values(is_active=False)
+    )
+    if res.rowcount == 0:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Active territory assignment not found.")
+
+    log_action(
+        db=db,
+        action="territory_user_unassigned",
+        actor_id=admin_user.id,
+        target_type="Territory",
+        target_id=str(territory_id),
+        old_value={"user_id": str(user_id), "territory_name": terr.name},
+    )
+
+
+# ─── Specialty Service ───────────────────────────────────────────────────────
+
+def normalize_specialty_name(name: str) -> str:
+    return " ".join(name.strip().split()).casefold()
+
+
+def clean_specialty_name(name: str) -> str:
+    return " ".join(name.strip().split())
+
+
+def create_specialty(db: Session, payload: SpecialtyCreate, user: User) -> Specialty:
+    check_commercial_write_access(user)
+
+    clean_name = clean_specialty_name(payload.name)
+    if not clean_name:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Specialty name cannot be empty.")
+    norm = normalize_specialty_name(clean_name)
+    existing = db.execute(
+        select(Specialty).where(
+            or_(Specialty.normalized_name == norm, func.lower(Specialty.name) == clean_name.lower())
+        )
+    ).scalar_one_or_none()
     if existing:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Specialty '{clean_name}' already exists.")
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Specialty '{existing.name}' already exists.")
 
     spec = Specialty(
         name=clean_name,
+        normalized_name=norm,
         name_ar=payload.name_ar.strip() if payload.name_ar else None,
         description=payload.description.strip() if payload.description else None,
         is_active=True,
@@ -671,6 +1047,7 @@ def create_hcp(db: Session, payload: HCPCreate, user: User) -> HCP:
         email=payload.email.strip().lower() if payload.email else None,
         license_number=payload.license_number.strip() if payload.license_number else None,
         assigned_rep_id=assigned_id,
+        created_by_id=user.id,
         relationship_status=payload.relationship_status,
         notes=payload.notes.strip() if payload.notes else None,
         is_active=True,
@@ -735,8 +1112,8 @@ def update_hcp(db: Session, hcp_id: uuid.UUID, payload: HCPUpdate, user: User) -
         hcp.email = payload.email.strip().lower() if payload.email else None
     if payload.license_number is not None:
         hcp.license_number = payload.license_number.strip() if payload.license_number else None
-    if payload.assigned_rep_id is not None and user.role in ["admin", "first_line_manager", "business_unit_manager"]:
-        hcp.assigned_rep_id = payload.assigned_rep_id
+    if payload.assigned_rep_id is not None and payload.assigned_rep_id != hcp.assigned_rep_id:
+        transfer_hcp(db, hcp.id, payload.assigned_rep_id, user, reason=None)
     if payload.relationship_status is not None:
         hcp.relationship_status = payload.relationship_status
     if payload.notes is not None:
@@ -756,6 +1133,70 @@ def update_hcp(db: Session, hcp_id: uuid.UUID, payload: HCPUpdate, user: User) -
         target_id=str(hcp.id),
         old_value=old_vals,
         new_value={"full_name": hcp.full_name, "is_active": hcp.is_active},
+    )
+    return hcp
+
+
+def transfer_hcp(
+    db: Session,
+    hcp_id: uuid.UUID,
+    new_rep_id: uuid.UUID,
+    user: User,
+    reason: Optional[str] = None,
+) -> HCP:
+    from app.services.org_scope import can_user_transfer_doctor, is_rep_in_scope
+
+    check_commercial_write_access(user)
+    if not can_user_transfer_doctor(db, user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have permission to transfer doctors.",
+        )
+
+    hcp = db.execute(select(HCP).where(HCP.id == hcp_id).with_for_update()).scalar_one_or_none()
+    if not hcp:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Healthcare Professional not found.")
+
+    enforce_record_ownership(db, user, hcp.assigned_rep_id, "transfer")
+
+    target_rep = db.get(User, new_rep_id)
+    if not target_rep or not target_rep.is_active or target_rep.deactivated_at:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Target Medical Representative not found or inactive.",
+        )
+    if target_rep.role != "rep":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Doctors can only be transferred to an active Medical Representative.",
+        )
+
+    if not is_rep_in_scope(db, user, new_rep_id, include_inactive=False):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cannot transfer doctor to a representative outside your organizational scope.",
+        )
+
+    previous_rep_id = str(hcp.assigned_rep_id) if hcp.assigned_rep_id else None
+    clean_reason = reason.strip() if reason and reason.strip() else None
+    hcp.assigned_rep_id = new_rep_id
+    hcp.updated_at = _get_utc_now()
+    hcp.updated_by_id = user.id
+    db.flush()
+
+    log_action(
+        db=db,
+        action="DOCTOR_TRANSFERRED",
+        actor_id=user.id,
+        target_type="HCP",
+        target_id=str(hcp.id),
+        old_value={"assigned_rep_id": previous_rep_id},
+        new_value={
+            "assigned_rep_id": str(new_rep_id),
+            "manager_id": str(user.id),
+            "transferred_at": _get_utc_now().isoformat(),
+            "reason": clean_reason,
+        },
     )
     return hcp
 
@@ -1023,6 +1464,7 @@ def get_unified_clients(
                 "region": reg,
                 "rep_id": str(h.assigned_rep_id) if h.assigned_rep_id else None,
                 "rep_name": rep_name,
+                "created_by_id": str(h.created_by_id) if getattr(h, "created_by_id", None) else None,
                 "phone": h.phone,
                 "email": h.email,
                 "address": h.address,

@@ -65,27 +65,19 @@ def _next_sample_code(db: Session) -> str:
 
 def _accessible_rep_ids(db: Session, current_user: User) -> Optional[List[uuid.UUID]]:
     """
-    Returns the set of rep UUIDs whose visits the current_user may see.
+    Returns the list of rep UUIDs whose visits the current_user may see.
     None means unrestricted (admin).
     """
-    if current_user.role == "admin":
+    from app.services.org_scope import get_scoped_rep_ids
+
+    scoped = get_scoped_rep_ids(db, current_user, include_inactive=True)
+    if scoped is None:
         return None
-
-    if current_user.role == "rep":
+    if current_user.role in ("first_line_manager", "business_unit_manager"):
+        return list(scoped | {current_user.id})
+    if current_user.role == "marketing_manager":
         return [current_user.id]
-
-    # BUM / FLM / marketing_manager: see subordinate reps in their region
-    # (uses the same region field as warehouse scoping)
-    reps_q = db.query(User.id).filter(
-        User.role == "rep",
-        User.is_active.is_(True),
-    )
-    if current_user.region:
-        reps_q = reps_q.filter(User.region == current_user.region)
-
-    ids = [row[0] for row in reps_q.all()]
-    ids.append(current_user.id)
-    return ids
+    return list(scoped)
 
 
 def _haversine_meters(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -510,6 +502,46 @@ class VisitService:
         if not rep:
             raise HTTPException(status_code=404, detail="Rep not found or inactive")
 
+        from zoneinfo import ZoneInfo
+        from sqlalchemy.exc import IntegrityError
+        from app.services import daily_report_service
+
+        now_local, bp_cfg = daily_report_service.get_local_now(db)
+        try:
+            tz = ZoneInfo(bp_cfg.timezone_name or "Africa/Cairo")
+        except Exception:
+            tz = ZoneInfo("Africa/Cairo")
+        p_dt = payload.planned_date if payload.planned_date.tzinfo else payload.planned_date.replace(tzinfo=timezone.utc)
+        v_date = p_dt.astimezone(tz).date()
+
+        holiday = daily_report_service.is_holiday(db, v_date)
+        if holiday is not None:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Cannot record a visit on configured holiday '{holiday.name}' ({v_date}).",
+            )
+        if v_date < now_local.date():
+            raise HTTPException(
+                status_code=400,
+                detail="Backdated visits are prohibited. Only current-day visits can be recorded.",
+            )
+
+        dup_visit = (
+            db.query(Visit)
+            .filter(
+                Visit.rep_id == payload.rep_id,
+                Visit.hcp_id == payload.hcp_id,
+                Visit.visit_date == v_date,
+                Visit.status != "cancelled",
+            )
+            .first()
+        )
+        if dup_visit is not None:
+            raise HTTPException(
+                status_code=409,
+                detail="A visit for this doctor on this date has already been recorded.",
+            )
+
         is_unplanned = True
         if getattr(payload, "plan_item_id", None):
             from app.models.visit_plan import VisitPlan, VisitPlanItem
@@ -536,6 +568,7 @@ class VisitService:
             hco_id=payload.hco_id,
             rep_id=payload.rep_id,
             planned_date=payload.planned_date,
+            visit_date=v_date,
             plan_item_id=getattr(payload, "plan_item_id", None),
             is_unplanned=is_unplanned,
             purpose=payload.purpose,
@@ -549,7 +582,14 @@ class VisitService:
             updated_at=datetime.now(timezone.utc),
         )
         db.add(visit)
-        db.flush()  # get visit.id
+        try:
+            db.flush()  # get visit.id
+        except IntegrityError as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=409,
+                detail="A visit for this doctor on this date has already been recorded.",
+            ) from exc
 
         # Add products
         for item in payload.products:

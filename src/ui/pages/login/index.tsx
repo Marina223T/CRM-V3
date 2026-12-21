@@ -11,9 +11,10 @@ export interface LoginPageProps {
   onLogin?: () => void
   dark?: boolean
   onToggleDark?: () => void
+  children?: React.ReactNode
 }
 
-export default function LoginPage({ onLogin = () => {}, dark: controlledDark, onToggleDark }: LoginPageProps) {
+export default function LoginPage({ onLogin = () => {}, dark: controlledDark, onToggleDark, children }: LoginPageProps) {
   const { t, lang } = useT()
   const isRtl = lang === 'ar'
 
@@ -178,8 +179,8 @@ export default function LoginPage({ onLogin = () => {}, dark: controlledDark, on
                 <span>{lang === 'ar' ? 'بوابة الدخول الرسمية' : 'OFFICIAL ENTERPRISE ACCESS'}</span>
               </div>
 
-              {/* Render embedded multi-screen LoginForm */}
-              <LoginForm onLogin={onLogin} embedded={true} />
+              {/* Render custom auth content or embedded multi-screen LoginForm */}
+              {children ?? <LoginForm onLogin={onLogin} embedded={true} />}
 
               {/* Security & compliance footer */}
               <footer className="form-security-footer">

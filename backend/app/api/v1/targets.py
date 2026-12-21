@@ -26,7 +26,12 @@ from app.schemas.target import (
     TargetListResponse,
     TargetAchievementDetail,
     TargetSummaryResponse,
+    TargetScopeOptionsResponse,
+    TargetAllocateRequest,
     RepLeaderboardResponse,
+    ManualAchievementCreate,
+    ManualAchievementDecide,
+    ManualAchievementResponse,
 )
 from app.services import target_service
 
@@ -61,6 +66,14 @@ def get_rep_leaderboard(
     return target_service.get_rep_leaderboard(db, current_user, period_start, period_end)
 
 
+@router.get("/scope-options", response_model=TargetScopeOptionsResponse)
+def get_scope_options(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return target_service.get_scope_options(db, current_user)
+
+
 @router.get("", response_model=TargetListResponse)
 def list_targets(
     target_type: Optional[str] = Query(None),
@@ -86,6 +99,16 @@ def list_targets(
         page=page,
         page_size=page_size,
     )
+
+
+@router.post("/{target_id}/allocate", response_model=TargetResponse, status_code=status.HTTP_201_CREATED)
+def allocate_target(
+    target_id: uuid.UUID,
+    payload: TargetAllocateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return target_service.allocate_from_parent_target(db, target_id, payload, current_user)
 
 
 @router.get("/{target_id}", response_model=TargetResponse)
@@ -123,3 +146,31 @@ def get_achievement(
     current_user: User = Depends(get_current_user),
 ):
     return target_service.get_target_achievement(db, target_id, current_user)
+
+
+@router.post("/{target_id}/manual-achievements", response_model=ManualAchievementResponse, status_code=status.HTTP_201_CREATED)
+def submit_manual_achievement(
+    target_id: uuid.UUID,
+    payload: ManualAchievementCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return target_service.submit_manual_achievement(db, target_id, payload, current_user)
+
+
+@router.get("/manual-achievements/pending", response_model=list[ManualAchievementResponse])
+def list_pending_manual_achievements(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return target_service.list_pending_manual_achievements(db, current_user)
+
+
+@router.post("/manual-achievements/{entry_id}/decide", response_model=ManualAchievementResponse)
+def decide_manual_achievement(
+    entry_id: uuid.UUID,
+    payload: ManualAchievementDecide,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return target_service.decide_manual_achievement(db, entry_id, payload, current_user)

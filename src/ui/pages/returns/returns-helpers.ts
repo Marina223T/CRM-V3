@@ -4,6 +4,7 @@ import type {
   InvoiceLineItem,
   InvoiceRecord,
 } from '@/lib/invoices/invoice-service'
+import type { ReturnRequestRecord } from '@/lib/returns/return-service'
 
 export const ELIGIBLE_INVOICE_STATUSES = [
   'issued',
@@ -13,7 +14,50 @@ export const ELIGIBLE_INVOICE_STATUSES = [
 
 export function canCreateCreditNoteRole(role?: string): boolean {
   if (!role) return false
-  return role.toLowerCase() !== 'rep'
+  const normalized = role.trim().toLowerCase()
+  return normalized !== 'rep' && normalized !== 'marketing_manager'
+}
+
+export function isAdminRole(role?: string): boolean {
+  return role?.trim().toLowerCase() === 'admin'
+}
+
+export function getReturnInvoiceDisplay(
+  ret: Pick<ReturnRequestRecord, 'invoice_id' | 'invoice_number' | 'lines'>
+): string {
+  if (ret.invoice_number) return ret.invoice_number
+  if (ret.invoice_id) return ret.invoice_id
+  if ((ret.lines?.length ?? 0) > 0) return 'Multiple'
+  return '—'
+}
+
+export function getReturnCustomerDisplay(
+  ret: Pick<ReturnRequestRecord, 'customer_name' | 'hco_name' | 'distributor_name'>
+): string {
+  return ret.customer_name || ret.hco_name || ret.distributor_name || '—'
+}
+
+export function filterPhysicalReturns(
+  items: ReturnRequestRecord[],
+  search: string,
+  statusFilter: string
+): ReturnRequestRecord[] {
+  const q = search.trim().toLowerCase()
+  return items.filter((ret) => {
+    if (statusFilter && statusFilter !== 'all' && ret.status !== statusFilter) {
+      return false
+    }
+    if (!q) return true
+    const customerName = getReturnCustomerDisplay(ret).toLowerCase()
+    const invoiceDisplay = getReturnInvoiceDisplay(ret).toLowerCase()
+    return (
+      ret.return_number.toLowerCase().includes(q) ||
+      customerName.includes(q) ||
+      invoiceDisplay.includes(q) ||
+      ret.reason.toLowerCase().includes(q) ||
+      (ret.credit_note_number || '').toLowerCase().includes(q)
+    )
+  })
 }
 
 export function getLinePackageFactor(line: Pick<InvoiceLineItem, 'invoiced_quantity' | 'invoiced_package_quantity'>): number {
@@ -182,4 +226,103 @@ export function filterCreditNotes(
       cn.reason.toLowerCase().includes(q)
     )
   })
+}
+
+export function getExpiredReturnsCardState(params: {
+  loading: boolean
+  error: string | null
+  count: number | null | undefined
+}): { valueText: string; caption: string; isError: boolean } {
+  if (params.loading && (params.count === null || params.count === undefined)) {
+    return {
+      valueText: '…',
+      caption: 'Loading expired returns count...',
+      isError: false,
+    }
+  }
+  if (params.error) {
+    return {
+      valueText: '—',
+      caption: params.error,
+      isError: true,
+    }
+  }
+  const n = params.count ?? 0
+  return {
+    valueText: String(n),
+    caption: n === 0 ? 'No expired return requests' : 'Return requests with an item expired at receipt',
+    isError: false,
+  }
+}
+
+export interface InspectionDispositionDraft {
+  saleable: string
+  quarantine: string
+  damaged: string
+  notes: string
+}
+
+export function formatDispositionQty(value: string | number | null | undefined): string {
+  const n = Number(value ?? 0)
+  if (!Number.isFinite(n) || n <= 0) return '0'
+  return String(Number(n.toFixed(4)))
+}
+
+export function getInitialDispositionDraft(line: {
+  saleable_quantity?: string | number | null
+  quarantine_quantity?: string | number | null
+  damaged_quantity?: string | number | null
+  inspection_notes?: string | null
+}): InspectionDispositionDraft {
+  return {
+    saleable: formatDispositionQty(line.saleable_quantity),
+    quarantine: formatDispositionQty(line.quarantine_quantity),
+    damaged: formatDispositionQty(line.damaged_quantity),
+    notes: line.inspection_notes || '',
+  }
+}
+
+export function applyDispositionPreset(
+  receivedQty: string | number,
+  target: 'saleable' | 'quarantine' | 'damaged',
+  notes = ''
+): InspectionDispositionDraft {
+  const qtyStr = formatDispositionQty(receivedQty)
+  return {
+    saleable: target === 'saleable' ? qtyStr : '0',
+    quarantine: target === 'quarantine' ? qtyStr : '0',
+    damaged: target === 'damaged' ? qtyStr : '0',
+    notes,
+  }
+}
+
+export function validateDispositionDraft(
+  draft: InspectionDispositionDraft,
+  receivedQty: string | number
+): { valid: boolean; total: number; expected: number; error: string | null } {
+  const expected = Number(Number(receivedQty || 0).toFixed(4))
+  const s = draft.saleable.trim() === '' ? 0 : Number(draft.saleable)
+  const q = draft.quarantine.trim() === '' ? 0 : Number(draft.quarantine)
+  const d = draft.damaged.trim() === '' ? 0 : Number(draft.damaged)
+
+  if (!Number.isFinite(s) || !Number.isFinite(q) || !Number.isFinite(d) || s < 0 || q < 0 || d < 0) {
+    return {
+      valid: false,
+      total: 0,
+      expected,
+      error: 'Quantities must be zero or positive numbers.',
+    }
+  }
+
+  const total = Number((s + q + d).toFixed(4))
+  if (Math.abs(total - expected) > 1e-4) {
+    return {
+      valid: false,
+      total,
+      expected,
+      error: `Disposition total (${total}) must equal received quantity (${expected}).`,
+    }
+  }
+
+  return { valid: true, total, expected, error: null }
 }

@@ -13,10 +13,10 @@ Endpoints:
 from __future__ import annotations
 
 import uuid
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timezone
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -38,17 +38,23 @@ from app.services import report_service
 router = APIRouter(prefix="/reports", tags=["reports"])
 
 
-def _parse_filter_date(val: Optional[str]) -> Optional[datetime]:
+def _parse_filter_date(val: Optional[str], *, is_end: bool = False) -> Optional[datetime]:
     if not val:
         return None
     val_clean = val.strip().replace(" ", "+")
+    if len(val_clean) == 10:
+        try:
+            d = date.fromisoformat(val_clean)
+            return datetime.combine(d, time.max if is_end else time.min, tzinfo=timezone.utc)
+        except Exception:
+            return None
     try:
         return datetime.fromisoformat(val_clean)
     except Exception:
         pass
     try:
         d = date.fromisoformat(val_clean[:10])
-        return datetime.combine(d, datetime.min.time(), tzinfo=timezone.utc)
+        return datetime.combine(d, time.max if is_end else time.min, tzinfo=timezone.utc)
     except Exception:
         return None
 
@@ -56,7 +62,6 @@ def _parse_filter_date(val: Optional[str]) -> Optional[datetime]:
 def _extract_filter_params(
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
-    business_unit: Optional[str] = Query(None),
     territory_id: Optional[uuid.UUID] = Query(None),
     flm_id: Optional[uuid.UUID] = Query(None),
     rep_id: Optional[uuid.UUID] = Query(None),
@@ -68,9 +73,8 @@ def _extract_filter_params(
     status_filter: Optional[str] = Query(None, alias="status"),
 ) -> ReportFilterParams:
     return ReportFilterParams(
-        start_date=_parse_filter_date(start_date),
-        end_date=_parse_filter_date(end_date),
-        business_unit=business_unit,
+        start_date=_parse_filter_date(start_date, is_end=False),
+        end_date=_parse_filter_date(end_date, is_end=True),
         territory_id=territory_id,
         flm_id=flm_id,
         rep_id=rep_id,
@@ -144,6 +148,14 @@ def export_report(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    from app.services.org_scope import has_effective_permission
+
+    if not has_effective_permission(db, current_user, "can_export"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You don't have permission to export data.",
+        )
+
     export_format = export_format.lower()
     if export_format not in ("csv", "excel"):
         export_format = "csv"
@@ -291,7 +303,6 @@ def export_report(
                 it.status,
             ])
     else:
-        from fastapi import HTTPException
         raise HTTPException(status_code=400, detail=f"Invalid report_type: '{report_type}'")
 
     # Record audit log

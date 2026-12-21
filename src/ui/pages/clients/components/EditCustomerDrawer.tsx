@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo } from 'react'
 import { Check, Trash2, Search, Lock, UserCheck, AlertCircle } from 'lucide-react'
 import { Button } from '@/ui/design-system/components/Button'
 import { CreatableRegionCombobox } from '@/ui/design-system/components/CreatableRegionCombobox'
+import { CreatableSpecialtyCombobox } from '@/ui/design-system/components/CreatableSpecialtyCombobox'
 import { StandardModal } from '@/ui/design-system/components/Modal'
 import { emitDataChanged, showErrorToast, showSuccessToast } from '@/lib/feedback/mutation-feedback'
 import { fetchEligibleUsers, isValidUuid, type EligibleUserOption } from '@/lib/crm/eligible-users'
@@ -130,8 +131,7 @@ function EditCustomerDrawerInner({
       (r) =>
         r.name.toLowerCase().includes(q) ||
         r.roleLabel.toLowerCase().includes(q) ||
-        (r.region || '').toLowerCase().includes(q) ||
-        (r.businessUnit || '').toLowerCase().includes(q)
+        (r.region || '').toLowerCase().includes(q)
     )
   }, [repSearch, eligibleReps])
 
@@ -413,19 +413,11 @@ function EditCustomerDrawerInner({
             {clientCategory === 'hcp' && (
               <label>
                 {t('clients.edit.specialty')}
-                <select
+                <CreatableSpecialtyCombobox
                   value={specialty || 'General Medicine'}
-                  onChange={(e) => setSpecialty(e.target.value)}
+                  onChange={(name) => setSpecialty(name)}
                   disabled={!isOwnCustomer}
-                >
-                  <option value="Cardiology">Cardiology</option>
-                  <option value="Pediatrics">Pediatrics</option>
-                  <option value="General Medicine">General Medicine</option>
-                  <option value="Pharmacy">Pharmacy</option>
-                  <option value="Dermatology">Dermatology</option>
-                  <option value="Orthopedics">Orthopedics</option>
-                  <option value="Neurology">Neurology</option>
-                </select>
+                />
               </label>
             )}
 
@@ -590,7 +582,7 @@ function EditCustomerDrawerInner({
                           <div>
                             <strong>{rep.name}</strong>
                             <span style={{ fontSize: '11px', color: 'var(--muted-text)', marginInlineStart: '8px' }}>
-                              {rep.roleLabel}{rep.region || rep.businessUnit ? ` · ${rep.region || rep.businessUnit}` : ''}
+                              {rep.roleLabel}{rep.region ? ` · ${rep.region}` : ''}
                             </span>
                           </div>
                           {assignedRepId === rep.id && <Check size={14} style={{ color: 'var(--ocean)' }} />}

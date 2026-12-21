@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy import String, cast, func, or_
+from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, require_admin
@@ -29,11 +29,14 @@ from app.schemas.admin import (
     PermissionDefinitionsResponse,
     ReassignManagerRequest,
     RejectRegistrationRequest,
+    RolePermissionConfigItem,
+    RolePermissionConfigListResponse,
     UpdateEmployeeRequest,
     UpdatePermissionsRequest,
+    UpdateRolePermissionConfigRequest,
     UserListResponse,
 )
-from app.schemas.auth import StandardResponse, UserPermissionsSchema, UserResponse
+from app.schemas.auth import LatestInvitationSummary, StandardResponse, UserPermissionsSchema, UserResponse
 from app.services import admin_dashboard_service, admin_service
 
 router = APIRouter(prefix="/admin", tags=["Admin Management"])
@@ -67,12 +70,52 @@ def _serialize_invitation(inv: Invitation) -> InvitationResponse:
         role=inv.role,
         manager_id=str(inv.manager_id) if inv.manager_id else None,
         region=inv.region,
-        business_unit=inv.business_unit,
         expires_at=inv.expires_at,
         accepted_at=inv.accepted_at,
         revoked_at=inv.revoked_at,
         created_at=inv.created_at,
+        invitation_status=admin_service.compute_invitation_status(inv),
+        delivery_status=getattr(inv, "delivery_status", "pending") or "pending",
+        last_delivery_attempt_at=getattr(inv, "last_delivery_attempt_at", None),
+        delivery_error=getattr(inv, "delivery_error", None),
     )
+
+
+def _serialize_users_with_invitations(db: Session, users: list[User]) -> list[UserResponse]:
+    serialized = [_serialize_user(u) for u in users]
+    if not users:
+        return serialized
+
+    user_ids = [u.id for u in users]
+    invs = (
+        db.execute(
+            select(Invitation)
+            .where(Invitation.user_id.in_(user_ids))
+            .order_by(Invitation.created_at.desc())
+        )
+        .scalars()
+        .all()
+    )
+    latest_by_user: dict[str, Invitation] = {}
+    for inv in invs:
+        uid = str(inv.user_id)
+        if uid not in latest_by_user:
+            latest_by_user[uid] = inv
+
+    for item in serialized:
+        inv = latest_by_user.get(item.id)
+        if inv is not None:
+            item.latest_invitation = LatestInvitationSummary(
+                id=str(inv.id),
+                status=admin_service.compute_invitation_status(inv),
+                delivery_status=getattr(inv, "delivery_status", "pending") or "pending",
+                delivery_error=getattr(inv, "delivery_error", None),
+                last_delivery_attempt_at=getattr(inv, "last_delivery_attempt_at", None),
+                expires_at=inv.expires_at,
+                accepted_at=inv.accepted_at,
+                created_at=inv.created_at,
+            )
+    return serialized
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -109,7 +152,6 @@ def create_invitation(
         role=payload.role,
         manager_id=payload.manager_id,
         region=payload.region,
-        business_unit=payload.business_unit,
         permissions_dict=perms_dict if perms_dict else None,
         ip_address=ip_addr,
         user_agent=user_agent,
@@ -133,6 +175,28 @@ def resend_invitation(
         db=db,
         admin_user=admin_user,
         invitation_id=invitation_id,
+        ip_address=ip_addr,
+        user_agent=user_agent,
+    )
+    db.commit()
+
+    return _serialize_invitation(new_inv)
+
+
+@router.post("/users/{user_id}/resend-invitation", response_model=InvitationResponse)
+def resend_user_invitation(
+    user_id: uuid.UUID,
+    request: Request,
+    admin_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    ip_addr = request.client.host if request.client else None
+    user_agent = request.headers.get("user-agent")
+
+    new_inv, _ = admin_service.resend_user_invitation(
+        db=db,
+        admin_user=admin_user,
+        user_id=user_id,
         ip_address=ip_addr,
         user_agent=user_agent,
     )
@@ -200,7 +264,6 @@ def approve_registration(
         user_id=user_id,
         manager_id=payload.manager_id,
         region=payload.region,
-        business_unit=payload.business_unit,
         ip_address=ip_addr,
         user_agent=user_agent,
     )
@@ -262,7 +325,7 @@ def get_users_list(
     )
     total_pages = math.ceil(total / page_size) if total > 0 else 1
     return UserListResponse(
-        items=[_serialize_user(u) for u in users],
+        items=_serialize_users_with_invitations(db, users),
         total=total,
         page=page,
         page_size=page_size,
@@ -277,7 +340,7 @@ def get_user(
     db: Session = Depends(get_db),
 ):
     user = admin_service.get_user_details(db=db, admin_user=admin_user, user_id=user_id)
-    return _serialize_user(user)
+    return _serialize_users_with_invitations(db, [user])[0]
 
 
 @router.put("/users/{user_id}", response_model=UserResponse)
@@ -300,7 +363,6 @@ def update_user(
         role=payload.role,
         manager_id=payload.manager_id,
         region=payload.region,
-        business_unit=payload.business_unit,
         ip_address=ip_addr,
         user_agent=user_agent,
     )
@@ -406,6 +468,7 @@ def update_permissions(
         can_approve_invoices=perm.can_approve_invoices,
         can_export=perm.can_export,
         can_delete_data=perm.can_delete_data,
+        can_transfer_doctor=getattr(perm, "can_transfer_doctor", False),
     )
 
 
@@ -434,6 +497,7 @@ def get_permission_definitions(
                     can_approve_invoices=r["defaults"].get("can_approve_invoices", False),
                     can_export=r["defaults"].get("can_export", False),
                     can_delete_data=r["defaults"].get("can_delete_data", False),
+                    can_transfer_doctor=r["defaults"].get("can_transfer_doctor", False),
                 ),
                 "ceilings": r["ceilings"],
                 "allowed_pages": r["allowed_pages"],
@@ -441,6 +505,40 @@ def get_permission_definitions(
             for r in definitions["roles"]
         ],
     )
+
+
+@router.get("/role-permissions", response_model=RolePermissionConfigListResponse)
+def get_role_permissions(
+    admin_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    data = admin_service.get_role_permission_configs(db=db, admin_user=admin_user)
+    return RolePermissionConfigListResponse(
+        all_pages=data["all_pages"],
+        configs=[RolePermissionConfigItem(**c) for c in data["configs"]],
+    )
+
+
+@router.put("/role-permissions/{role_key}", response_model=RolePermissionConfigItem)
+def update_role_permission(
+    role_key: str,
+    payload: UpdateRolePermissionConfigRequest,
+    request: Request,
+    admin_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    ip_addr = request.client.host if request.client else None
+    user_agent = request.headers.get("user-agent")
+    updated = admin_service.update_role_permission_config(
+        db=db,
+        admin_user=admin_user,
+        role_key=role_key,
+        payload_dict=payload.model_dump(exclude_unset=True),
+        ip_address=ip_addr,
+        user_agent=user_agent,
+    )
+    db.commit()
+    return RolePermissionConfigItem(**updated)
 
 
 @router.get("/dashboard", response_model=AdminDashboardResponse)
@@ -565,8 +663,15 @@ def export_audit_logs_csv(
     sort_by: str = Query("created_at", pattern="^(created_at|action|entity_type)$"),
     sort_dir: str = Query("desc", pattern="^(asc|desc)$"),
     db: Session = Depends(get_db),
-    _: User = Depends(require_admin),
+    current_user: User = Depends(require_admin),
 ):
+    from app.services.org_scope import has_effective_permission
+
+    if not has_effective_permission(db, current_user, "can_export"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You don't have permission to export data.",
+        )
     q = _build_audit_logs_query(db, actor_id, action, entity_type, start_date, end_date, search, sort_by, sort_dir)
     rows = q.limit(5000).all()
 

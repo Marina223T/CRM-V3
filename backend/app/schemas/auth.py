@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 
 class UserPermissionsSchema(BaseModel):
@@ -9,6 +9,18 @@ class UserPermissionsSchema(BaseModel):
     can_approve_invoices: bool = False
     can_export: bool = False
     can_delete_data: bool = False
+    can_transfer_doctor: bool = False
+
+
+class LatestInvitationSummary(BaseModel):
+    id: str
+    status: str  # "Pending" | "Sent" | "Delivery Failed" | "Accepted" | "Expired"
+    delivery_status: str  # "pending" | "sent" | "delivery_failed"
+    delivery_error: str | None = None
+    last_delivery_attempt_at: datetime | None = None
+    expires_at: datetime
+    accepted_at: datetime | None = None
+    created_at: datetime
 
 
 class UserResponse(BaseModel):
@@ -22,11 +34,11 @@ class UserResponse(BaseModel):
     approval_status: str
     registration_source: str
     region: str | None = None
-    business_unit: str | None = None
     manager_id: str | None = None
     created_at: datetime
     updated_by_id: str | None = None
     permissions: UserPermissionsSchema | None = None
+    latest_invitation: LatestInvitationSummary | None = None
 
 
 class RegisterRequest(BaseModel):
@@ -74,10 +86,31 @@ class ChangePasswordRequest(BaseModel):
     new_password: str
 
 
+class ValidateInvitationRequest(BaseModel):
+    token: str = Field(min_length=16)
+
+
+class ValidateInvitationResponse(BaseModel):
+    valid: bool
+    status: str  # "valid" | "invalid" | "revoked" | "expired" | "accepted"
+    message: str
+    full_name: str | None = None
+    email_masked: str | None = None
+    role: str | None = None
+    expires_at: datetime | None = None
+
+
 class AcceptInvitationRequest(BaseModel):
     token: str = Field(min_length=16)
     password: str = Field(min_length=8)
     full_name: str | None = None
+
+
+class UpdateProfileRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    full_name: str | None = Field(default=None, min_length=2, max_length=150)
+    phone: str | None = Field(default=None, max_length=50)
 
 
 class StandardResponse(BaseModel):

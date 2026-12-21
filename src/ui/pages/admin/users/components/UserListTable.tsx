@@ -25,6 +25,7 @@ import { FieldError } from '@/ui/design-system/components/FieldError'
 import { useAuth, type UserRole, type User, type UserPermissions } from '@/lib/auth'
 import {
   ALL_STANDARD_PAGES,
+  ALL_OPERATIONAL_PAGES,
   ALL_ADMIN_PAGES,
   getDefaultPermissions,
   sanitizeRolePermissions,
@@ -37,14 +38,6 @@ import { useT } from '@/lib/i18n'
 export interface UserListTableProps {
   initialTab?: 'all' | 'pending' | 'hierarchy'
 }
-
-const BUSINESS_UNITS = [
-  'Cardio-Metabolic',
-  'Respiratory',
-  'Central Nervous System',
-  'Dermatology',
-  'HQ',
-]
 
 const ROLE_DISPLAY_NAMES: Record<string, string> = {
   admin: 'Administrator',
@@ -87,7 +80,6 @@ export function UserListTable({ initialTab = 'all' }: UserListTableProps) {
   const [editRole, setEditRole] = useState<UserRole>('rep')
   const [editRegion, setEditRegion] = useState('')
   const [editManagerId, setEditManagerId] = useState('')
-  const [editBusinessUnit, setEditBusinessUnit] = useState('')
   const [editPermissions, setEditPermissions] = useState<UserPermissions>(getDefaultPermissions('rep'))
   const [editError, setEditError] = useState<string | null>(null)
   const [isSavingEdit, setIsSavingEdit] = useState(false)
@@ -99,7 +91,6 @@ export function UserListTable({ initialTab = 'all' }: UserListTableProps) {
   const [addRole, setAddRole] = useState<UserRole>('rep')
   const [addRegion, setAddRegion] = useState('Central region')
   const [addManagerId, setAddManagerId] = useState('')
-  const [addBusinessUnit, setAddBusinessUnit] = useState('Cardio-Metabolic')
   const [addPermissions, setAddPermissions] = useState<UserPermissions>(getDefaultPermissions('rep'))
   const [addError, setAddError] = useState<string | null>(null)
   const [isSavingAdd, setIsSavingAdd] = useState(false)
@@ -108,7 +99,6 @@ export function UserListTable({ initialTab = 'all' }: UserListTableProps) {
   const [approvingUser, setApprovingUser] = useState<any | null>(null)
   const [approveRegion, setApproveRegion] = useState('Central region')
   const [approveManagerId, setApproveManagerId] = useState('')
-  const [approveBusinessUnit, setApproveBusinessUnit] = useState('Cardio-Metabolic')
   const [approveError, setApproveError] = useState<string | null>(null)
   const [isSavingApprove, setIsSavingApprove] = useState(false)
 
@@ -206,8 +196,15 @@ export function UserListTable({ initialTab = 'all' }: UserListTableProps) {
     setEditRole(u.role)
     setEditRegion(u.region || '')
     setEditManagerId(u.managerId || '')
-    setEditBusinessUnit(u.businessUnit || '')
-    setEditPermissions(u.permissions || getDefaultPermissions(u.role))
+    const basePerms = u.permissions || getDefaultPermissions(u.role)
+    setEditPermissions({
+      pages: Array.isArray(basePerms.pages) ? [...basePerms.pages] : [],
+      canEditPrices: Boolean(basePerms.canEditPrices),
+      canApproveInvoices: Boolean(basePerms.canApproveInvoices),
+      canExport: Boolean(basePerms.canExport),
+      canDeleteData: Boolean(basePerms.canDeleteData),
+      canTransferDoctor: Boolean(basePerms.canTransferDoctor),
+    })
     setEditError(null)
   }
 
@@ -246,7 +243,6 @@ export function UserListTable({ initialTab = 'all' }: UserListTableProps) {
         role: editRole,
         manager_id: editManagerId || null,
         region: editRegion.trim() || null,
-        business_unit: editBusinessUnit.trim() || null,
       })
 
       // 2. Update Permissions
@@ -256,6 +252,7 @@ export function UserListTable({ initialTab = 'all' }: UserListTableProps) {
         can_approve_invoices: editPermissions.canApproveInvoices,
         can_export: editPermissions.canExport,
         can_delete_data: editPermissions.canDeleteData,
+        can_transfer_doctor: editPermissions.canTransferDoctor,
       })
 
       showToast(`Updated employee details and permissions for ${editName.trim()}`)
@@ -295,13 +292,12 @@ export function UserListTable({ initialTab = 'all' }: UserListTableProps) {
     setAddError(null)
 
     try {
-      await adminService.createEmployeeInvitation({
+      const invRes = await adminService.createEmployeeInvitation({
         email: addEmail.trim().toLowerCase(),
         full_name: addName.trim(),
         role: addRole,
         manager_id: addManagerId || null,
         region: addRegion || null,
-        business_unit: addBusinessUnit || null,
         pages: addPermissions.pages,
         can_edit_prices: addPermissions.canEditPrices,
         can_approve_invoices: addPermissions.canApproveInvoices,
@@ -309,7 +305,12 @@ export function UserListTable({ initialTab = 'all' }: UserListTableProps) {
         can_delete_data: addPermissions.canDeleteData,
       })
 
-      showToast(`Invitation created and sent to ${addEmail.trim()}`)
+      if (invRes?.delivery_status === 'delivery_failed') {
+        const errDetail = invRes.delivery_error ? ` (${invRes.delivery_error})` : ''
+        showToast(`Employee created, but invitation email could not be sent.${errDetail}`)
+      } else {
+        showToast('Invitation sent successfully. Awaiting employee acceptance.')
+      }
       setIsAddOpen(false)
       setAddName('')
       setAddEmail('')
@@ -321,12 +322,32 @@ export function UserListTable({ initialTab = 'all' }: UserListTableProps) {
     }
   }
 
+  const [resendingUserId, setResendingUserId] = useState<string | null>(null)
+
+  const handleResendInvitation = async (u: User) => {
+    if (resendingUserId) return
+    setResendingUserId(u.id)
+    try {
+      const invRes = await adminService.resendUserInvitation(u.id)
+      if (invRes?.delivery_status === 'delivery_failed') {
+        const errDetail = invRes.delivery_error ? ` (${invRes.delivery_error})` : ''
+        showToast(`Invitation email could not be sent.${errDetail}`)
+      } else {
+        showToast('Invitation sent successfully. Awaiting employee acceptance.')
+      }
+      loadUsers()
+    } catch (err: any) {
+      showToast(`Resend failed: ${err.message || 'Unable to resend invitation'}`)
+    } finally {
+      setResendingUserId(null)
+    }
+  }
+
   // ─── Approve Pending Registration ───────────────────────────
   const handleOpenApprove = (u: any) => {
     setApprovingUser(u)
     setApproveRegion('Central region')
     setApproveManagerId('')
-    setApproveBusinessUnit('Cardio-Metabolic')
     setApproveError(null)
   }
 
@@ -340,7 +361,6 @@ export function UserListTable({ initialTab = 'all' }: UserListTableProps) {
       await adminService.approveRegistration(approvingUser.id, {
         manager_id: approveManagerId || null,
         region: approveRegion || null,
-        business_unit: approveBusinessUnit || null,
       })
       showToast(`Registration approved for ${approvingUser.full_name}`)
       setApprovingUser(null)
@@ -622,11 +642,6 @@ export function UserListTable({ initialTab = 'all' }: UserListTableProps) {
                         >
                           {ROLE_DISPLAY_NAMES[u.role] || u.role}
                         </span>
-                        {u.businessUnit && (
-                          <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
-                            · BU: {u.businessUnit}
-                          </span>
-                        )}
                         {u.region && (
                           <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
                             · {u.region}
@@ -637,10 +652,64 @@ export function UserListTable({ initialTab = 'all' }: UserListTableProps) {
                         {u.email} {u.phone ? `· ${u.phone}` : ''}
                         {managerName ? ` · Reports to: ${managerName}` : ''}
                       </div>
+                      {u.latestInvitation?.status === 'Delivery Failed' && u.latestInvitation.deliveryError && (
+                        <div style={{ fontSize: '11px', color: 'var(--rose, #d9798b)', marginTop: '4px' }}>
+                          Delivery failed: {u.latestInvitation.deliveryError}
+                        </div>
+                      )}
                     </div>
 
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0, flexWrap: 'wrap' }}>
                       <StatusPill status={u.status === 'active' ? 'Active' : 'Inactive'} />
+                      <span
+                        style={{
+                          fontSize: '11px',
+                          fontWeight: 600,
+                          padding: '2px 8px',
+                          borderRadius: '99px',
+                          background: u.emailVerified ? 'rgba(62, 154, 120, 0.12)' : 'rgba(217, 121, 139, 0.12)',
+                          color: u.emailVerified ? 'var(--story-em, #3e9a78)' : 'var(--rose, #d9798b)',
+                        }}
+                      >
+                        {u.emailVerified ? 'Verified' : 'Not Verified'}
+                      </span>
+                      {u.latestInvitation && (
+                        <span
+                          style={{
+                            fontSize: '11px',
+                            fontWeight: 600,
+                            padding: '2px 8px',
+                            borderRadius: '99px',
+                            background:
+                              u.latestInvitation.status === 'Delivery Failed' || u.latestInvitation.status === 'Expired'
+                                ? 'rgba(217, 121, 139, 0.14)'
+                                : u.latestInvitation.status === 'Accepted' || u.latestInvitation.status === 'Sent'
+                                ? 'rgba(62, 154, 120, 0.14)'
+                                : 'var(--surface-raised)',
+                            color:
+                              u.latestInvitation.status === 'Delivery Failed' || u.latestInvitation.status === 'Expired'
+                                ? 'var(--rose, #d9798b)'
+                                : u.latestInvitation.status === 'Accepted' || u.latestInvitation.status === 'Sent'
+                                ? 'var(--story-em, #3e9a78)'
+                                : 'var(--muted-text)',
+                            border: '1px solid var(--border-soft)',
+                          }}
+                        >
+                          Invite: {u.latestInvitation.status}
+                        </span>
+                      )}
+
+                      {!u.emailVerified && (
+                        <Button
+                          variant="secondary"
+                          onClick={() => handleResendInvitation(u)}
+                          loading={resendingUserId === u.id}
+                          disabled={resendingUserId === u.id}
+                          style={{ padding: '6px 12px', fontSize: '12px' }}
+                        >
+                          <Send size={13} data-icon="inline-start" /> Resend Invitation
+                        </Button>
+                      )}
 
                       <button
                         onClick={() => handleToggleActive(u)}
@@ -911,21 +980,6 @@ export function UserListTable({ initialTab = 'all' }: UserListTableProps) {
                       ))}
                   </select>
                 </label>
-
-                <label>
-                  Business Unit
-                  <select
-                    value={editBusinessUnit}
-                    onChange={(e) => setEditBusinessUnit(e.target.value)}
-                  >
-                    <option value="">(Select Business Unit)</option>
-                    {BUSINESS_UNITS.map((bu) => (
-                      <option key={bu} value={bu}>
-                        {bu}
-                      </option>
-                    ))}
-                  </select>
-                </label>
               </div>
 
               {/* Grouped Checklist: Permissions */}
@@ -962,41 +1016,52 @@ export function UserListTable({ initialTab = 'all' }: UserListTableProps) {
                       display: 'grid',
                       gridTemplateColumns: '1fr 1fr',
                       gap: '8px',
-                      maxHeight: '180px',
+                      maxHeight: '240px',
                       overflowY: 'auto',
                       padding: '4px',
                     }}
                   >
-                    {ALL_STANDARD_PAGES.map((pg) => {
-                      const isAllowed = ROLE_ALLOWED_PAGES[editRole]?.includes(pg)
-                      const isChecked = editPermissions.pages?.includes(pg)
-                      return (
-                        <label
-                          key={pg}
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '8px',
-                            padding: '6px 8px',
-                            borderRadius: '6px',
-                            background: 'var(--surface-raised)',
-                            border: '1px solid var(--border-soft)',
-                            opacity: isAllowed ? 1 : 0.45,
-                            cursor: isAllowed ? 'pointer' : 'not-allowed',
-                            fontSize: '12px',
-                          }}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={Boolean(isChecked)}
-                            onChange={() => handleTogglePage(pg)}
-                            disabled={!isAllowed}
-                            style={{ accentColor: 'var(--ocean)' }}
-                          />
-                          <span>{pg}</span>
-                        </label>
+                    {(() => {
+                      const isSelf = currentUser?.id === editingUser.id
+                      const roleDef = permissionDefs?.roles.find((r) => r.role === editRole)
+                      const displayPages = Array.from(
+                        new Set([
+                          ...ALL_OPERATIONAL_PAGES,
+                          ...(roleDef?.allowed_pages ?? []),
+                        ]).difference(new Set(ALL_ADMIN_PAGES.filter((p) => p !== 'Territories' && p !== 'Products & Batches'))),
                       )
-                    })}
+                      return displayPages.map((pg) => {
+                        const isChecked = editPermissions.pages?.includes(pg)
+                        const isDisabled = isSavingEdit || isSelf
+                        return (
+                          <label
+                            key={pg}
+                            style={{
+                              display: 'flex',
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              gap: '8px',
+                              padding: '6px 8px',
+                              borderRadius: '6px',
+                              background: 'var(--surface-raised)',
+                              border: '1px solid var(--border-soft)',
+                              opacity: isDisabled ? 0.45 : 1,
+                              cursor: isDisabled ? 'not-allowed' : 'pointer',
+                              fontSize: '12px',
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={Boolean(isChecked)}
+                              onChange={() => handleTogglePage(pg)}
+                              disabled={isDisabled}
+                              style={{ accentColor: 'var(--ocean)' }}
+                            />
+                            <span>{pg}</span>
+                          </label>
+                        )
+                      })
+                    })()}
                   </div>
                 </div>
 
@@ -1010,107 +1075,54 @@ export function UserListTable({ initialTab = 'all' }: UserListTableProps) {
                       marginBottom: '8px',
                     }}
                   >
-                    Action Permissions & Ceilings
+                    Action Permissions
                   </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
-                    {/* Approve Invoices: Strictly Admin */}
-                    <label
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '8px',
-                        padding: '8px',
-                        borderRadius: '6px',
-                        background: 'var(--surface-raised)',
-                        border: '1px solid var(--border-soft)',
-                        opacity: editRole === 'admin' ? 1 : 0.45,
-                        cursor: editRole === 'admin' ? 'pointer' : 'not-allowed',
-                        fontSize: '12px',
-                      }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={Boolean(editPermissions.canApproveInvoices)}
-                        onChange={() => handleToggleAction('canApproveInvoices')}
-                        disabled={editRole !== 'admin'}
-                        style={{ accentColor: 'var(--ocean)' }}
-                      />
-                      <span>Approve invoices (Admin only)</span>
-                    </label>
+                  {(() => {
+                    const isSelf = currentUser?.id === editingUser.id
+                    const isDisabled = isSavingEdit || isSelf
+                    const actionItems: Array<{
+                      key: keyof Omit<UserPermissions, 'pages'>
+                      label: string
+                    }> = [
+                      { key: 'canApproveInvoices', label: 'Approve & issue invoices' },
+                      { key: 'canEditPrices', label: 'Edit product prices' },
+                      { key: 'canExport', label: 'Export data' },
+                      { key: 'canTransferDoctor', label: 'Transfer doctor' },
+                      { key: 'canDeleteData', label: 'Delete draft data' },
+                    ]
 
-                    {/* Edit Prices: Admin only */}
-                    <label
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '8px',
-                        padding: '8px',
-                        borderRadius: '6px',
-                        background: 'var(--surface-raised)',
-                        border: '1px solid var(--border-soft)',
-                        opacity: editRole === 'admin' ? 1 : 0.45,
-                        cursor: editRole === 'admin' ? 'pointer' : 'not-allowed',
-                        fontSize: '12px',
-                      }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={Boolean(editPermissions.canEditPrices)}
-                        onChange={() => handleToggleAction('canEditPrices')}
-                        disabled={editRole !== 'admin'}
-                        style={{ accentColor: 'var(--ocean)' }}
-                      />
-                      <span>Edit prices (Admin only)</span>
-                    </label>
-
-                    {/* Export Data: Ceilings permit all roles; Rep default is False */}
-                    <label
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '8px',
-                        padding: '8px',
-                        borderRadius: '6px',
-                        background: 'var(--surface-raised)',
-                        border: '1px solid var(--border-soft)',
-                        cursor: 'pointer',
-                        fontSize: '12px',
-                      }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={Boolean(editPermissions.canExport)}
-                        onChange={() => handleToggleAction('canExport')}
-                        style={{ accentColor: 'var(--ocean)' }}
-                      />
-                      <span>Export data</span>
-                    </label>
-
-                    {/* Delete Data: Admin only */}
-                    <label
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '8px',
-                        padding: '8px',
-                        borderRadius: '6px',
-                        background: 'var(--surface-raised)',
-                        border: '1px solid var(--border-soft)',
-                        opacity: editRole === 'admin' ? 1 : 0.45,
-                        cursor: editRole === 'admin' ? 'pointer' : 'not-allowed',
-                        fontSize: '12px',
-                      }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={Boolean(editPermissions.canDeleteData)}
-                        onChange={() => handleToggleAction('canDeleteData')}
-                        disabled={editRole !== 'admin'}
-                        style={{ accentColor: 'var(--ocean)' }}
-                      />
-                      <span>Delete data (Admin only)</span>
-                    </label>
-                  </div>
+                    return (
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                        {actionItems.map((item) => (
+                          <label
+                            key={item.key}
+                            style={{
+                              display: 'flex',
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              gap: '8px',
+                              padding: '8px',
+                              borderRadius: '6px',
+                              background: 'var(--surface-raised)',
+                              border: '1px solid var(--border-soft)',
+                              opacity: isDisabled ? 0.45 : 1,
+                              cursor: isDisabled ? 'not-allowed' : 'pointer',
+                              fontSize: '12px',
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={Boolean(editPermissions[item.key])}
+                              onChange={() => handleToggleAction(item.key)}
+                              disabled={isDisabled}
+                              style={{ accentColor: 'var(--ocean)' }}
+                            />
+                            <span>{item.label}</span>
+                          </label>
+                        ))}
+                      </div>
+                    )
+                  })()}
                 </div>
               </div>
             </div>
@@ -1208,20 +1220,6 @@ export function UserListTable({ initialTab = 'all' }: UserListTableProps) {
                   ))}
                 </select>
               </label>
-
-              <label>
-                Business Unit
-                <select
-                  value={addBusinessUnit}
-                  onChange={(e) => setAddBusinessUnit(e.target.value)}
-                >
-                  {BUSINESS_UNITS.map((bu) => (
-                    <option key={bu} value={bu}>
-                      {bu}
-                    </option>
-                  ))}
-                </select>
-              </label>
             </div>
           </div>
 
@@ -1271,20 +1269,6 @@ export function UserListTable({ initialTab = 'all' }: UserListTableProps) {
                   {eligibleManagers.map((m) => (
                     <option key={m.id} value={m.id}>
                       {m.name} ({ROLE_DISPLAY_NAMES[m.role] || m.role})
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label>
-                Business Unit
-                <select
-                  value={approveBusinessUnit}
-                  onChange={(e) => setApproveBusinessUnit(e.target.value)}
-                >
-                  {BUSINESS_UNITS.map((bu) => (
-                    <option key={bu} value={bu}>
-                      {bu}
                     </option>
                   ))}
                 </select>
@@ -1410,11 +1394,6 @@ function HierarchyItem({ node, level }: { node: adminService.HierarchyNode; leve
         </span>
         <strong style={{ fontSize: '13px', color: 'var(--heading-text)' }}>{node.full_name}</strong>
         <span style={{ fontSize: '12px', color: 'var(--muted-text)' }}>({node.email})</span>
-        {node.business_unit && (
-          <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
-            · BU: {node.business_unit}
-          </span>
-        )}
       </div>
 
       {node.subordinates && node.subordinates.length > 0 && (

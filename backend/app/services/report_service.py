@@ -90,13 +90,6 @@ def _get_subordinate_rep_ids(db: Session, manager_id: uuid.UUID) -> List[uuid.UU
     return list(rows)
 
 
-def _get_bu_rep_ids(db: Session, business_unit: str) -> List[uuid.UUID]:
-    rows = db.execute(
-        select(User.id).where(and_(User.business_unit == business_unit, User.role == "rep"))
-    ).scalars().all()
-    return list(rows)
-
-
 def _resolve_authorized_rep_ids(
     db: Session, current_user: User, filter_rep_id: Optional[uuid.UUID] = None
 ) -> Optional[List[uuid.UUID]]:
@@ -112,22 +105,15 @@ def _resolve_authorized_rep_ids(
     if role == "rep":
         return [current_user.id]
 
-    if role == "first_line_manager":
-        sub_ids = _get_subordinate_rep_ids(db, current_user.id)
+    if role in ("first_line_manager", "business_unit_manager"):
+        from app.services.org_scope import get_scoped_rep_ids
+
+        sub_ids = list(get_scoped_rep_ids(db, current_user, include_inactive=True) or set())
         if filter_rep_id:
             if filter_rep_id not in sub_ids:
                 return []
             return [filter_rep_id]
         return sub_ids
-
-    if role == "business_unit_manager":
-        bu = current_user.business_unit or ""
-        bu_ids = _get_bu_rep_ids(db, bu)
-        if filter_rep_id:
-            if filter_rep_id not in bu_ids:
-                return []
-            return [filter_rep_id]
-        return bu_ids
 
     if role == "marketing_manager":
         # Marketing managers do not own reps
@@ -354,7 +340,7 @@ def get_sales_distribution_report(
         .outerjoin(Distributor, Distributor.id == Invoice.distributor_id)
         .outerjoin(HCO, HCO.id == Invoice.hco_id)
         .outerjoin(Product, Product.id == InvoiceLine.product_id)
-        .where(Invoice.status.notin_(["draft", "voided"]))
+        .where(Invoice.status.notin_(["draft", "voided", "void", "pending", "rejected"]))
     )
     if params.distributor_id:
         inv_q = inv_q.where(Invoice.distributor_id == params.distributor_id)
@@ -851,7 +837,7 @@ def get_financial_report(
         .outerjoin(Distributor, Distributor.id == Invoice.distributor_id)
         .outerjoin(HCO, HCO.id == Invoice.hco_id)
         .outerjoin(paid_subq, paid_subq.c.invoice_id == Invoice.id)
-        .where(Invoice.status.notin_(["draft", "voided"]))  # Exclude draft and voided
+        .where(Invoice.status.notin_(["draft", "voided", "void", "pending", "rejected"]))  # Exclude draft and voided
     )
 
     if params.distributor_id:
@@ -1004,27 +990,39 @@ def get_targets_performance_report(
     if role == "rep":
         q = q.where(and_(Target.scope_type == "rep", Target.scope_id == str(current_user.id)))
     elif role == "first_line_manager":
-        sub_ids = [str(r) for r in _get_subordinate_rep_ids(db, current_user.id)]
-        q = q.where(
-            or_(
-                and_(Target.scope_type == "flm_team", Target.scope_id == str(current_user.id)),
-                and_(Target.scope_type == "rep", Target.scope_id.in_(sub_ids)),
-            )
-        )
+        from app.services.org_scope import get_scoped_rep_ids
+
+        sub_ids = [str(r) for r in (get_scoped_rep_ids(db, current_user, include_inactive=True) or set())]
+        conditions = [and_(Target.scope_type == "flm_team", Target.scope_id == str(current_user.id))]
+        if sub_ids:
+            conditions.append(and_(Target.scope_type == "rep", Target.scope_id.in_(sub_ids)))
+        q = q.where(or_(*conditions))
     elif role == "business_unit_manager":
-        bu = current_user.business_unit or ""
-        bu_reps = [str(r) for r in _get_bu_rep_ids(db, bu)]
-        q = q.where(
-            or_(
-                and_(Target.scope_type == "business_unit", Target.scope_id == bu),
-                and_(Target.scope_type == "rep", Target.scope_id.in_(bu_reps)),
-            )
-        )
+        from app.services.org_scope import get_scoped_flm_ids, get_scoped_rep_ids
+
+        bu_reps = [str(r) for r in (get_scoped_rep_ids(db, current_user, include_inactive=True) or set())]
+        flm_ids = [str(f) for f in (get_scoped_flm_ids(db, current_user, include_inactive=True) or set())]
+        conditions = [
+            and_(Target.scope_type == "bum", Target.scope_id == str(current_user.id)),
+        ]
+        if bu_reps:
+            conditions.append(and_(Target.scope_type == "rep", Target.scope_id.in_(bu_reps)))
+        if flm_ids:
+            conditions.append(and_(Target.scope_type == "flm_team", Target.scope_id.in_(flm_ids)))
+        if conditions:
+            q = q.where(or_(*conditions))
+        else:
+            from sqlalchemy import literal
+            q = q.where(literal(False))
 
     if params.product_id:
         q = q.where(Target.product_id == params.product_id)
     if params.status:
         q = q.where(Target.status == params.status)
+    if params.start_date:
+        q = q.where(Target.period_end >= params.start_date.date())
+    if params.end_date:
+        q = q.where(Target.period_start <= params.end_date.date())
 
     targets = db.execute(q).scalars().all()
 

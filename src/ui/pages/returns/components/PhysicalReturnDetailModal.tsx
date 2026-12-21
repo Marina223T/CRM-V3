@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { AlertCircle, CheckCircle2, PackageCheck, ShieldAlert, XCircle } from 'lucide-react'
+import { CheckCircle2, PackageCheck, ShieldAlert, XCircle } from 'lucide-react'
 import { StandardModal } from '@/ui/design-system/components/Modal'
 import { Button } from '@/ui/design-system/components/Button'
 import { StatusPill } from '@/ui/design-system/components/StatusPill'
@@ -9,6 +9,16 @@ import { formatDate } from '@/lib/format'
 import { showErrorToast, showSuccessToast } from '@/lib/feedback/mutation-feedback'
 import { warehouseClient, type WarehouseItem } from '@/lib/inventory/inventory-service'
 import { returnApi, type ReturnRequestRecord } from '@/lib/returns/return-service'
+import {
+  applyDispositionPreset,
+  getInitialDispositionDraft,
+  getReturnCustomerDisplay,
+  getReturnInvoiceDisplay,
+  isAdminRole,
+  validateDispositionDraft,
+  type InspectionDispositionDraft,
+} from '../returns-helpers'
+import './PhysicalReturnDetailModal.css'
 
 interface PhysicalReturnDetailModalProps {
   returnId: string | null
@@ -36,25 +46,39 @@ export function PhysicalReturnDetailModal({
   const [recvExpiryDates, setRecvExpiryDates] = useState<Record<string, string>>({})
 
   // Inspection inputs per receipt line
-  const [inspSplits, setInspSplits] = useState<
-    Record<string, { saleable: string; quarantine: string; damaged: string; notes: string }>
-  >({})
+  const [inspSplits, setInspSplits] = useState<Record<string, InspectionDispositionDraft>>({})
 
   // Rejection reason
   const [rejectReason, setRejectReason] = useState('')
+
+  const isAdmin = isAdminRole(role)
+
+  const syncSplitsFromReturn = (detail: ReturnRequestRecord) => {
+    const next: Record<string, InspectionDispositionDraft> = {}
+    for (const rcpt of detail.receipts || []) {
+      for (const rl of rcpt.lines || []) {
+        next[rl.id] = getInitialDispositionDraft(rl)
+      }
+    }
+    setInspSplits(next)
+  }
 
   const load = async () => {
     if (!returnId) return
     setLoading(true)
     setError(null)
     try {
-      const [detail, whRes] = await Promise.all([
-        returnApi.getReturn(returnId),
-        warehouseClient.list({ activeOnly: true, pageSize: 100 }),
-      ])
+      const detail = await returnApi.getReturn(returnId)
       setRet(detail)
-      setWarehouses(whRes.items || [])
-      setRecvWarehouseId(detail.receiving_warehouse_id || whRes.items?.[0]?.id || '')
+      syncSplitsFromReturn(detail)
+      if (isAdmin) {
+        const whRes = await warehouseClient.list({ activeOnly: true, pageSize: 100 })
+        setWarehouses(whRes.items || [])
+        setRecvWarehouseId(detail.receiving_warehouse_id || whRes.items?.[0]?.id || '')
+      } else {
+        setWarehouses([])
+        setRecvWarehouseId(detail.receiving_warehouse_id || '')
+      }
     } catch (err: any) {
       setError(err?.message || 'Failed to load return request.')
     } finally {
@@ -69,6 +93,10 @@ export function PhysicalReturnDetailModal({
       if (cancelled) return
       if (!returnId) {
         setRet(null)
+        setInspSplits({})
+        setRecvQtys({})
+        setRejectReason('')
+        setError(null)
         return
       }
       await load()
@@ -78,8 +106,6 @@ export function PhysicalReturnDetailModal({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [returnId])
-
-  const isAdmin = role === 'admin'
 
   const handleReceive = async () => {
     if (!ret || !recvWarehouseId) return
@@ -111,6 +137,7 @@ export function PhysicalReturnDetailModal({
         lines,
       })
       setRet(updated)
+      syncSplitsFromReturn(updated)
       setRecvQtys({})
       showSuccessToast('Goods received into warehouse quarantine.')
       onUpdated()
@@ -123,14 +150,24 @@ export function PhysicalReturnDetailModal({
     }
   }
 
-  const handleInspectLine = async (receiptLineId: string, receivedQty: string) => {
-    if (!ret) return
-    const entry = inspSplits[receiptLineId] || {
-      saleable: receivedQty,
-      quarantine: '0',
-      damaged: '0',
-      notes: '',
+  const handleInspectLine = async (
+    receiptLineId: string,
+    rlFallback: {
+      received_quantity: string
+      saleable_quantity: string
+      quarantine_quantity: string
+      damaged_quantity: string
+      inspection_notes?: string | null
     }
+  ) => {
+    if (!ret) return
+    const entry = inspSplits[receiptLineId] || getInitialDispositionDraft(rlFallback)
+    const check = validateDispositionDraft(entry, rlFallback.received_quantity)
+    if (!check.valid) {
+      setError(check.error || 'Invalid disposition quantities.')
+      return
+    }
+
     setBusy(true)
     setError(null)
     try {
@@ -141,11 +178,12 @@ export function PhysicalReturnDetailModal({
             saleable_quantity: Number(entry.saleable || 0),
             quarantine_quantity: Number(entry.quarantine || 0),
             damaged_quantity: Number(entry.damaged || 0),
-            inspection_notes: entry.notes || undefined,
+            inspection_notes: entry.notes.trim() || undefined,
           },
         ],
       })
       setRet(updated)
+      syncSplitsFromReturn(updated)
       showSuccessToast('Inspection disposition saved.')
       onUpdated()
     } catch (err: any) {
@@ -196,221 +234,489 @@ export function PhysicalReturnDetailModal({
     }
   }
 
+  const hasUnreceivedLines = Boolean(
+    ret?.lines.some((l) => Number(l.requested_quantity) - Number(l.received_quantity) > 0.0001)
+  )
+
   return (
     <StandardModal
       isOpen={Boolean(returnId)}
       onClose={onClose}
-      title={ret ? `${ret.return_number} — Physical Return & Inspection` : 'Return Request'}
+      kicker="Physical Return & Inspection"
+      title={ret ? ret.return_number : 'Return Request'}
+      description={ret ? `Reason: ${ret.reason}` : undefined}
       size="xl"
+      error={error}
+      closeDisabled={busy}
+      footer={
+        <div style={{ display: 'flex', justifyContent: 'flex-end', width: '100%' }}>
+          <Button type="button" variant="secondary" onClick={onClose} disabled={busy}>
+            Close
+          </Button>
+        </div>
+      }
     >
-      <div style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-        {loading && !ret && <div style={{ color: 'var(--muted)' }}>Loading return details...</div>}
-
-        {error && (
-          <div style={{ padding: '10px', borderRadius: '8px', background: 'rgba(239,68,68,0.1)', color: '#ef4444', display: 'flex', gap: '8px', alignItems: 'center', fontSize: '0.85rem' }}>
-            <AlertCircle size={16} />
-            <span>{error}</span>
+      <div className="prd-container">
+        {loading && !ret && (
+          <div style={{ padding: '24px 0', textAlign: 'center', color: 'var(--text-muted)' }}>
+            Loading return details...
           </div>
         )}
 
         {ret && (
           <>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-              <div style={{ fontSize: '0.85rem' }}>
-                <strong>Invoice:</strong> {ret.invoice_number || ret.invoice_id} ·{' '}
-                <strong>Customer:</strong> {ret.distributor_name || '—'} ·{' '}
-                <strong>Requested:</strong> {formatDate(ret.created_at)} by {ret.requested_by_name || '—'}
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                <span style={{ fontSize: '0.75rem', color: 'var(--muted)' }}>Request:</span>
-                <StatusPill status={ret.request_status || ret.status} />
-                <span style={{ fontSize: '0.75rem', color: 'var(--muted)' }}>Receiving:</span>
-                <StatusPill status={ret.receiving_status || 'not_received'} />
-                <span style={{ fontSize: '0.75rem', color: 'var(--muted)' }}>Inspection:</span>
-                <StatusPill status={ret.inspection_status || 'not_started'} />
-                <span style={{ fontSize: '0.75rem', color: 'var(--muted)' }}>Financial:</span>
-                <StatusPill status={ret.financial_status || 'pending'} />
-                {ret.credit_note_number && (
-                  <span style={{ fontSize: '0.82rem', fontWeight: 700, color: 'var(--accent)' }}>
-                    CN: {ret.credit_note_number}
-                  </span>
+            {/* A. Return Summary Header */}
+            <section className="prd-card" aria-label="Return summary">
+              <div className="prd-meta-grid">
+                <div>
+                  <div className="prd-meta-label">Invoice</div>
+                  <div className="prd-meta-value">{getReturnInvoiceDisplay(ret)}</div>
+                </div>
+                <div>
+                  <div className="prd-meta-label">Customer</div>
+                  <div className="prd-meta-value">{getReturnCustomerDisplay(ret)}</div>
+                </div>
+                <div>
+                  <div className="prd-meta-label">Requested</div>
+                  <div className="prd-meta-value">
+                    {formatDate(ret.created_at)}
+                    {ret.requested_by_name ? ` · ${ret.requested_by_name}` : ''}
+                  </div>
+                </div>
+                <div>
+                  <div className="prd-meta-label">Return Reason</div>
+                  <div className="prd-meta-value" data-testid="prd-return-reason">{ret.reason}</div>
+                </div>
+                {ret.receiving_warehouse_name && (
+                  <div>
+                    <div className="prd-meta-label">Receiving Warehouse</div>
+                    <div className="prd-meta-value">{ret.receiving_warehouse_name}</div>
+                  </div>
                 )}
               </div>
-            </div>
 
-            {/* Line Quantities Summary */}
-            <div style={{ overflowX: 'auto', border: '1px solid var(--border)', borderRadius: '10px' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
-                <thead>
-                  <tr style={{ borderBottom: '1px solid var(--border)', textAlign: 'left', color: 'var(--muted)' }}>
-                    <th style={{ padding: '8px 10px' }}>Product</th>
-                    <th style={{ padding: '8px 10px' }}>Orig. Batch</th>
-                    <th style={{ padding: '8px 10px' }}>Requested</th>
-                    <th style={{ padding: '8px 10px' }}>Received</th>
-                    <th style={{ padding: '8px 10px' }}>Saleable</th>
-                    <th style={{ padding: '8px 10px' }}>Quarantine</th>
-                    <th style={{ padding: '8px 10px' }}>Damaged</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {ret.lines.map((l) => (
-                    <tr key={l.id} style={{ borderBottom: '1px solid var(--border)' }}>
-                      <td style={{ padding: '8px 10px', fontWeight: 600 }}>{l.product_name || l.product_id}</td>
-                      <td style={{ padding: '8px 10px' }}>{l.original_batch_number || '—'}</td>
-                      <td style={{ padding: '8px 10px' }}>{Number(l.requested_quantity).toFixed(2)} {l.base_unit}</td>
-                      <td style={{ padding: '8px 10px' }}>{Number(l.received_quantity).toFixed(2)}</td>
-                      <td style={{ padding: '8px 10px', color: '#16a34a', fontWeight: 600 }}>{Number(l.saleable_quantity).toFixed(2)}</td>
-                      <td style={{ padding: '8px 10px', color: '#d97706', fontWeight: 600 }}>{Number(l.quarantine_quantity).toFixed(2)}</td>
-                      <td style={{ padding: '8px 10px', color: '#dc2626', fontWeight: 600 }}>{Number(l.damaged_quantity).toFixed(2)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            {/* Warehouse Receiving Section (Admin Only) */}
-            {isAdmin && ret.financial_status !== 'rejected' && ret.request_status !== 'cancelled' && (
-              <div style={{ padding: '12px', border: '1px solid var(--border)', borderRadius: '10px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <strong style={{ fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <PackageCheck size={16} /> Warehouse Physical Receiving (Places into Quarantine)
-                  </strong>
-                  <select
-                    value={recvWarehouseId}
-                    onChange={(e) => setRecvWarehouseId(e.target.value)}
-                    style={{ padding: '6px 10px', borderRadius: '6px', border: '1px solid var(--border)' }}
-                  >
-                    {warehouses.map((w) => (
-                      <option key={w.id} value={w.id}>
-                        {w.code} · {w.name}
-                      </option>
-                    ))}
-                  </select>
+              <div className="prd-status-strip">
+                <div className="prd-status-item">
+                  <span className="prd-status-label">Request</span>
+                  <div><StatusPill status={ret.request_status || ret.status} /></div>
                 </div>
+                <div className="prd-status-item">
+                  <span className="prd-status-label">Receiving</span>
+                  <div><StatusPill status={ret.receiving_status || 'not_received'} /></div>
+                </div>
+                <div className="prd-status-item">
+                  <span className="prd-status-label">Inspection</span>
+                  <div><StatusPill status={ret.inspection_status || 'not_started'} /></div>
+                </div>
+                <div className="prd-status-item">
+                  <span className="prd-status-label">Financial</span>
+                  <div><StatusPill status={ret.financial_status || 'pending'} /></div>
+                </div>
+                {ret.credit_note_number && (
+                  <div className="prd-status-item">
+                    <span className="prd-status-label">Credit Note</span>
+                    <strong style={{ fontSize: '13px', color: 'var(--ocean, #0284c7)' }}>
+                      {ret.credit_note_number}
+                    </strong>
+                  </div>
+                )}
+              </div>
+
+              {(ret.notes || ret.rejection_reason) && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                  {ret.notes && <div className="prd-note-banner"><strong>Notes:</strong> {ret.notes}</div>}
+                  {ret.rejection_reason && (
+                    <div className="prd-note-banner" style={{ color: 'var(--rose-text, #dc2626)' }}>
+                      <strong>Rejection Reason:</strong> {ret.rejection_reason}
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
+
+            {/* B. Product Details Table */}
+            <section className="prd-card" aria-label="Returned products">
+              <div className="prd-card-header">
+                <h3 className="prd-section-title">Returned Products Summary</h3>
+              </div>
+              <div className="prd-table-wrap">
+                <table className="prd-table" data-testid="prd-products-table">
+                  <colgroup>
+                    <col style={{ width: '24%' }} />
+                    <col style={{ width: '18%' }} />
+                    <col style={{ width: '12%' }} />
+                    <col style={{ width: '12%' }} />
+                    <col style={{ width: '11%' }} />
+                    <col style={{ width: '12%' }} />
+                    <col style={{ width: '11%' }} />
+                  </colgroup>
+                  <thead>
+                    <tr>
+                      <th>Product</th>
+                      <th>Original Batch</th>
+                      <th className="prd-num">Requested</th>
+                      <th className="prd-num">Received</th>
+                      <th className="prd-num">Saleable</th>
+                      <th className="prd-num">Quarantine</th>
+                      <th className="prd-num">Damaged</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {ret.lines.map((l) => (
+                      <tr key={l.id}>
+                        <td data-col="product">
+                          <div style={{ fontWeight: 600 }}>{l.product_name || l.product_id}</div>
+                          {l.product_code && (
+                            <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>{l.product_code}</div>
+                          )}
+                        </td>
+                        <td data-col="original-batch" style={{ fontFamily: 'monospace', fontSize: '12.5px' }}>
+                          {l.original_batch_number || '—'}
+                        </td>
+                        <td data-col="requested" className="prd-num">
+                          {Number(l.requested_quantity).toFixed(2)} {l.base_unit}
+                        </td>
+                        <td data-col="received" className="prd-num">
+                          {Number(l.received_quantity).toFixed(2)} {l.base_unit}
+                        </td>
+                        <td data-col="saleable" className="prd-num prd-qty-saleable">{Number(l.saleable_quantity).toFixed(2)}</td>
+                        <td data-col="quarantine" className="prd-num prd-qty-quarantine">{Number(l.quarantine_quantity).toFixed(2)}</td>
+                        <td data-col="damaged" className="prd-num prd-qty-damaged">{Number(l.damaged_quantity).toFixed(2)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            {/* C. Warehouse Physical Receiving Section (Admin Only) */}
+            {isAdmin && ret.financial_status !== 'rejected' && ret.request_status !== 'cancelled' && hasUnreceivedLines && (
+              <section className="prd-card" aria-label="Warehouse physical receiving">
+                <div className="prd-card-header">
+                  <div>
+                    <h3 className="prd-section-title">
+                      <PackageCheck size={16} /> Warehouse Physical Receiving
+                    </h3>
+                    <p className="prd-section-subtitle">
+                      Receiving places returned goods into warehouse quarantine until quality inspection completes.
+                    </p>
+                  </div>
+                  <div style={{ minWidth: '220px' }}>
+                    <label htmlFor="prd-recv-warehouse" className="prd-field-label">
+                      Receiving Warehouse
+                    </label>
+                    <select
+                      id="prd-recv-warehouse"
+                      value={recvWarehouseId}
+                      onChange={(e) => setRecvWarehouseId(e.target.value)}
+                      disabled={busy}
+                      className="prd-control"
+                    >
+                      {warehouses.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.code} · {w.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
                 {ret.lines.map((l) => {
                   const rem = Math.max(0, Number(l.requested_quantity) - Number(l.received_quantity))
-                  if (rem <= 0) return null
+                  if (rem <= 0.0001) return null
                   return (
-                    <div key={l.id} style={{ display: 'grid', gridTemplateColumns: '1.5fr 100px 1fr 130px', gap: '8px', alignItems: 'center', fontSize: '0.82rem' }}>
-                      <span>{l.product_name} (Remaining: {rem.toFixed(2)})</span>
-                      <input
-                        type="number"
-                        min="0"
-                        step="any"
-                        placeholder="Qty"
-                        value={recvQtys[l.id] || ''}
-                        onChange={(e) => setRecvQtys((p) => ({ ...p, [l.id]: e.target.value }))}
-                        style={{ padding: '6px', borderRadius: '6px', border: '1px solid var(--border)' }}
-                      />
-                      <input
-                        type="text"
-                        placeholder={l.original_batch_number ? `Batch (${l.original_batch_number})` : 'Batch #'}
-                        value={recvBatchNums[l.id] || ''}
-                        onChange={(e) => setRecvBatchNums((p) => ({ ...p, [l.id]: e.target.value }))}
-                        style={{ padding: '6px', borderRadius: '6px', border: '1px solid var(--border)' }}
-                      />
-                      <input
-                        type="date"
-                        value={recvExpiryDates[l.id] || ''}
-                        onChange={(e) => setRecvExpiryDates((p) => ({ ...p, [l.id]: e.target.value }))}
-                        style={{ padding: '6px', borderRadius: '6px', border: '1px solid var(--border)' }}
-                      />
+                    <div key={l.id} className="prd-receive-row">
+                      <div>
+                        <div style={{ fontWeight: 600, fontSize: '13px', color: 'var(--heading-text)' }}>
+                          {l.product_name}
+                        </div>
+                        <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '2px' }}>
+                          Remaining to receive: <strong>{rem.toFixed(2)} {l.base_unit}</strong>
+                        </div>
+                      </div>
+                      <div>
+                        <label className="prd-field-label">Received Qty</label>
+                        <input
+                          type="number"
+                          min="0"
+                          max={rem}
+                          step="any"
+                          placeholder="0.00"
+                          disabled={busy}
+                          value={recvQtys[l.id] || ''}
+                          onChange={(e) => setRecvQtys((p) => ({ ...p, [l.id]: e.target.value }))}
+                          className="prd-control prd-control--num"
+                        />
+                      </div>
+                      <div>
+                        <label className="prd-field-label">Batch #</label>
+                        <input
+                          type="text"
+                          placeholder={l.original_batch_number || 'Batch #'}
+                          disabled={busy}
+                          value={recvBatchNums[l.id] || ''}
+                          onChange={(e) => setRecvBatchNums((p) => ({ ...p, [l.id]: e.target.value }))}
+                          className="prd-control"
+                        />
+                      </div>
+                      <div>
+                        <label className="prd-field-label">Expiry Date</label>
+                        <input
+                          type="date"
+                          disabled={busy}
+                          value={recvExpiryDates[l.id] || ''}
+                          onChange={(e) => setRecvExpiryDates((p) => ({ ...p, [l.id]: e.target.value }))}
+                          className="prd-control"
+                        />
+                      </div>
                     </div>
                   )
                 })}
+
                 <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                   <Button type="button" onClick={handleReceive} disabled={busy}>
+                    <PackageCheck size={14} />
                     Receive into Quarantine
                   </Button>
                 </div>
-              </div>
+              </section>
             )}
 
-            {/* Inspection & Disposition Section (Admin Only) */}
+            {/* D. Quality Inspection & Stock Disposition Section (Admin Only) */}
             {isAdmin && ret.receipts.length > 0 && (
-              <div style={{ padding: '12px', border: '1px solid var(--border)', borderRadius: '10px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                <strong style={{ fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <ShieldAlert size={16} /> Quality Inspection & Stock Disposition
-                </strong>
+              <section className="prd-card" aria-label="Quality inspection and stock disposition">
+                <div className="prd-card-header">
+                  <div>
+                    <h3 className="prd-section-title">
+                      <ShieldAlert size={16} /> Quality Inspection &amp; Stock Disposition
+                    </h3>
+                    <p className="prd-section-subtitle">
+                      Classify each received line across Saleable, Quarantine, and Damaged. The total must equal the received quantity.
+                    </p>
+                  </div>
+                </div>
+
                 {ret.receipts.map((rcpt) =>
                   rcpt.lines.map((rl) => {
-                    const split = inspSplits[rl.id] || {
-                      saleable: String(Number(rl.saleable_quantity)),
-                      quarantine: String(Number(rl.quarantine_quantity)),
-                      damaged: String(Number(rl.damaged_quantity)),
-                      notes: rl.inspection_notes || '',
-                    }
+                    const split = inspSplits[rl.id] || getInitialDispositionDraft(rl)
+                    const check = validateDispositionDraft(split, rl.received_quantity)
+
                     return (
-                      <div key={rl.id} style={{ padding: '8px', borderRadius: '8px', border: '1px solid var(--border)', display: 'grid', gridTemplateColumns: '1.5fr 80px 80px 80px 1fr auto', gap: '8px', alignItems: 'center', fontSize: '0.8rem' }}>
-                        <div>
-                          <div style={{ fontWeight: 600 }}>{rl.product_name} ({Number(rl.received_quantity).toFixed(2)})</div>
-                          <div style={{ color: 'var(--muted)' }}>
-                            {rcpt.receipt_number} · Batch: {rl.batch_number || '—'} · <StatusPill status={rl.inspection_status} />
+                      <div key={rl.id} className="prd-insp-card">
+                        <div className="prd-insp-top">
+                          <div>
+                            <div style={{ fontWeight: 700, fontSize: '13.5px', color: 'var(--heading-text)' }}>
+                              {rl.product_name} — Received: {Number(rl.received_quantity).toFixed(2)} {rl.base_unit}
+                            </div>
+                            <div className="prd-insp-meta">
+                              <span>Receipt: <strong>{rcpt.receipt_number}</strong></span>
+                              <span>·</span>
+                              <span>Batch: <strong>{rl.batch_number || '—'}</strong></span>
+                              <span>·</span>
+                              <StatusPill status={rl.inspection_status} />
+                            </div>
+                          </div>
+
+                          <div className="prd-preset-group" aria-label="Quick disposition presets">
+                            <button
+                              type="button"
+                              className="prd-preset-btn"
+                              disabled={busy}
+                              onClick={() =>
+                                setInspSplits((p) => ({
+                                  ...p,
+                                  [rl.id]: applyDispositionPreset(rl.received_quantity, 'saleable', split.notes),
+                                }))
+                              }
+                            >
+                              All Saleable
+                            </button>
+                            <button
+                              type="button"
+                              className="prd-preset-btn"
+                              disabled={busy}
+                              onClick={() =>
+                                setInspSplits((p) => ({
+                                  ...p,
+                                  [rl.id]: applyDispositionPreset(rl.received_quantity, 'quarantine', split.notes),
+                                }))
+                              }
+                            >
+                              All Quarantine
+                            </button>
+                            <button
+                              type="button"
+                              className="prd-preset-btn"
+                              disabled={busy}
+                              onClick={() =>
+                                setInspSplits((p) => ({
+                                  ...p,
+                                  [rl.id]: applyDispositionPreset(rl.received_quantity, 'damaged', split.notes),
+                                }))
+                              }
+                            >
+                              All Damaged
+                            </button>
                           </div>
                         </div>
-                        <input
-                          type="number"
-                          min="0"
-                          step="any"
-                          title="Saleable"
-                          value={split.saleable}
-                          onChange={(e) => setInspSplits((p) => ({ ...p, [rl.id]: { ...split, saleable: e.target.value } }))}
-                          style={{ padding: '5px', borderRadius: '6px', border: '1px solid var(--border)' }}
-                        />
-                        <input
-                          type="number"
-                          min="0"
-                          step="any"
-                          title="Quarantine"
-                          value={split.quarantine}
-                          onChange={(e) => setInspSplits((p) => ({ ...p, [rl.id]: { ...split, quarantine: e.target.value } }))}
-                          style={{ padding: '5px', borderRadius: '6px', border: '1px solid var(--border)' }}
-                        />
-                        <input
-                          type="number"
-                          min="0"
-                          step="any"
-                          title="Damaged"
-                          value={split.damaged}
-                          onChange={(e) => setInspSplits((p) => ({ ...p, [rl.id]: { ...split, damaged: e.target.value } }))}
-                          style={{ padding: '5px', borderRadius: '6px', border: '1px solid var(--border)' }}
-                        />
-                        <input
-                          type="text"
-                          placeholder="Inspection notes"
-                          value={split.notes}
-                          onChange={(e) => setInspSplits((p) => ({ ...p, [rl.id]: { ...split, notes: e.target.value } }))}
-                          style={{ padding: '5px', borderRadius: '6px', border: '1px solid var(--border)' }}
-                        />
-                        <Button type="button" variant="secondary" onClick={() => handleInspectLine(rl.id, rl.received_quantity)} disabled={busy}>
-                          Apply
-                        </Button>
+
+                        <div className="prd-disp-grid">
+                          <div>
+                            <label
+                              htmlFor={`prd-saleable-${rl.id}`}
+                              className="prd-field-label"
+                              style={{ color: 'var(--green-text, #16a34a)' }}
+                            >
+                              Saleable Qty
+                            </label>
+                            <input
+                              id={`prd-saleable-${rl.id}`}
+                              type="number"
+                              min="0"
+                              max={Number(rl.received_quantity)}
+                              step="any"
+                              disabled={busy}
+                              aria-label="Saleable quantity"
+                              value={split.saleable}
+                              onChange={(e) =>
+                                setInspSplits((p) => ({ ...p, [rl.id]: { ...split, saleable: e.target.value } }))
+                              }
+                              className="prd-control prd-control--num"
+                            />
+                          </div>
+
+                          <div>
+                            <label
+                              htmlFor={`prd-quarantine-${rl.id}`}
+                              className="prd-field-label"
+                              style={{ color: 'var(--amber-text, #d97706)' }}
+                            >
+                              Quarantine Qty
+                            </label>
+                            <input
+                              id={`prd-quarantine-${rl.id}`}
+                              type="number"
+                              min="0"
+                              max={Number(rl.received_quantity)}
+                              step="any"
+                              disabled={busy}
+                              aria-label="Quarantine quantity"
+                              value={split.quarantine}
+                              onChange={(e) =>
+                                setInspSplits((p) => ({ ...p, [rl.id]: { ...split, quarantine: e.target.value } }))
+                              }
+                              className="prd-control prd-control--num"
+                            />
+                          </div>
+
+                          <div>
+                            <label
+                              htmlFor={`prd-damaged-${rl.id}`}
+                              className="prd-field-label"
+                              style={{ color: 'var(--rose-text, #dc2626)' }}
+                            >
+                              Damaged Qty
+                            </label>
+                            <input
+                              id={`prd-damaged-${rl.id}`}
+                              type="number"
+                              min="0"
+                              max={Number(rl.received_quantity)}
+                              step="any"
+                              disabled={busy}
+                              aria-label="Damaged quantity"
+                              value={split.damaged}
+                              onChange={(e) =>
+                                setInspSplits((p) => ({ ...p, [rl.id]: { ...split, damaged: e.target.value } }))
+                              }
+                              className="prd-control prd-control--num"
+                            />
+                          </div>
+                        </div>
+
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                          <span className={`prd-total-badge ${check.valid ? 'prd-total-badge--ok' : 'prd-total-badge--err'}`}>
+                            Disposition Total: {check.total} / {check.expected} {rl.base_unit}
+                          </span>
+                          {!check.valid && check.error && (
+                            <span role="alert" style={{ fontSize: '12px', color: 'var(--rose-text, #dc2626)', fontWeight: 500 }}>
+                              {check.error}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="prd-disp-footer">
+                          <div style={{ flex: '1 1 260px' }}>
+                            <label htmlFor={`prd-notes-${rl.id}`} className="prd-field-label">
+                              Inspection Notes (Optional)
+                            </label>
+                            <input
+                              id={`prd-notes-${rl.id}`}
+                              type="text"
+                              disabled={busy}
+                              placeholder="Record packaging condition, expiry check, or QA notes"
+                              aria-label="Inspection notes"
+                              value={split.notes}
+                              onChange={(e) =>
+                                setInspSplits((p) => ({ ...p, [rl.id]: { ...split, notes: e.target.value } }))
+                              }
+                              className="prd-control"
+                            />
+                          </div>
+                          <Button
+                            type="button"
+                            variant="primary"
+                            onClick={() => handleInspectLine(rl.id, rl)}
+                            disabled={busy || !check.valid}
+                          >
+                            Apply Disposition
+                          </Button>
+                        </div>
                       </div>
                     )
                   })
                 )}
-              </div>
+              </section>
             )}
 
-            {/* Admin-Only Financial Credit Note Approval */}
+            {/* E. Admin-Only Financial Credit Note Approval (Separate Workflow) */}
             {isAdmin && !ret.credit_note_id && ret.status !== 'rejected' && ret.status !== 'cancelled' && (
-              <div style={{ padding: '12px', border: '1px solid var(--border)', borderRadius: '10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-                <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flex: 1 }}>
-                  <input
-                    type="text"
-                    value={rejectReason}
-                    onChange={(e) => setRejectReason(e.target.value)}
-                    placeholder="Rejection reason (if rejecting)"
-                    style={{ flex: 1, minWidth: '200px', padding: '7px 10px', borderRadius: '6px', border: '1px solid var(--border)' }}
-                  />
-                  <Button type="button" variant="secondary" onClick={handleReject} disabled={busy}>
-                    <XCircle size={14} /> Reject
+              <section className="prd-card prd-card--financial" aria-label="Financial credit note approval">
+                <div>
+                  <h3 className="prd-section-title">
+                    <CheckCircle2 size={16} /> Financial Credit Note Approval (Separate Workflow)
+                  </h3>
+                  <p className="prd-section-subtitle">
+                    Approving a financial credit note updates invoice receivables without altering warehouse stock classification.
+                  </p>
+                </div>
+
+                <div className="prd-financial-actions">
+                  <div className="prd-reject-group">
+                    <div style={{ flex: 1 }}>
+                      <label htmlFor="prd-reject-reason" className="prd-field-label">
+                        Rejection Reason (Required to Reject)
+                      </label>
+                      <input
+                        id="prd-reject-reason"
+                        type="text"
+                        disabled={busy}
+                        value={rejectReason}
+                        onChange={(e) => setRejectReason(e.target.value)}
+                        placeholder="Enter reason if rejecting this return request"
+                        className="prd-control"
+                      />
+                    </div>
+                    <Button type="button" variant="secondary" onClick={handleReject} disabled={busy}>
+                      <XCircle size={14} /> Reject
+                    </Button>
+                  </div>
+
+                  <Button type="button" variant="primary" onClick={handleApproveCredit} disabled={busy}>
+                    <CheckCircle2 size={14} /> Approve Financial Credit Note (Admin)
                   </Button>
                 </div>
-                <Button type="button" onClick={handleApproveCredit} disabled={busy}>
-                  <CheckCircle2 size={14} /> Approve Financial Credit Note (Admin)
-                </Button>
-              </div>
+              </section>
             )}
           </>
         )}

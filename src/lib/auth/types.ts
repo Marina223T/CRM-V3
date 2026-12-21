@@ -13,6 +13,18 @@ export interface UserPermissions {
   canApproveInvoices: boolean
   canExport: boolean
   canDeleteData: boolean
+  canTransferDoctor?: boolean
+}
+
+export interface LatestInvitationSummary {
+  id: string
+  status: 'Pending' | 'Sent' | 'Delivery Failed' | 'Accepted' | 'Expired' | string
+  deliveryStatus: 'pending' | 'sent' | 'delivery_failed' | string
+  deliveryError?: string | null
+  lastDeliveryAttemptAt?: string | null
+  expiresAt: string
+  acceptedAt?: string | null
+  createdAt: string
 }
 
 export interface User {
@@ -24,12 +36,12 @@ export interface User {
   requestedDate?: string
   role: UserRole
   region?: string
-  businessUnit?: string
   status?: UserStatus
   emailVerified?: boolean
   permissions?: UserPermissions
   managerId?: string
   isTestUser?: boolean
+  latestInvitation?: LatestInvitationSummary
 }
 
 export interface AuthSession {

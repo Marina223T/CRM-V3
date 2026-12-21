@@ -17,6 +17,7 @@ import { StatusPill } from '@/ui/design-system/components/StatusPill'
 import { EmptyState } from '@/ui/design-system/components/EmptyState'
 import { formatCurrency, formatDate } from '@/lib/format'
 import { useT } from '@/lib/i18n'
+import { canPerformAction, useAuth } from '@/lib/auth'
 import { ocrApi, type InvoiceDocumentRecord } from '@/lib/ocr/ocr-service'
 import {
   getOcrActionsDisplay,
@@ -61,7 +62,14 @@ export function OcrDocumentInbox({ role = 'admin', focusDocumentId, onFocusHandl
   const [deleting, setDeleting] = useState(false)
   const [actionNotice, setActionNotice] = useState<string | null>(null)
 
-  const canReview = role === 'admin' || role === 'business_unit_manager' || role === 'first_line_manager'
+  const { user, role: authRole } = useAuth()
+  const effectiveRole = user?.role || (role as import('@/lib/auth').UserRole) || 'rep'
+  const canApproveInvoices = canPerformAction('canApproveInvoices', effectiveRole, user)
+  const canReview =
+    role === 'admin' ||
+    role === 'business_unit_manager' ||
+    role === 'first_line_manager' ||
+    canApproveInvoices
 
   const loadDocuments = async () => {
     setLoading(true)
@@ -474,7 +482,7 @@ export function OcrDocumentInbox({ role = 'admin', focusDocumentId, onFocusHandl
         onClose={() => setReviewDrawerOpen(false)}
         onUpdated={loadDocuments}
         canReview={canReview}
-        canApprove={role === 'admin'}
+        canApprove={canApproveInvoices}
       />
 
       {/* Delete Confirmation Modal (Non-Dismissible) */}

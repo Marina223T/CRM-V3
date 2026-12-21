@@ -605,10 +605,10 @@ class ProductService:
         ip_address: Optional[str] = None,
         user_agent: Optional[str] = None,
     ) -> ProductPrice:
-        # Check permissions: Admin OR actor with can_edit_prices == True
-        can_edit = actor.role == "admin"
-        if not can_edit and actor.permissions:
-            can_edit = bool(actor.permissions.can_edit_prices)
+        from app.services.org_scope import has_effective_permission
+
+        # Check permissions: Admin OR actor with effective can_edit_prices == True
+        can_edit = has_effective_permission(db, actor, "can_edit_prices")
 
         if not can_edit:
             raise HTTPException(

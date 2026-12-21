@@ -36,12 +36,18 @@ class ReturnRequest(Base):
     invoice_id = Column(
         UUID(as_uuid=True),
         ForeignKey("invoices.id", ondelete="RESTRICT"),
-        nullable=False,
+        nullable=True,
         index=True,
     )
     distributor_id = Column(
         UUID(as_uuid=True),
         ForeignKey("distributors.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
+    hco_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("hcos.id", ondelete="RESTRICT"),
         nullable=True,
         index=True,
     )
@@ -126,6 +132,7 @@ class ReturnRequest(Base):
 
     invoice = relationship("Invoice")
     distributor = relationship("Distributor", foreign_keys=[distributor_id], lazy="selectin")
+    hco = relationship("HCO", foreign_keys=[hco_id], lazy="selectin")
     receiving_warehouse = relationship("Warehouse", foreign_keys=[receiving_warehouse_id], lazy="selectin")
     credit_note = relationship("CreditNote", foreign_keys=[credit_note_id], lazy="selectin")
     requester = relationship("User", foreign_keys=[requested_by_id], lazy="selectin")

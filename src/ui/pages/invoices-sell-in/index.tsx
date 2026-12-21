@@ -11,7 +11,7 @@ import { useLiveResource } from '@/lib/hooks/use-live-resource'
 import { emitDataChanged } from '@/lib/feedback/mutation-feedback'
 import { CreateManualInvoiceModal } from '@/ui/pages/invoices/components/CreateManualInvoiceModal'
 import { invoiceApi, type InvoiceRecord as ApiInvoiceRecord } from '@/lib/invoices/invoice-service'
-import { exportAllConfirmedInvoicesToExcel } from '@/lib/export/excelInvoiceExport'
+import { canPerformAction, useAuth } from '@/lib/auth'
 import { useT } from '@/lib/i18n'
 
 import { PaidInvoicesView, type PaidInvoiceRecord } from './components/PaidInvoicesView'
@@ -48,6 +48,8 @@ export default function InvoicesSellInPage({
   onAction,
 }: InvoicesSellInPageProps) {
   const { t, lang } = useT()
+  const { user } = useAuth()
+  const [isExporting, setIsExporting] = useState(false)
   const [activeTab, setActiveTab] = useState<'invoices' | 'paid' | 'sell-in' | 'ocr'>(initialTab)
   const [createManualOpen, setCreateManualOpen] = useState(false)
 
@@ -315,16 +317,36 @@ export default function InvoicesSellInPage({
             <>
               <Button
                 variant="secondary"
-                onClick={() => {
-                  const res = exportAllConfirmedInvoicesToExcel(roleScopedInvoices)
-                  if (!res.exported) {
-                    notify(lang === 'ar' ? 'لا توجد فواتير مؤكدة متاحة للتصدير.' : 'No confirmed invoices available to export.')
-                  } else {
-                    notify(lang === 'ar' ? `تم تصدير ${res.count} فاتورة مؤكدة بنجاح.` : `Exported ${res.count} confirmed invoice(s) to Excel XML.`)
+                disabled={isExporting}
+                onClick={async () => {
+                  if (isExporting) return
+                  if (!canPerformAction('canExport', (user?.role || role) as import('@/lib/auth/types').UserRole, user)) {
+                    notify(lang === 'ar' ? 'ليس لديك صلاحية تصدير البيانات.' : "You don't have permission to export data.")
+                    return
+                  }
+                  setIsExporting(true)
+                  try {
+                    const res = await invoiceApi.downloadConfirmedExport()
+                    notify(
+                      lang === 'ar'
+                        ? `تم تصدير ${res.count} فاتورة مؤكدة بنجاح.`
+                        : `Exported ${res.count} confirmed invoice(s) to Excel.`,
+                    )
+                  } catch (err: unknown) {
+                    const status = (err as { status?: number })?.status
+                    if (status === 403) {
+                      notify(lang === 'ar' ? 'ليس لديك صلاحية تصدير البيانات.' : "You don't have permission to export data.")
+                    } else if (status === 404) {
+                      notify(lang === 'ar' ? 'لا توجد فواتير مؤكدة متاحة للتصدير.' : 'No confirmed invoices available to export.')
+                    } else {
+                      notify(err instanceof Error ? err.message : String(err))
+                    }
+                  } finally {
+                    setIsExporting(false)
                   }
                 }}
                 style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-                title={lang === 'ar' ? 'تصدير كافة الفواتير المؤكدة إلى ملف إكسيل' : 'Export all confirmed invoices to Excel XML'}
+                title={lang === 'ar' ? 'تصدير كافة الفواتير المؤكدة إلى ملف إكسيل' : 'Export all confirmed invoices to Excel'}
               >
                 <FileSpreadsheet size={15} color="currentColor" />
                 <span>{lang === 'ar' ? 'تصدير الفواتير المؤكدة (إكسيل)' : 'Export Confirmed (Excel)'}</span>

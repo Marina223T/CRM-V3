@@ -7,8 +7,10 @@ from fastapi import HTTPException, status
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, selectinload
 
-from app.models.inventory import Batch, StockBalance, StockMovement
-from app.models.invoice import Invoice, InvoiceLine
+from app.models.hco import HCO
+from app.models.inventory import Batch, StockMovement
+from app.models.invoice import CreditNote, CreditNoteLine, Invoice, InvoiceLine
+from app.models.product import Product
 from app.models.returns import (
     ReturnReceipt,
     ReturnReceiptLine,
@@ -49,13 +51,29 @@ def _next_receipt_number(db: Session) -> str:
 class ReturnService:
     @staticmethod
     def _enrich_return(ret: ReturnRequest) -> Dict[str, Any]:
+        cust_type = "hco" if ret.hco_id else ("distributor" if ret.distributor_id else None)
+        cust_id = ret.hco_id or ret.distributor_id
+        cust_name = (
+            ret.hco.name
+            if ret.hco
+            else (
+                ret.distributor.name
+                if ret.distributor
+                else (ret.invoice.customer_name if ret.invoice else None)
+            )
+        )
         return {
             "id": ret.id,
             "return_number": ret.return_number,
             "invoice_id": ret.invoice_id,
             "invoice_number": ret.invoice.invoice_number if ret.invoice else None,
             "distributor_id": ret.distributor_id,
-            "distributor_name": ret.distributor.name if ret.distributor else (ret.invoice.customer_name if ret.invoice else None),
+            "distributor_name": cust_name,
+            "hco_id": ret.hco_id,
+            "hco_name": ret.hco.name if ret.hco else None,
+            "customer_type": cust_type,
+            "customer_id": cust_id,
+            "customer_name": cust_name,
             "receiving_warehouse_id": ret.receiving_warehouse_id,
             "receiving_warehouse_name": ret.receiving_warehouse.name if ret.receiving_warehouse else None,
             "credit_note_id": ret.credit_note_id,
@@ -158,6 +176,28 @@ class ReturnService:
                 )
 
     @staticmethod
+    def _scope_filter(db: Session, current_user: User):
+        accessible_reps = _accessible_rep_ids(db, current_user)
+        if accessible_reps is None:
+            return None
+        inv_scope_filter = or_(
+            Invoice.order.has(SellInOrder.rep_id.in_(accessible_reps)),
+            Invoice.employee_id.in_(accessible_reps),
+            Invoice.created_by_id.in_(accessible_reps),
+            Invoice.created_by_id == current_user.id,
+        )
+        return or_(
+            ReturnRequest.requested_by_id == current_user.id,
+            ReturnRequest.requested_by_id.in_(accessible_reps),
+            ReturnRequest.invoice.has(inv_scope_filter),
+            ReturnRequest.lines.any(
+                ReturnRequestLine.invoice_line.has(
+                    InvoiceLine.invoice.has(inv_scope_filter)
+                )
+            ),
+        )
+
+    @staticmethod
     def list_returns(
         db: Session,
         current_user: User,
@@ -167,37 +207,40 @@ class ReturnService:
         page: int = 1,
         page_size: int = 50,
     ) -> Tuple[List[Dict[str, Any]], int]:
+        if current_user.role == "marketing_manager":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Marketing Managers cannot access customer return requests.",
+            )
+
         query = db.query(ReturnRequest).options(
             selectinload(ReturnRequest.lines).selectinload(ReturnRequestLine.product),
+            selectinload(ReturnRequest.lines).selectinload(ReturnRequestLine.invoice_line).selectinload(InvoiceLine.invoice),
             selectinload(ReturnRequest.receipts).selectinload(ReturnReceipt.lines),
             selectinload(ReturnRequest.invoice),
             selectinload(ReturnRequest.distributor),
+            selectinload(ReturnRequest.hco),
             selectinload(ReturnRequest.receiving_warehouse),
             selectinload(ReturnRequest.credit_note),
             selectinload(ReturnRequest.requester),
             selectinload(ReturnRequest.approver),
         )
 
-        accessible_reps = _accessible_rep_ids(db, current_user)
-        if accessible_reps is not None:
-            query = (
-                query.outerjoin(Invoice, ReturnRequest.invoice_id == Invoice.id)
-                .outerjoin(SellInOrder, Invoice.order_id == SellInOrder.id)
-                .filter(
-                    or_(
-                        ReturnRequest.requested_by_id == current_user.id,
-                        ReturnRequest.requested_by_id.in_(accessible_reps),
-                        SellInOrder.rep_id.in_(accessible_reps),
-                        Invoice.employee_id.in_(accessible_reps),
-                        Invoice.created_by_id.in_(accessible_reps),
-                    )
-                )
-            )
+        scope_filter = ReturnService._scope_filter(db, current_user)
+        if scope_filter is not None:
+            query = query.filter(scope_filter)
 
         if status_filter and status_filter != "all":
             query = query.filter(ReturnRequest.status == status_filter)
         if invoice_id:
-            query = query.filter(ReturnRequest.invoice_id == invoice_id)
+            query = query.filter(
+                or_(
+                    ReturnRequest.invoice_id == invoice_id,
+                    ReturnRequest.lines.any(
+                        ReturnRequestLine.invoice_line.has(InvoiceLine.invoice_id == invoice_id)
+                    ),
+                )
+            )
         if search and search.strip():
             s = f"%{search.strip().lower()}%"
             query = query.filter(
@@ -205,7 +248,13 @@ class ReturnService:
                     func.lower(ReturnRequest.return_number).like(s),
                     func.lower(ReturnRequest.reason).like(s),
                     ReturnRequest.invoice.has(func.lower(Invoice.invoice_number).like(s)),
+                    ReturnRequest.lines.any(
+                        ReturnRequestLine.invoice_line.has(
+                            InvoiceLine.invoice.has(func.lower(Invoice.invoice_number).like(s))
+                        )
+                    ),
                     ReturnRequest.distributor.has(func.lower(Distributor.name).like(s)),
+                    ReturnRequest.hco.has(func.lower(HCO.name).like(s)),
                 )
             )
 
@@ -220,12 +269,279 @@ class ReturnService:
 
     @staticmethod
     def get_return(db: Session, return_id: uuid.UUID, current_user: User) -> Dict[str, Any]:
+        if current_user.role == "marketing_manager":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Marketing Managers cannot access customer return requests.",
+            )
         ret = db.query(ReturnRequest).filter(ReturnRequest.id == return_id).first()
         if not ret:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Return request not found.")
-        if ret.requested_by_id != current_user.id and ret.invoice is not None:
-            ReturnService._check_invoice_scope(db, ret.invoice, current_user)
+        if ret.requested_by_id != current_user.id:
+            if ret.invoice is not None:
+                ReturnService._check_invoice_scope(db, ret.invoice, current_user)
+            else:
+                accessible_reps = _accessible_rep_ids(db, current_user)
+                if accessible_reps is not None and ret.requested_by_id not in accessible_reps:
+                    line_invoices = [l.invoice_line.invoice for l in (ret.lines or []) if l.invoice_line and l.invoice_line.invoice]
+                    if not line_invoices:
+                        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+                    any_in_scope = False
+                    for inv in line_invoices:
+                        try:
+                            ReturnService._check_invoice_scope(db, inv, current_user)
+                            any_in_scope = True
+                            break
+                        except HTTPException:
+                            continue
+                    if not any_in_scope:
+                        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
         return ReturnService._enrich_return(ret)
+
+    @staticmethod
+    def _validate_customer_access(
+        db: Session,
+        customer_type: str,
+        customer_id: uuid.UUID,
+        current_user: User,
+    ) -> Any:
+        if current_user.role == "marketing_manager":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Marketing Managers cannot create or access customer return requests.",
+            )
+        if customer_type == "distributor":
+            dist = db.query(Distributor).filter(Distributor.id == customer_id, Distributor.is_active.is_(True)).first()
+            if not dist:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Distributor customer not found or inactive.")
+            return dist
+        if customer_type == "hco":
+            hco = db.query(HCO).filter(HCO.id == customer_id, HCO.is_active.is_(True)).first()
+            if not hco:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Healthcare organization customer not found or inactive.")
+            from app.services.crm_service import get_authorized_rep_ids
+            auth_reps = get_authorized_rep_ids(db, current_user)
+            if auth_reps is not None and hco.assigned_rep_id is not None and hco.assigned_rep_id not in auth_reps:
+                # Also allow if user has an in-scope invoice for this HCO
+                has_inv = ReturnService._eligible_invoice_lines_query(
+                    db, current_user, "hco", customer_id
+                ).first()
+                if not has_inv:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="You do not have permission to create returns for this customer.",
+                    )
+            return hco
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid customer_type.")
+
+    @staticmethod
+    def _eligible_invoice_lines_query(
+        db: Session,
+        current_user: User,
+        customer_type: str,
+        customer_id: uuid.UUID,
+        product_id: Optional[uuid.UUID] = None,
+        for_update: bool = False,
+    ):
+        from sqlalchemy import select
+        q = (
+            db.query(InvoiceLine)
+            .join(Invoice, InvoiceLine.invoice_id == Invoice.id)
+            .filter(
+                Invoice.status.in_(("issued", "partially_credited", "partially_paid")),
+                InvoiceLine.product_id.isnot(None),
+            )
+        )
+        if customer_type == "distributor":
+            q = q.filter(Invoice.distributor_id == customer_id)
+        else:
+            q = q.filter(Invoice.hco_id == customer_id)
+
+        if product_id is not None:
+            q = q.filter(InvoiceLine.product_id == product_id)
+
+        accessible_reps = _accessible_rep_ids(db, current_user)
+        if accessible_reps is not None:
+            order_subq = select(SellInOrder.id).where(SellInOrder.rep_id.in_(accessible_reps))
+            q = q.filter(
+                or_(
+                    Invoice.order_id.in_(order_subq),
+                    Invoice.employee_id.in_(accessible_reps),
+                    Invoice.created_by_id.in_(accessible_reps),
+                    Invoice.created_by_id == current_user.id,
+                )
+            )
+
+        q = q.order_by(Invoice.issue_date.asc(), InvoiceLine.created_at.asc(), InvoiceLine.id.asc())
+        if for_update:
+            q = q.with_for_update(of=InvoiceLine)
+        return q
+
+    @staticmethod
+    def _line_reserved_quantity(db: Session, invoice_line_id: uuid.UUID) -> Decimal:
+        # Only active (uncredited) return requests reserve quantity; approved returns are
+        # already reflected in InvoiceLine.credited_quantity, and rejected/cancelled are released.
+        active_return_reserved = (
+            db.query(func.coalesce(func.sum(ReturnRequestLine.requested_quantity), Decimal("0.0000")))
+            .join(ReturnRequest, ReturnRequestLine.return_request_id == ReturnRequest.id)
+            .filter(
+                ReturnRequestLine.invoice_line_id == invoice_line_id,
+                ReturnRequest.status.in_(["pending", "partially_received", "received", "inspected"]),
+            )
+            .scalar()
+        ) or Decimal("0.0000")
+        pending_cn_reserved = (
+            db.query(func.coalesce(func.sum(CreditNoteLine.credited_quantity), Decimal("0.0000")))
+            .join(CreditNote, CreditNoteLine.credit_note_id == CreditNote.id)
+            .filter(
+                CreditNoteLine.invoice_line_id == invoice_line_id,
+                CreditNote.status == "pending",
+            )
+            .scalar()
+        ) or Decimal("0.0000")
+        return Decimal(str(active_return_reserved)) + Decimal(str(pending_cn_reserved))
+
+    @staticmethod
+    def get_eligible_customers(db: Session, current_user: User) -> List[Dict[str, Any]]:
+        if current_user.role == "marketing_manager":
+            return []
+
+        from app.services.crm_service import get_authorized_rep_ids
+        accessible_reps = _accessible_rep_ids(db, current_user)
+        auth_crm_reps = get_authorized_rep_ids(db, current_user)
+
+        # Find which customers have >= 1 eligible invoice line with remaining returnable qty > 0
+        inv_lines_q = (
+            db.query(InvoiceLine, Invoice)
+            .join(Invoice, InvoiceLine.invoice_id == Invoice.id)
+            .join(Product, InvoiceLine.product_id == Product.id)
+            .filter(
+                Invoice.status.in_(("issued", "partially_credited", "partially_paid")),
+                Product.is_active.is_(True),
+            )
+        )
+        if accessible_reps is not None:
+            from sqlalchemy import select
+            order_subq = select(SellInOrder.id).where(SellInOrder.rep_id.in_(accessible_reps))
+            inv_lines_q = inv_lines_q.filter(
+                or_(
+                    Invoice.order_id.in_(order_subq),
+                    Invoice.employee_id.in_(accessible_reps),
+                    Invoice.created_by_id.in_(accessible_reps),
+                    Invoice.created_by_id == current_user.id,
+                )
+            )
+
+        eligible_dist_ids = set()
+        eligible_hco_ids = set()
+        for inv_line, inv in inv_lines_q.all():
+            rem = inv_line.invoiced_quantity - inv_line.credited_quantity - ReturnService._line_reserved_quantity(db, inv_line.id)
+            if rem > Decimal("0.0001"):
+                if inv.distributor_id:
+                    eligible_dist_ids.add(inv.distributor_id)
+                if inv.hco_id:
+                    eligible_hco_ids.add(inv.hco_id)
+
+        items: List[Dict[str, Any]] = []
+        if eligible_dist_ids:
+            dist_q = (
+                db.query(Distributor)
+                .filter(Distributor.is_active.is_(True), Distributor.id.in_(eligible_dist_ids))
+                .order_by(Distributor.name.asc())
+            )
+            for d in dist_q.all():
+                items.append({
+                    "customer_type": "distributor",
+                    "customer_id": d.id,
+                    "customer_name": d.name,
+                    "has_eligible_sales": True,
+                })
+
+        if eligible_hco_ids:
+            hco_q = (
+                db.query(HCO)
+                .filter(HCO.is_active.is_(True), HCO.id.in_(eligible_hco_ids))
+                .order_by(HCO.name.asc())
+            )
+            if auth_crm_reps is not None:
+                hco_q = hco_q.filter(or_(HCO.assigned_rep_id.in_(auth_crm_reps), HCO.id.in_(eligible_hco_ids)))
+            for h in hco_q.all():
+                items.append({
+                    "customer_type": "hco",
+                    "customer_id": h.id,
+                    "customer_name": h.name,
+                    "has_eligible_sales": True,
+                })
+
+        items.sort(key=lambda x: x["customer_name"].lower())
+        return items
+
+    @staticmethod
+    def get_eligible_products(
+        db: Session,
+        current_user: User,
+        customer_type: str,
+        customer_id: uuid.UUID,
+    ) -> List[Dict[str, Any]]:
+        ReturnService._validate_customer_access(db, customer_type, customer_id, current_user)
+        lines = (
+            ReturnService._eligible_invoice_lines_query(db, current_user, customer_type, customer_id)
+            .join(Product, InvoiceLine.product_id == Product.id)
+            .filter(Product.is_active.is_(True))
+            .all()
+        )
+
+        by_prod: Dict[uuid.UUID, Dict[str, Any]] = {}
+        for inv_line in lines:
+            rem_base = inv_line.invoiced_quantity - inv_line.credited_quantity - ReturnService._line_reserved_quantity(db, inv_line.id)
+            if rem_base <= Decimal("0.0001"):
+                continue
+            factor = (
+                inv_line.invoiced_quantity / inv_line.invoiced_package_quantity
+                if inv_line.invoiced_package_quantity > 0
+                else Decimal("1")
+            )
+            rem_pkg = (rem_base / factor).quantize(Decimal("0.0001"))
+            pid = inv_line.product_id
+            prod = inv_line.product
+            if pid not in by_prod:
+                by_prod[pid] = {
+                    "product_id": pid,
+                    "product_name": prod.name if prod else (inv_line.product_name or "Product"),
+                    "product_code": prod.code if prod else None,
+                    "base_unit": inv_line.base_unit,
+                    "remaining_package_quantity": Decimal("0.0000"),
+                    "remaining_quantity": Decimal("0.0000"),
+                    "unit_price": inv_line.unit_price,
+                    "_batches": {},
+                }
+            by_prod[pid]["remaining_package_quantity"] += rem_pkg
+            by_prod[pid]["remaining_quantity"] += rem_base
+
+            if inv_line.batch_number:
+                bkey = inv_line.batch_number.strip().lower()
+                if bkey not in by_prod[pid]["_batches"]:
+                    matched_batch = (
+                        db.query(Batch)
+                        .filter(Batch.product_id == pid, func.lower(Batch.batch_number) == bkey)
+                        .first()
+                    )
+                    by_prod[pid]["_batches"][bkey] = {
+                        "batch_id": matched_batch.id if matched_batch else None,
+                        "batch_number": inv_line.batch_number.strip(),
+                        "expiry_date": matched_batch.expiry_date if matched_batch else inv_line.expiry_date,
+                        "remaining_package_quantity": Decimal("0.0000"),
+                        "remaining_quantity": Decimal("0.0000"),
+                    }
+                by_prod[pid]["_batches"][bkey]["remaining_package_quantity"] += rem_pkg
+                by_prod[pid]["_batches"][bkey]["remaining_quantity"] += rem_base
+
+        result = []
+        for p in sorted(by_prod.values(), key=lambda x: x["product_name"].lower()):
+            batches = list(p.pop("_batches").values())
+            p["batches"] = batches
+            result.append(p)
+        return result
 
     @staticmethod
     def create_return_request(
@@ -234,22 +550,16 @@ class ReturnService:
         current_user: User,
         ip: Optional[str] = None,
     ) -> Dict[str, Any]:
+        if current_user.role == "marketing_manager":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Marketing Managers cannot create return requests.",
+            )
+
         if payload.idempotency_key:
             dup = db.query(ReturnRequest).filter(ReturnRequest.idempotency_key == payload.idempotency_key).first()
             if dup:
                 return ReturnService._enrich_return(dup)
-
-        inv = db.query(Invoice).filter(Invoice.id == payload.invoice_id).with_for_update().first()
-        if not inv:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target invoice not found.")
-
-        ReturnService._check_invoice_scope(db, inv, current_user)
-
-        if inv.status not in ("issued", "partially_credited", "partially_paid"):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Returns can only be requested against issued invoices (current: '{inv.status}').",
-            )
 
         if payload.receiving_warehouse_id:
             if current_user.role != "admin":
@@ -265,7 +575,198 @@ class ReturnService:
         ret_id = uuid.uuid4()
         req_lines: List[ReturnRequestLine] = []
 
+        # ── Mode A: Standalone customer + product request (automatic invoice-line allocation) ──
+        if payload.invoice_id is None:
+            if not payload.customer_type or not payload.customer_id:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="customer_type and customer_id are required when creating a standalone return request.",
+                )
+            ReturnService._validate_customer_access(db, payload.customer_type, payload.customer_id, current_user)
+            allocated_invoice_ids: set[uuid.UUID] = set()
+            # Track in-transaction allocations across lines in the same request
+            in_tx_allocated: Dict[uuid.UUID, Decimal] = {}
+
+            for line_in in payload.lines:
+                if not line_in.product_id:
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        detail="product_id is required on each return line.",
+                    )
+                prod = db.query(Product).filter(Product.id == line_in.product_id, Product.is_active.is_(True)).first()
+                if not prod:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="Product not found or inactive.",
+                    )
+
+                target_batch_num: Optional[str] = None
+                explicit_batch: Optional[Batch] = None
+                if line_in.batch_id:
+                    explicit_batch = db.query(Batch).filter(Batch.id == line_in.batch_id).first()
+                    if not explicit_batch or explicit_batch.product_id != prod.id:
+                        raise HTTPException(
+                            status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="Selected batch does not exist or does not belong to this product.",
+                        )
+                    target_batch_num = explicit_batch.batch_number.strip().lower()
+                elif line_in.batch_number and line_in.batch_number.strip():
+                    target_batch_num = line_in.batch_number.strip().lower()
+
+                candidate_lines = ReturnService._eligible_invoice_lines_query(
+                    db,
+                    current_user,
+                    payload.customer_type,
+                    payload.customer_id,
+                    product_id=prod.id,
+                    for_update=True,
+                ).all()
+
+                if not candidate_lines:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"{prod.name} cannot be returned because no eligible issued sale of this product was found for this customer.",
+                    )
+
+                eligible_entries: List[Tuple[InvoiceLine, Decimal, Decimal]] = []
+                total_rem_pkg = Decimal("0.0000")
+                for inv_line in candidate_lines:
+                    if target_batch_num is not None:
+                        line_bnum = (inv_line.batch_number or "").strip().lower()
+                        if line_bnum != target_batch_num:
+                            continue
+                    factor = (
+                        inv_line.invoiced_quantity / inv_line.invoiced_package_quantity
+                        if inv_line.invoiced_package_quantity > 0
+                        else Decimal("1")
+                    )
+                    already_reserved = ReturnService._line_reserved_quantity(db, inv_line.id) + in_tx_allocated.get(inv_line.id, Decimal("0.0000"))
+                    rem_base = inv_line.invoiced_quantity - inv_line.credited_quantity - already_reserved
+                    if rem_base > Decimal("0.0001"):
+                        rem_pkg = (rem_base / factor).quantize(Decimal("0.0001"))
+                        eligible_entries.append((inv_line, factor, rem_base))
+                        total_rem_pkg += rem_pkg
+
+                if not eligible_entries:
+                    if target_batch_num is not None:
+                        raise HTTPException(
+                            status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=f"Batch '{explicit_batch.batch_number if explicit_batch else line_in.batch_number}' for '{prod.name}' was not sold to this customer or has no remaining returnable quantity.",
+                        )
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"{prod.name} cannot be returned because no eligible issued sale of this product was found for this customer.",
+                    )
+
+                req_pkg_remaining = line_in.requested_package_quantity
+                if req_pkg_remaining > total_rem_pkg + Decimal("0.0001"):
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"Requested quantity ({req_pkg_remaining}) for '{prod.name}' exceeds remaining returnable quantity ({total_rem_pkg}).",
+                    )
+
+                for inv_line, factor, rem_base in eligible_entries:
+                    if req_pkg_remaining <= Decimal("0.0000"):
+                        break
+                    rem_pkg_line = (rem_base / factor).quantize(Decimal("0.0001"))
+                    alloc_pkg = min(req_pkg_remaining, rem_pkg_line)
+                    alloc_base = min(rem_base, (alloc_pkg * factor).quantize(Decimal("0.0001")))
+                    if alloc_pkg <= Decimal("0.0000") or alloc_base <= Decimal("0.0000"):
+                        continue
+
+                    matched_batch = explicit_batch
+                    if not matched_batch and inv_line.batch_number:
+                        matched_batch = (
+                            db.query(Batch)
+                            .filter(
+                                Batch.product_id == prod.id,
+                                func.lower(Batch.batch_number) == inv_line.batch_number.strip().lower(),
+                            )
+                            .first()
+                        )
+
+                    req_lines.append(
+                        ReturnRequestLine(
+                            id=uuid.uuid4(),
+                            return_request_id=ret_id,
+                            invoice_line_id=inv_line.id,
+                            product_id=prod.id,
+                            batch_id=matched_batch.id if matched_batch else None,
+                            original_batch_number=inv_line.batch_number or (matched_batch.batch_number if matched_batch else None),
+                            requested_package_quantity=alloc_pkg,
+                            requested_quantity=alloc_base,
+                            base_unit=inv_line.base_unit,
+                            unit_price=inv_line.unit_price,
+                            reason=line_in.reason or payload.reason,
+                            created_at=now,
+                        )
+                    )
+                    in_tx_allocated[inv_line.id] = in_tx_allocated.get(inv_line.id, Decimal("0.0000")) + alloc_base
+                    allocated_invoice_ids.add(inv_line.invoice_id)
+                    req_pkg_remaining -= alloc_pkg
+
+            ret = ReturnRequest(
+                id=ret_id,
+                return_number=_next_return_number(db),
+                invoice_id=next(iter(allocated_invoice_ids)) if len(allocated_invoice_ids) == 1 else None,
+                distributor_id=payload.customer_id if payload.customer_type == "distributor" else None,
+                hco_id=payload.customer_id if payload.customer_type == "hco" else None,
+                receiving_warehouse_id=payload.receiving_warehouse_id,
+                status="pending",
+                request_status="submitted",
+                receiving_status="not_received",
+                inspection_status="not_started",
+                financial_status="pending",
+                reason=payload.reason.strip(),
+                notes=payload.notes.strip() if payload.notes else None,
+                requested_by_id=current_user.id,
+                idempotency_key=payload.idempotency_key,
+                created_at=now,
+                updated_at=now,
+            )
+            db.add(ret)
+            for rl in req_lines:
+                db.add(rl)
+            db.flush()
+
+            log_action(
+                db=db,
+                action="RETURN_REQUEST_CREATED",
+                actor_id=current_user.id,
+                target_type="return_request",
+                target_id=str(ret.id),
+                new_value={
+                    "return_number": ret.return_number,
+                    "customer_type": payload.customer_type,
+                    "customer_id": str(payload.customer_id),
+                    "allocated_invoice_ids": [str(iid) for iid in sorted(allocated_invoice_ids, key=str)],
+                    "lines_count": len(req_lines),
+                },
+                ip_address=ip,
+            )
+            db.commit()
+            db.refresh(ret)
+            return ReturnService._enrich_return(ret)
+
+        # ── Mode B: Legacy invoice-linked request (backward-compatible) ──
+        inv = db.query(Invoice).filter(Invoice.id == payload.invoice_id).with_for_update().first()
+        if not inv:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target invoice not found.")
+
+        ReturnService._check_invoice_scope(db, inv, current_user)
+
+        if inv.status not in ("issued", "partially_credited", "partially_paid"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Returns can only be requested against issued invoices (current: '{inv.status}').",
+            )
+
         for line_in in payload.lines:
+            if not line_in.invoice_line_id:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="invoice_line_id is required when invoice_id is specified.",
+                )
             inv_line = (
                 db.query(InvoiceLine)
                 .filter(InvoiceLine.id == line_in.invoice_line_id, InvoiceLine.invoice_id == inv.id)
@@ -289,19 +790,9 @@ class ReturnService:
                 else Decimal("1")
             )
             req_base_qty = (line_in.requested_package_quantity * factor).quantize(Decimal("0.0001"))
+            already_requested = ReturnService._line_reserved_quantity(db, inv_line.id)
 
-            # Sum existing open/approved return requests for this invoice line
-            already_requested = (
-                db.query(func.coalesce(func.sum(ReturnRequestLine.requested_quantity), Decimal("0.0000")))
-                .join(ReturnRequest, ReturnRequestLine.return_request_id == ReturnRequest.id)
-                .filter(
-                    ReturnRequestLine.invoice_line_id == inv_line.id,
-                    ReturnRequest.status.notin_(["rejected", "cancelled"]),
-                )
-                .scalar()
-            ) or Decimal("0.0000")
-
-            remaining_returnable = inv_line.invoiced_quantity - inv_line.credited_quantity - Decimal(str(already_requested))
+            remaining_returnable = inv_line.invoiced_quantity - inv_line.credited_quantity - already_requested
             if req_base_qty > remaining_returnable + Decimal("0.0001"):
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
@@ -341,6 +832,7 @@ class ReturnService:
             return_number=_next_return_number(db),
             invoice_id=inv.id,
             distributor_id=inv.distributor_id,
+            hco_id=inv.hco_id,
             receiving_warehouse_id=payload.receiving_warehouse_id,
             status="pending",
             request_status="submitted",
@@ -402,10 +894,12 @@ class ReturnService:
         Physically receive returned goods into a warehouse's QUARANTINE stock.
         Does NOT add to saleable StockBalance.quantity until inspected & released.
         """
-        if actor.role != "admin":
+        from app.services.org_scope import has_effective_permission
+
+        if not has_effective_permission(db, actor, "can_approve_invoices"):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="Only Administrators can receive returned goods into a warehouse.",
+                detail="You do not have permission to receive returned goods into a warehouse.",
             )
 
         if payload.idempotency_key:
@@ -501,6 +995,7 @@ class ReturnService:
                         product_id=req_line.product_id,
                         batch_number=line_in.batch_number.strip(),
                         expiry_date=line_in.expiry_date,
+                        actor=actor,
                     )
                     resolved_batch_id = new_batch.id
             elif req_line.batch_id:
@@ -730,11 +1225,11 @@ class ReturnService:
             rcpt_line.inspected_at = now
             rcpt_line.inspection_notes = item.inspection_notes
 
-            if item.saleable_quantity == rcpt_line.received_quantity:
+            if abs(item.saleable_quantity - rcpt_line.received_quantity) <= Decimal("0.0001"):
                 rcpt_line.inspection_status = "saleable"
-            elif item.damaged_quantity == rcpt_line.received_quantity:
+            elif abs(item.damaged_quantity - rcpt_line.received_quantity) <= Decimal("0.0001"):
                 rcpt_line.inspection_status = "damaged"
-            elif item.quarantine_quantity == rcpt_line.received_quantity:
+            elif abs(item.quarantine_quantity - rcpt_line.received_quantity) <= Decimal("0.0001"):
                 rcpt_line.inspection_status = "quarantine"
             else:
                 rcpt_line.inspection_status = "partial"
@@ -749,8 +1244,11 @@ class ReturnService:
         elif any_quarantine:
             ret.inspection_status = "in_quarantine"
 
-        if ret.status not in ("approved", "rejected") and all_received_inspected:
-            ret.status = "inspected"
+        if ret.status not in ("approved", "rejected"):
+            if all_received_inspected:
+                ret.status = "inspected"
+            elif ret.status == "inspected" and any_quarantine:
+                ret.status = "received" if ret.receiving_status == "received" else "partially_received"
         ret.updated_at = now
 
         log_action(
@@ -759,7 +1257,7 @@ class ReturnService:
             actor_id=actor.id,
             target_type="return_request",
             target_id=str(ret.id),
-            new_value={"status": ret.status},
+            new_value={"status": ret.status, "inspection_status": ret.inspection_status},
             ip_address=ip,
         )
         db.commit()
@@ -799,7 +1297,7 @@ class ReturnService:
             )
 
         override_map = {item.return_request_line_id: item for item in (payload.lines or [])}
-        cn_lines: List[CreditNoteLineCreate] = []
+        cn_lines_by_inv: Dict[uuid.UUID, List[CreditNoteLineCreate]] = {}
         for rl in ret.lines:
             if rl.received_quantity <= Decimal("0.0000"):
                 raise HTTPException(
@@ -820,7 +1318,8 @@ class ReturnService:
                     detail=f"Approved credit quantity ({pkg_qty}) cannot exceed physically received quantity ({max_recv_pkg}).",
                 )
             base_credited = (pkg_qty * factor).quantize(Decimal("0.0001"))
-            cn_lines.append(
+            target_inv_id = rl.invoice_line.invoice_id if rl.invoice_line else ret.invoice_id
+            cn_lines_by_inv.setdefault(target_inv_id, []).append(
                 CreditNoteLineCreate(
                     invoice_line_id=rl.invoice_line_id,
                     credited_package_quantity=pkg_qty,
@@ -829,25 +1328,35 @@ class ReturnService:
             )
             rl.credited_quantity = base_credited
 
-        cn_payload = CreditNoteCreate(
-            invoice_id=ret.invoice_id,
-            issue_date=payload.issue_date,
-            reason=ret.reason,
-            notes=payload.notes or ret.notes,
-            idempotency_key=payload.idempotency_key or f"ret-cn-{ret.id}",
-            lines=cn_lines,
-        )
         try:
-            cn_dict = InvoiceService.create_credit_note(
-                db=db, payload=cn_payload, current_user=actor, commit=False
-            )
-            if cn_dict.get("status") == "pending":
-                cn_dict = InvoiceService.approve_credit_note(
-                    db=db, credit_note_id=cn_dict["id"], current_user=actor, commit=False
+            created_cns: List[Dict[str, Any]] = []
+            multi_inv = len(cn_lines_by_inv) > 1
+            for inv_id, inv_cn_lines in cn_lines_by_inv.items():
+                idem = (
+                    f"{payload.idempotency_key}-{inv_id}" if (multi_inv and payload.idempotency_key)
+                    else f"ret-cn-{ret.id}-{inv_id}" if multi_inv
+                    else (payload.idempotency_key or f"ret-cn-{ret.id}")
                 )
+                cn_payload = CreditNoteCreate(
+                    invoice_id=inv_id,
+                    issue_date=payload.issue_date,
+                    reason=ret.reason,
+                    notes=payload.notes or ret.notes,
+                    idempotency_key=idem,
+                    lines=inv_cn_lines,
+                )
+                cn_dict = InvoiceService.create_credit_note(
+                    db=db, payload=cn_payload, current_user=actor, commit=False
+                )
+                if cn_dict.get("status") == "pending":
+                    cn_dict = InvoiceService.approve_credit_note(
+                        db=db, credit_note_id=cn_dict["id"], current_user=actor, commit=False
+                    )
+                created_cns.append(cn_dict)
 
+            primary_cn = created_cns[0]
             now = datetime.now(timezone.utc)
-            ret.credit_note_id = cn_dict["id"]
+            ret.credit_note_id = primary_cn["id"]
             ret.status = "approved"
             ret.financial_status = "approved"
             ret.request_status = "closed"
@@ -861,7 +1370,11 @@ class ReturnService:
                 actor_id=actor.id,
                 target_type="return_request",
                 target_id=str(ret.id),
-                new_value={"credit_note_id": str(cn_dict["id"]), "credit_note_number": cn_dict["credit_note_number"]},
+                new_value={
+                    "credit_note_id": str(primary_cn["id"]),
+                    "credit_note_number": primary_cn["credit_note_number"],
+                    "credit_note_ids": [str(c["id"]) for c in created_cns],
+                },
                 ip_address=ip,
             )
             from app.services.notification_service import NotificationService
@@ -869,8 +1382,8 @@ class ReturnService:
                 db, [ret.requested_by_id], "returns",
                 title=f"Physical Return Credited: {ret.return_number}",
                 title_ar=f"تم اعتماد المرتجع المادي: {ret.return_number}",
-                message=f"Return {ret.return_number} approved with credit note {cn_dict['credit_note_number']}.",
-                message_ar=f"تم اعتماد المرتجع {ret.return_number} بإشعار خصم {cn_dict['credit_note_number']}.",
+                message=f"Return {ret.return_number} approved with credit note {primary_cn['credit_note_number']}.",
+                message_ar=f"تم اعتماد المرتجع {ret.return_number} بإشعار خصم {primary_cn['credit_note_number']}.",
                 entity_type="return_request", entity_id=str(ret.id), action_page="Returns",
                 event_key=f"ret-approved-{ret.id}",
             )
@@ -925,3 +1438,53 @@ class ReturnService:
         db.commit()
         db.refresh(ret)
         return ReturnService._enrich_return(ret)
+
+    @staticmethod
+    def get_expired_returns_count(db: Session, current_user: User) -> Dict[str, int]:
+        """
+        Count distinct return requests in the user's scope that have at least one
+        recorded receipt line whose batch expiry_date was on or before its recorded receipt date.
+        """
+        if current_user.role == "marketing_manager":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Marketing Managers cannot access customer return requests.",
+            )
+        q = (
+            db.query(func.count(func.distinct(ReturnRequest.id)))
+            .join(ReturnReceipt, ReturnReceipt.return_request_id == ReturnRequest.id)
+            .join(ReturnReceiptLine, ReturnReceiptLine.receipt_id == ReturnReceipt.id)
+            .join(Batch, ReturnReceiptLine.batch_id == Batch.id)
+            .filter(
+                ReturnReceiptLine.batch_id.isnot(None),
+                Batch.expiry_date.isnot(None),
+                Batch.expiry_date <= ReturnReceipt.received_date,
+            )
+        )
+        scope_filter = ReturnService._scope_filter(db, current_user)
+        if scope_filter is not None:
+            q = q.filter(scope_filter)
+        count = q.scalar() or 0
+        return {"expired_returns_count": int(count)}
+
+    @staticmethod
+    def get_returns_summary(db: Session, current_user: User) -> Dict[str, int]:
+        if current_user.role == "marketing_manager":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Marketing Managers cannot access customer return requests.",
+            )
+        q = db.query(ReturnRequest)
+        scope_filter = ReturnService._scope_filter(db, current_user)
+        if scope_filter is not None:
+            q = q.filter(scope_filter)
+        total_count = q.count()
+        open_count = q.filter(
+            ReturnRequest.status.in_(["pending", "partially_received", "received", "inspected"])
+        ).count()
+        expired_count = ReturnService.get_expired_returns_count(db, current_user)["expired_returns_count"]
+        return {
+            "total_count": int(total_count),
+            "open_count": int(open_count),
+            "expired_returns_count": int(expired_count),
+        }

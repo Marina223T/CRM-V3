@@ -218,7 +218,7 @@ export function RepAllocationModal({
             </option>
             {reps.map((r) => (
               <option key={r.id} value={r.id}>
-                {r.name}{r.businessUnit ? ` (${r.businessUnit})` : ''}
+                {r.name}{r.region ? ` (${r.region})` : ''}
               </option>
             ))}
           </select>

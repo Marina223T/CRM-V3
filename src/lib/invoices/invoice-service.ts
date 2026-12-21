@@ -330,6 +330,16 @@ export const invoiceApi = {
     return request<CreditNoteListResponse>(`/invoices/credit-notes${qs ? `?${qs}` : ''}`)
   },
 
+  getCreditNotesSummary: () =>
+    request<{
+      total_count: number
+      pending_count: number
+      approved_count: number
+      rejected_count: number
+      voided_count: number
+      total_credited_amount: string | number
+    }>('/invoices/credit-notes/summary'),
+
   getCreditNote: (id: string) => request<CreditNoteRecord>(`/invoices/credit-notes/${id}`),
 
   createCreditNote: (payload: CreditNoteCreatePayload) =>
@@ -359,4 +369,46 @@ export const invoiceApi = {
 
   getReceivablesAging: () =>
     request<InvoiceAgingSummary>('/invoices/analytics/receivables'),
+
+  downloadConfirmedExport: async (): Promise<{ count: number }> => {
+    const csrf = getCsrfToken()
+    const headers: Record<string, string> = {}
+    if (csrf) headers['X-CSRF-Token'] = csrf
+
+    const res = await fetch(`${API_BASE}/invoices/export`, {
+      credentials: 'include',
+      headers,
+    })
+
+    if (!res.ok) {
+      let detail = ''
+      try {
+        const err = await res.json()
+        if (err && typeof err.detail === 'string') {
+          detail = err.detail
+        }
+      } catch {
+        // Ignore JSON parse errors
+      }
+      const message =
+        res.status === 403
+          ? "You don't have permission to export data."
+          : detail || `Export failed with HTTP ${res.status}`
+      const error = new Error(message) as Error & { status?: number }
+      error.status = res.status
+      throw error
+    }
+
+    const exportedCount = Number(res.headers.get('X-Exported-Count') || '0')
+    const blob = await res.blob()
+    const url = window.URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `Navigen_Confirmed_Invoices_${new Date().toISOString().slice(0, 10)}.xlsx`
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    window.URL.revokeObjectURL(url)
+    return { count: exportedCount }
+  },
 }

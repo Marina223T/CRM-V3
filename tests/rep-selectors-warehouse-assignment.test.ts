@@ -94,7 +94,6 @@ test('fetchEligibleUsers calls /ocr/employees for non-admin roles and surfaces e
     assert.ok(calledUrl.endsWith('/ocr/employees'))
     assert.equal(users.length, 1)
     assert.equal(users[0].name, 'Territory Rep')
-    assert.equal(users[0].businessUnit, 'BU-1')
 
     globalThis.fetch = (async () =>
       new Response(JSON.stringify({ detail: 'Forbidden' }), {

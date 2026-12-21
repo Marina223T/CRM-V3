@@ -25,10 +25,12 @@ import { formatCurrency, formatDate } from '@/lib/format'
 import {
   fetchBudgetsOverview,
   apiVoidBudgetExpense,
+  apiReallocateBudget,
   type ApiBudgetOverview,
 } from '@/lib/budgets/budgets-service'
+import { targetsApi } from '@/lib/targets/targets-service'
 import { useLiveRefresh } from '@/lib/hooks/use-live-resource'
-import { showErrorToast } from '@/lib/feedback/mutation-feedback'
+import { emitDataChanged, showErrorToast } from '@/lib/feedback/mutation-feedback'
 import type { ExpenseRecord } from '@/types/domain'
 import { CreateBudgetDrawer } from './components/CreateBudgetDrawer'
 import { RecordExpenseDrawer } from './components/RecordExpenseDrawer'
@@ -43,7 +45,7 @@ export default function BudgetsPage({
   currentUserName = 'Alex Morgan',
 }: BudgetsPageProps) {
   const { lang } = useT()
-  const isManager = role === 'admin' || role === 'business_unit_manager'
+  const isManager = role === 'admin' || role === 'business_unit_manager' || role === 'first_line_manager'
 
   const [overview, setOverview] = useState<ApiBudgetOverview | null>(null)
 
@@ -78,14 +80,18 @@ export default function BudgetsPage({
         id: b.id,
         name: b.name,
         category: b.category,
-        type: (b.scope_type === 'rep' ? 'employee' : b.scope_type === 'territory' ? 'territory' : b.scope_type === 'business_unit' ? 'activity' : 'company') as 'employee' | 'territory' | 'activity' | 'company',
-        targetEntity: b.scope_id || 'Company',
+        type: (b.scope_type === 'rep' ? 'employee' : b.scope_type === 'territory' ? 'territory' : b.scope_type === 'bum' ? 'activity' : 'company') as 'employee' | 'territory' | 'activity' | 'company',
+        targetEntity: b.scope_name || b.scope_id || 'Company',
+        scopeId: b.scope_id || '',
         allocatedAmount: Number(b.amount_allocated),
+        allocatedToChildren: Number(b.allocated_to_children || 0),
+        unallocatedAmount: Number(b.unallocated_amount ?? b.remaining_amount),
         spent: Number(b.spent_amount),
         remaining: Number(b.remaining_amount),
         pctUsed: Number(b.pct_used),
         period: `${b.period_start} – ${b.period_end}`,
-        notes: undefined as string | undefined,
+        notes: b.notes || undefined,
+        parentBudgetId: b.parent_budget_id || undefined,
         status: b.status,
       })),
     [overview]
@@ -111,10 +117,73 @@ export default function BudgetsPage({
     [overview]
   )
 
-  const [activeTab, setActiveTab] = useState<'allocation' | 'expenses' | 'reports'>('allocation')
+  const [activeTab, setActiveTab] = useState<'allocation' | 'expenses' | 'history' | 'reports'>('allocation')
   const [createBudgetOpen, setCreateBudgetOpen] = useState(false)
   const [recordExpenseOpen, setRecordExpenseOpen] = useState(false)
   const [toastMessage, setToastMessage] = useState<string | null>(null)
+
+  // Reallocation modal state
+  const [reallocSourceBudget, setReallocSourceBudget] = useState<(typeof budgets)[number] | null>(null)
+  const [reallocRecipientId, setReallocRecipientId] = useState('')
+  const [reallocAmount, setReallocAmount] = useState('')
+  const [reallocNotes, setReallocNotes] = useState('')
+  const [reallocError, setReallocError] = useState<string | null>(null)
+  const [reallocSaving, setReallocSaving] = useState(false)
+  const [eligibleRecipients, setEligibleRecipients] = useState<Array<{ id: string; name: string }>>([])
+
+  const openReallocateModal = (b: (typeof budgets)[number]) => {
+    setReallocSourceBudget(b)
+    setReallocRecipientId('')
+    setReallocAmount('')
+    setReallocNotes('')
+    setReallocError(null)
+    targetsApi
+      .getScopeOptions()
+      .then((opts) => {
+        const list = [...(opts.flms || []), ...(opts.reps || [])].filter((u) => u.id !== b.scopeId)
+        setEligibleRecipients(list.map((u) => ({ id: u.id, name: u.name })))
+      })
+      .catch(() => {})
+  }
+
+  const handleConfirmReallocate = async () => {
+    if (!reallocSourceBudget) return
+    setReallocError(null)
+    const amt = parseFloat(reallocAmount)
+    if (!reallocRecipientId) {
+      setReallocError(lang === 'ar' ? 'يرجى اختيار الموظف المستلم' : 'Please select a recipient employee.')
+      return
+    }
+    if (isNaN(amt) || amt <= 0) {
+      setReallocError(lang === 'ar' ? 'المبلغ يجب أن يكون أكبر من صفر' : 'Reallocation amount must be greater than zero.')
+      return
+    }
+    if (amt > reallocSourceBudget.remaining) {
+      setReallocError(
+        lang === 'ar'
+          ? `لا يمكن إعادة تخصيص ${amt}. المتاح غير المنصرف هو ${reallocSourceBudget.remaining} فقط.`
+          : `Cannot reallocate ${amt}. Only ${reallocSourceBudget.remaining} is unspent and available.`,
+      )
+      return
+    }
+    setReallocSaving(true)
+    try {
+      await apiReallocateBudget({
+        source_budget_id: reallocSourceBudget.id,
+        recipient_user_id: reallocRecipientId,
+        amount: amt,
+        notes: reallocNotes.trim() || undefined,
+      })
+      await loadOverview()
+      emitDataChanged('budgets', 'dashboard')
+      setReallocSourceBudget(null)
+      notify(lang === 'ar' ? 'تمت إعادة توزيع الرصيد المتاح بنجاح' : 'Available budget reallocated successfully')
+    } catch (err) {
+      setReallocError((err as Error).message)
+    } finally {
+      setReallocSaving(false)
+    }
+  }
 
   // Rejection modal state
   const [rejectExpenseId, setRejectExpenseId] = useState<string | null>(null)
@@ -132,7 +201,9 @@ export default function BudgetsPage({
   // Dashboard Aggregates
   const metrics = useMemo(
     () => ({
-      totalAllocated: Number(overview?.total_allocated || 0),
+      totalAllocated: Number(overview?.total_assigned ?? overview?.total_allocated ?? 0),
+      totalAllocatedToTeam: Number(overview?.total_allocated_to_team ?? 0),
+      unallocatedAmount: Number(overview?.unallocated_amount ?? 0),
       totalSpent: Number(overview?.total_spent || 0),
       remainingBudget: Number(overview?.total_remaining || 0),
       utilizationPct: Number(overview?.pct_used || 0),
@@ -236,7 +307,8 @@ export default function BudgetsPage({
             {formatCurrency(metrics.totalAllocated, 'EGP', lang)}
           </div>
           <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
-            {budgets.length} {lang === 'ar' ? 'ميزانيات معتمدة' : 'approved budgets'}
+            {budgets.length} {lang === 'ar' ? 'ميزانيات معتمدة' : 'budgets'}
+            {isManager && ` · ${lang === 'ar' ? 'موزع:' : 'Allocated:'} ${formatCurrency(metrics.totalAllocatedToTeam, 'EGP', lang)} · ${lang === 'ar' ? 'غير موزع:' : 'Unallocated:'} ${formatCurrency(metrics.unallocatedAmount, 'EGP', lang)}`}
           </span>
         </div>
 
@@ -375,6 +447,27 @@ export default function BudgetsPage({
 
         <button
           type="button"
+          onClick={() => setActiveTab('history')}
+          style={{
+            padding: '8px 16px',
+            borderRadius: '20px',
+            border: activeTab === 'history' ? '1px solid #0284c7' : '1px solid var(--border-soft)',
+            background: activeTab === 'history' ? 'rgba(2, 132, 199, 0.1)' : 'var(--surface)',
+            color: activeTab === 'history' ? '#0284c7' : 'var(--muted-text)',
+            fontWeight: 600,
+            fontSize: '13px',
+            cursor: 'pointer',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '6px',
+          }}
+        >
+          <TrendingUp size={15} />
+          {lang === 'ar' ? 'سجل التخصيصات' : 'Allocation History'} ({overview?.allocations_history?.length ?? 0})
+        </button>
+
+        <button
+          type="button"
           onClick={() => setActiveTab('reports')}
           style={{
             padding: '8px 16px',
@@ -403,19 +496,9 @@ export default function BudgetsPage({
           ) : (
             <div className="collection-list">
               {budgets.map((b) => {
-              // Calculate spending for this specific budget
-              const spent = expenses
-                .filter((e) => {
-                  if (e.status !== 'Approved') return false
-                  if (b.type === 'employee') return e.employeeName.toLowerCase() === b.targetEntity.toLowerCase()
-                  if (b.type === 'territory') return e.territory.toLowerCase() === b.targetEntity.toLowerCase()
-                  if (b.type === 'activity') return e.category.toLowerCase().includes('promotional')
-                  return true
-                })
-                .reduce((sum, e) => sum + e.amount, 0)
-
-              const pct = b.allocatedAmount > 0 ? Math.round((spent / b.allocatedAmount) * 100) : 0
-              const isOver = pct > 100
+              const spent = b.spent
+              const pct = b.pctUsed
+              const isOver = spent > b.allocatedAmount
 
               return (
                 <div
@@ -480,6 +563,18 @@ export default function BudgetsPage({
                       &ldquo;{b.notes}&rdquo;
                     </div>
                   )}
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginTop: '4px' }}>
+                    <span style={{ fontSize: '12px', color: 'var(--muted-text)' }}>
+                      {lang === 'ar' ? 'المتاح:' : 'Available:'} <strong>{formatCurrency(b.remaining, 'EGP', lang)}</strong>
+                      {b.type !== 'employee' && ` · ${lang === 'ar' ? 'غير موزع:' : 'Unallocated:'} ${formatCurrency(b.unallocatedAmount, 'EGP', lang)}`}
+                    </span>
+                    {isManager && b.type === 'employee' && b.remaining > 0 && (
+                      <Button variant="secondary" onClick={() => openReallocateModal(b)} style={{ padding: '4px 10px', fontSize: '12px' }}>
+                        {lang === 'ar' ? 'إعادة توزيع المتاح' : 'Reallocate Available'}
+                      </Button>
+                    )}
+                  </div>
                 </div>
               )
             })}
@@ -604,7 +699,37 @@ export default function BudgetsPage({
         </div>
       )}
 
-      {/* TAB 3: BUDGET REPORTS */}
+      {/* TAB 3: ALLOCATION & REALLOCATION HISTORY */}
+      {activeTab === 'history' && (
+        <div style={{ marginTop: '16px' }}>
+          {(overview?.allocations_history?.length ?? 0) === 0 ? (
+            <EmptyState message={lang === 'ar' ? 'لا يوجد سجل تخصيصات حتى الآن.' : 'No allocation or reallocation history yet.'} />
+          ) : (
+            <div className="collection-list">
+              {(overview?.allocations_history || []).map((a) => (
+                <div key={a.id} className="collection-item" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <StatusPill status={a.action_type === 'reallocate' ? 'Reallocated' : 'Allocated'} />
+                      <strong style={{ fontSize: '14px' }}>{formatCurrency(Number(a.amount), 'EGP', lang)}</strong>
+                    </div>
+                    <div style={{ fontSize: '12px', color: 'var(--muted-text)', marginTop: '4px' }}>
+                      {lang === 'ar' ? 'من:' : 'From:'} {a.source_user_name || a.source_budget_name || 'Parent Budget'} →{' '}
+                      {lang === 'ar' ? 'إلى:' : 'To:'} {a.recipient_user_name || a.target_budget_name || 'Employee'}
+                    </div>
+                  </div>
+                  <div style={{ textAlign: 'end', fontSize: '12px', color: 'var(--muted-text)' }}>
+                    <div>{formatDate(a.created_at, lang)}</div>
+                    {a.actor_name && <div>{lang === 'ar' ? 'بواسطة:' : 'By:'} {a.actor_name}</div>}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 4: BUDGET REPORTS */}
       {activeTab === 'reports' && (
         <div style={{ marginTop: '16px', display: 'flex', flexDirection: 'column', gap: '18px' }}>
           {/* Spending by Category & Territory Grids */}
@@ -744,6 +869,8 @@ export default function BudgetsPage({
       <CreateBudgetDrawer
         isOpen={createBudgetOpen}
         onClose={() => setCreateBudgetOpen(false)}
+        role={role}
+        availableParentBudgets={overview?.budgets || []}
         onSaved={() => {
           void loadOverview()
         }}
@@ -794,6 +921,62 @@ export default function BudgetsPage({
             </Button>
             <Button variant="primary" onClick={handleConfirmReject}>
               {lang === 'ar' ? 'تأكيد الرفض' : 'Confirm Reject'}
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Reallocate Budget Modal */}
+      <Modal isOpen={Boolean(reallocSourceBudget)} onClose={() => setReallocSourceBudget(null)}>
+        <div style={{ padding: '24px' }}>
+          <h3 style={{ margin: '0 0 10px', fontSize: '16px' }}>
+            {lang === 'ar' ? 'إعادة توزيع الرصيد المتاح' : 'Reallocate Available Budget'}
+          </h3>
+          {reallocSourceBudget && (
+            <div style={{ fontSize: '12px', color: 'var(--muted-text)', marginBottom: '12px' }}>
+              {lang === 'ar' ? 'المصدر:' : 'Source:'} <strong>{reallocSourceBudget.targetEntity}</strong> ·{' '}
+              {lang === 'ar' ? 'المخصص:' : 'Allocated:'} {formatCurrency(reallocSourceBudget.allocatedAmount, 'EGP', lang)} ·{' '}
+              {lang === 'ar' ? 'المنصرف:' : 'Spent:'} {formatCurrency(reallocSourceBudget.spent, 'EGP', lang)} ·{' '}
+              {lang === 'ar' ? 'المتاح:' : 'Available:'} <strong>{formatCurrency(reallocSourceBudget.remaining, 'EGP', lang)}</strong>
+            </div>
+          )}
+          {reallocError && <FieldError message={reallocError} />}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '10px' }}>
+            <select
+              value={reallocRecipientId}
+              onChange={(e) => setReallocRecipientId(e.target.value)}
+              style={{ width: '100%', padding: '8px 10px', borderRadius: '8px', border: '1px solid var(--border-soft)' }}
+            >
+              <option value="">{lang === 'ar' ? '— اختر الموظف المستلم —' : '— Select recipient employee —'}</option>
+              {eligibleRecipients.map((emp) => (
+                <option key={emp.id} value={emp.id}>
+                  {emp.name}
+                </option>
+              ))}
+            </select>
+            <input
+              type="number"
+              step="0.01"
+              min="0.01"
+              value={reallocAmount}
+              onChange={(e) => setReallocAmount(e.target.value)}
+              placeholder={lang === 'ar' ? `المبلغ (الحد الأقصى ${reallocSourceBudget?.remaining ?? 0})` : `Amount (max ${reallocSourceBudget?.remaining ?? 0})`}
+              style={{ width: '100%', padding: '8px 10px', borderRadius: '8px', border: '1px solid var(--border-soft)' }}
+            />
+            <input
+              type="text"
+              value={reallocNotes}
+              onChange={(e) => setReallocNotes(e.target.value)}
+              placeholder={lang === 'ar' ? 'ملاحظات (اختياري)' : 'Notes (optional)'}
+              style={{ width: '100%', padding: '8px 10px', borderRadius: '8px', border: '1px solid var(--border-soft)' }}
+            />
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '16px' }}>
+            <Button variant="secondary" onClick={() => setReallocSourceBudget(null)} disabled={reallocSaving}>
+              {lang === 'ar' ? 'إلغاء' : 'Cancel'}
+            </Button>
+            <Button variant="primary" onClick={handleConfirmReallocate} loading={reallocSaving}>
+              {lang === 'ar' ? 'تأكيد إعادة التوزيع' : 'Confirm Reallocation'}
             </Button>
           </div>
         </div>

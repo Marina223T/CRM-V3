@@ -10,7 +10,7 @@
     "lint": "node scripts/lint-baseline.mjs",
     "lint:raw": "eslint src",
     "prebuild": "pnpm run lint",
-    "test": "node --loader ./tests/loader.mjs --experimental-strip-types --test tests/ocr-inbox-polling.test.ts tests/ocr-review-ui.test.ts tests/ocr-review-customer-and-lines.test.ts tests/record-form-drawer.test.ts tests/product-catalog-ui.test.ts tests/returns-ui.test.ts tests/rep-selectors-warehouse-assignment.test.ts tests/auth-notifications-polling.test.ts tests/marketing-dashboard.test.ts tests/performance-analytics-ui.test.ts tests/rep-stock-allocation.test.ts tests/stock-count-form.test.ts tests/stock-movement-ui.test.ts tests/visit-plan-ui.test.ts tests/warehouse-profile-stock.test.ts"
+    "test": "node --loader ./tests/loader.mjs --experimental-strip-types --test tests/ocr-inbox-polling.test.ts tests/ocr-review-ui.test.ts tests/ocr-review-customer-and-lines.test.ts tests/record-form-drawer.test.ts tests/product-catalog-ui.test.ts tests/returns-ui.test.ts tests/rep-selectors-warehouse-assignment.test.ts tests/auth-notifications-polling.test.ts tests/invite-acceptance.test.ts tests/bum-dashboard.test.ts tests/admin-permissions-and-bum-profile.test.ts tests/marketing-dashboard.test.ts tests/performance-analytics-ui.test.ts tests/rep-stock-allocation.test.ts tests/stock-count-form.test.ts tests/stock-movement-ui.test.ts tests/visit-plan-ui.test.ts tests/warehouse-profile-stock.test.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.5.0",

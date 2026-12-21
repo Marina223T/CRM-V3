@@ -58,6 +58,7 @@ from __future__ import annotations
 import threading
 import time
 import uuid
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
@@ -67,7 +68,7 @@ _CAIRO_TZ = ZoneInfo("Africa/Cairo")
 _IDEMPOTENCY_LOCK = threading.Lock()
 _IDEMPOTENCY_CACHE: Dict[Tuple[str, str], Tuple[uuid.UUID, float]] = {}
 _IDEMPOTENCY_TTL_SECONDS = 300.0
-_UUID_SCOPE_TYPES = {"rep", "flm_team", "territory", "distributor"}
+_UUID_SCOPE_TYPES = {"rep", "flm_team", "bum", "territory", "distributor"}
 
 
 def _safe_uuid(value: Optional[str]) -> Optional[uuid.UUID]:
@@ -82,7 +83,7 @@ def _safe_uuid(value: Optional[str]) -> Optional[uuid.UUID]:
 from sqlalchemy import func, select, and_, or_, text
 from sqlalchemy.orm import Session
 
-from app.models.target import Target, TargetAuditLog
+from app.models.target import Target, TargetAuditLog, TargetManualAchievement
 from app.models.user import User
 from app.models.sell_in import SellInOrder, SellInOrderLine, SellInDispatch, SellInDispatchLine
 from app.models.sell_out import SellOutTransaction, SellOutLine, Distributor
@@ -122,16 +123,6 @@ def _get_subordinate_rep_ids(db: Session, manager_id: uuid.UUID) -> List[uuid.UU
     return list(rows)
 
 
-def _get_bu_rep_ids(db: Session, business_unit: str) -> List[uuid.UUID]:
-    """Return UUIDs of all reps belonging to a business unit."""
-    rows = db.execute(
-        select(User.id).where(
-            and_(User.business_unit == business_unit, User.role == "rep")
-        )
-    ).scalars().all()
-    return list(rows)
-
-
 def _resolve_scope_rep_ids(db: Session, target: Target) -> Optional[List[uuid.UUID]]:
     """
     Returns a list of rep UUIDs when the scope can be narrowed to reps.
@@ -149,8 +140,14 @@ def _resolve_scope_rep_ids(db: Session, target: Target) -> Optional[List[uuid.UU
     if st == "flm_team":
         uid = _safe_uuid(sid)
         return _get_subordinate_rep_ids(db, uid) if uid else []
-    if st == "business_unit":
-        return _get_bu_rep_ids(db, sid) if sid else []
+    if st == "bum":
+        from app.services.org_scope import get_scoped_rep_ids
+
+        uid = _safe_uuid(sid)
+        bum_user = db.get(User, uid) if uid else None
+        if not bum_user or bum_user.role != "business_unit_manager":
+            return []
+        return list(get_scoped_rep_ids(db, bum_user, include_inactive=True) or set())
     return None  # territory and distributor handled per-query
 
 
@@ -179,14 +176,18 @@ def _resolve_scope_name(db: Session, scope_type: str, scope_id: Optional[str]) -
             return scope_id
         d = db.get(Distributor, uid)
         return d.name if d else scope_id
+    if scope_type == "bum":
+        uid = _safe_uuid(scope_id)
+        if not uid:
+            return scope_id
+        u = db.get(User, uid)
+        return u.full_name if u else scope_id
     if scope_type == "flm_team":
         uid = _safe_uuid(scope_id)
         if not uid:
             return scope_id
         u = db.get(User, uid)
         return f"Team of {u.full_name}" if u else scope_id
-    if scope_type == "business_unit":
-        return scope_id  # already the BU name text
     return scope_id
 
 
@@ -268,12 +269,9 @@ def _calc_sales_value(db: Session, target: Target) -> Tuple[Decimal, str, str, d
             return Decimal("0.0000"), formula, source_tbl, filters_applied
         q = q.where(Invoice.distributor_id == did)
         filters_applied["invoice.distributor_id"] = target.scope_id
-    elif rep_ids is not None:
-        q = q.where(
-            or_(
-                Invoice.employee_id.in_(rep_ids),
-                and_(Invoice.employee_id.is_(None), Invoice.created_by_id.in_(rep_ids)),
-            )
+    if rep_ids is not None:
+        q = q.outerjoin(SellInOrder, SellInOrder.id == Invoice.order_id).where(
+            func.coalesce(Invoice.employee_id, SellInOrder.rep_id).in_(rep_ids)
         )
         filters_applied["rep_id"] = [str(r) for r in rep_ids]
 
@@ -513,18 +511,55 @@ CALCULATORS = {
 }
 
 
+def _get_manual_achievement_totals(db: Session, target: Target) -> Tuple[Decimal, Decimal]:
+    """Return (approved_manual_achieved, pending_manual_achieved) for target (and active child allocations if parent)."""
+    target_ids = [target.id]
+    if target.scope_type in ("bum", "flm_team"):
+        child_ids = db.execute(
+            select(Target.id).where(
+                Target.parent_target_id == target.id,
+                Target.status != "archived",
+            )
+        ).scalars().all()
+        target_ids.extend(child_ids)
+
+    approved = db.execute(
+        select(func.coalesce(func.sum(TargetManualAchievement.amount), Decimal("0.00"))).where(
+            TargetManualAchievement.target_id.in_(target_ids),
+            TargetManualAchievement.status == "approved",
+        )
+    ).scalar() or Decimal("0.00")
+    pending = db.execute(
+        select(func.coalesce(func.sum(TargetManualAchievement.amount), Decimal("0.00"))).where(
+            TargetManualAchievement.target_id.in_(target_ids),
+            TargetManualAchievement.status == "pending",
+        )
+    ).scalar() or Decimal("0.00")
+    return Decimal(str(approved)), Decimal(str(pending))
+
+
+def compute_achievement_breakdown(db: Session, target: Target) -> Tuple[Decimal, Decimal, Decimal, Decimal, Decimal, str, str, dict]:
+    """
+    Returns (total_achieved, automatic_achieved, approved_manual, pending_manual, pct, formula, source_table, filters_applied).
+    """
+    calc = CALCULATORS[target.target_type]
+    auto_achieved, formula, source, filters = calc(db, target)
+    approved_manual, pending_manual = _get_manual_achievement_totals(db, target)
+    total_achieved = Decimal(str(auto_achieved)) + approved_manual
+    if target.target_value and target.target_value > 0:
+        pct = (total_achieved / Decimal(str(target.target_value))) * Decimal("100")
+    else:
+        pct = Decimal("0.00")
+    return total_achieved, Decimal(str(auto_achieved)), approved_manual, pending_manual, pct, formula, source, filters
+
+
 def compute_achievement(db: Session, target: Target) -> Tuple[Decimal, Decimal, str, str, dict]:
     """
     Returns (achieved_value, achievement_pct, formula, source_table, filters_applied).
     achievement_pct = (achieved / target_value) * 100
     """
-    calc = CALCULATORS[target.target_type]
-    achieved, formula, source, filters = calc(db, target)
-    if target.target_value and target.target_value > 0:
-        pct = (achieved / target.target_value) * Decimal("100")
-    else:
-        pct = Decimal("0.00")
-    return achieved, pct, formula, source, filters
+    total_achieved, _, _, _, pct, formula, source, filters = compute_achievement_breakdown(db, target)
+    return total_achieved, pct, formula, source, filters
 
 
 # ---------------------------------------------------------------------------
@@ -553,34 +588,34 @@ def _apply_permission_filter(q, current_user: User, db: Session):
         )
 
     if role == "first_line_manager":
-        # Targets scoped to their team (flm_team scope pointing at this FLM)
-        # or to any rep in their direct team
-        rep_ids = _get_subordinate_rep_ids(db, current_user.id)
+        from app.services.org_scope import get_scoped_rep_ids
+
+        rep_ids = get_scoped_rep_ids(db, current_user, include_inactive=True) or set()
         rep_id_strs = [str(r) for r in rep_ids]
-        return q.where(
-            or_(
-                and_(Target.scope_type == "flm_team", Target.scope_id == str(current_user.id)),
-                and_(Target.scope_type == "rep", Target.scope_id.in_(rep_id_strs)),
-            )
-        )
+        conditions = [
+            and_(Target.scope_type == "flm_team", Target.scope_id == str(current_user.id)),
+        ]
+        if rep_id_strs:
+            conditions.append(and_(Target.scope_type == "rep", Target.scope_id.in_(rep_id_strs)))
+        return q.where(or_(*conditions))
 
     if role == "business_unit_manager":
-        bu = current_user.business_unit
-        rep_ids = _get_bu_rep_ids(db, bu) if bu else []
+        from app.services.org_scope import get_scoped_flm_ids, get_scoped_rep_ids
+
+        rep_ids = get_scoped_rep_ids(db, current_user, include_inactive=True) or set()
         rep_id_strs = [str(r) for r in rep_ids]
-        flm_ids = db.execute(
-            select(User.id).where(
-                and_(User.business_unit == bu, User.role == "first_line_manager")
-            )
-        ).scalars().all()
+        flm_ids = get_scoped_flm_ids(db, current_user, include_inactive=True) or set()
         flm_id_strs = [str(f) for f in flm_ids]
         conditions = [
-            and_(Target.scope_type == "business_unit", Target.scope_id == bu),
+            and_(Target.scope_type == "bum", Target.scope_id == str(current_user.id)),
         ]
         if rep_id_strs:
             conditions.append(and_(Target.scope_type == "rep", Target.scope_id.in_(rep_id_strs)))
         if flm_id_strs:
             conditions.append(and_(Target.scope_type == "flm_team", Target.scope_id.in_(flm_id_strs)))
+        if not conditions:
+            from sqlalchemy import literal
+            return q.where(literal(False))
         return q.where(or_(*conditions))
 
     return q
@@ -597,11 +632,17 @@ def _build_target_response(db: Session, target: Target, include_achievement: boo
         product_name = getattr(target.product, "name", None)
 
     achieved_value = None
+    automatic_achieved = None
+    approved_manual_achieved = None
+    pending_manual_achieved = None
     achievement_pct = None
     if include_achievement:
         try:
-            av, ap, _, _, _ = compute_achievement(db, target)
+            av, auto_av, app_man, pend_man, ap, _, _, _ = compute_achievement_breakdown(db, target)
             achieved_value = av
+            automatic_achieved = auto_av
+            approved_manual_achieved = app_man
+            pending_manual_achieved = pend_man
             achievement_pct = ap
         except Exception:
             pass  # Non-fatal — still return target metadata
@@ -609,6 +650,24 @@ def _build_target_response(db: Session, target: Target, include_achievement: boo
     created_by_name = None
     if target.created_by:
         created_by_name = target.created_by.full_name
+
+    allocated_amount = Decimal(
+        str(
+            db.execute(
+                select(func.coalesce(func.sum(Target.target_value), 0)).where(
+                    Target.parent_target_id == target.id,
+                    Target.status != "archived",
+                )
+            ).scalar()
+            or 0
+        )
+    )
+    unallocated_amount = max(Decimal("0"), Decimal(str(target.target_value)) - allocated_amount)
+    remaining_to_achieve = (
+        max(Decimal("0"), Decimal(str(target.target_value)) - Decimal(str(achieved_value)))
+        if achieved_value is not None
+        else None
+    )
 
     return {
         "id": target.id,
@@ -624,7 +683,14 @@ def _build_target_response(db: Session, target: Target, include_achievement: boo
         "period_start": target.period_start,
         "period_end": target.period_end,
         "target_value": target.target_value,
+        "parent_target_id": target.parent_target_id,
+        "allocated_amount": allocated_amount,
+        "unallocated_amount": unallocated_amount,
         "achieved_value": achieved_value,
+        "automatic_achieved": automatic_achieved,
+        "approved_manual_achieved": approved_manual_achieved,
+        "pending_manual_achieved": pending_manual_achieved,
+        "remaining_to_achieve": remaining_to_achieve,
         "achievement_pct": achievement_pct,
         "status": target.status,
         "notes": target.notes,
@@ -636,6 +702,124 @@ def _build_target_response(db: Session, target: Target, include_achievement: boo
     }
 
 
+def _assert_can_manage_target(
+    db: Session,
+    current_user: User,
+    scope_type: str,
+    scope_id: Optional[str],
+) -> None:
+    from fastapi import HTTPException
+    from app.services.org_scope import get_scoped_flm_ids, is_rep_in_scope
+
+    if current_user.role == "admin":
+        return
+    if current_user.role == "business_unit_manager":
+        if scope_type == "flm_team":
+            flm_uid = _safe_uuid(scope_id)
+            scoped_flms = get_scoped_flm_ids(db, current_user, include_inactive=False) or set()
+            if not flm_uid or flm_uid not in scoped_flms:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Cannot assign target to a First Line Manager outside your Business Unit scope.",
+                )
+            return
+        if scope_type == "rep":
+            rep_uid = _safe_uuid(scope_id)
+            if not rep_uid or not is_rep_in_scope(db, current_user, rep_uid, include_inactive=False):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Cannot set target for a representative outside your organizational scope.",
+                )
+            return
+        raise HTTPException(
+            status_code=403,
+            detail="Business Unit Managers can only allocate targets to FLMs or Representatives within their scope.",
+        )
+    if current_user.role == "first_line_manager":
+        if scope_type != "rep":
+            raise HTTPException(
+                status_code=403,
+                detail="First Line Managers can only allocate targets to Representatives within their team.",
+            )
+        rep_uid = _safe_uuid(scope_id)
+        if not rep_uid or not is_rep_in_scope(db, current_user, rep_uid, include_inactive=False):
+            raise HTTPException(
+                status_code=403,
+                detail="Cannot set target for a representative outside your organizational scope.",
+            )
+        return
+    raise HTTPException(status_code=403, detail="Only Admins or authorized Managers (for scoped team) can manage targets.")
+
+
+def _validate_parent_target_cap(
+    db: Session,
+    current_user: User,
+    *,
+    scope_type: str,
+    target_type: str,
+    product_id: Optional[uuid.UUID],
+    period_start: datetime,
+    period_end: datetime,
+    target_value: Decimal,
+    exclude_target_id: Optional[uuid.UUID] = None,
+) -> None:
+    """If an active parent target exists for the manager's scope, ensure scoped rep targets do not exceed it."""
+    if current_user.role not in ("business_unit_manager", "first_line_manager") or scope_type != "rep":
+        return
+
+    from fastapi import HTTPException
+    from app.services.org_scope import get_scoped_rep_ids
+
+    parent_q = select(Target).where(
+        Target.status == "active",
+        Target.target_type == target_type,
+        Target.period_start <= period_start,
+        Target.period_end >= period_end,
+    )
+    if product_id is not None:
+        parent_q = parent_q.where(Target.product_id == product_id)
+    else:
+        parent_q = parent_q.where(Target.product_id.is_(None))
+
+    if current_user.role == "first_line_manager":
+        parent_q = parent_q.where(Target.scope_type == "flm_team", Target.scope_id == str(current_user.id))
+    else:
+        parent_q = parent_q.where(Target.scope_type == "bum", Target.scope_id == str(current_user.id))
+
+    parent_target = db.execute(parent_q.order_by(Target.target_value.desc())).scalar_one_or_none()
+    if parent_target is None:
+        return
+
+    scoped_rep_ids = [str(r) for r in (get_scoped_rep_ids(db, current_user, include_inactive=True) or set())]
+    if not scoped_rep_ids:
+        return
+
+    sum_q = select(func.coalesce(func.sum(Target.target_value), 0)).where(
+        Target.status == "active",
+        Target.target_type == target_type,
+        Target.scope_type == "rep",
+        Target.scope_id.in_(scoped_rep_ids),
+        Target.period_start <= period_end,
+        Target.period_end >= period_start,
+    )
+    if product_id is not None:
+        sum_q = sum_q.where(Target.product_id == product_id)
+    else:
+        sum_q = sum_q.where(Target.product_id.is_(None))
+    if exclude_target_id is not None:
+        sum_q = sum_q.where(Target.id != exclude_target_id)
+
+    existing_sum = Decimal(str(db.execute(sum_q).scalar() or 0))
+    if existing_sum + Decimal(str(target_value)) > Decimal(str(parent_target.target_value)):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Rep target ({target_value}) plus existing scoped rep targets ({existing_sum}) "
+                f"exceeds parent target ({parent_target.target_value})."
+            ),
+        )
+
+
 def create_target(
     db: Session,
     payload: TargetCreate,
@@ -644,10 +828,30 @@ def create_target(
 ) -> dict:
     from fastapi import HTTPException
 
-    _assert_admin(current_user)
+    _assert_can_manage_target(db, current_user, payload.scope_type, payload.scope_id)
+
+    if payload.scope_type == "bum":
+        bum_uid = _safe_uuid(payload.scope_id)
+        bum_user = db.get(User, bum_uid) if bum_uid else None
+        if not bum_user or not bum_user.is_active or bum_user.role != "business_unit_manager":
+            raise HTTPException(
+                status_code=400,
+                detail="Selected Business Unit Manager must be an active BUM.",
+            )
 
     if payload.period_end <= payload.period_start:
         raise HTTPException(status_code=422, detail="period_end must be after period_start.")
+
+    _validate_parent_target_cap(
+        db,
+        current_user,
+        scope_type=payload.scope_type,
+        target_type=payload.target_type,
+        product_id=payload.product_id,
+        period_start=payload.period_start,
+        period_end=payload.period_end,
+        target_value=payload.target_value,
+    )
 
     normalized_scope_id: Optional[str] = None
     if payload.scope_type == "company":
@@ -660,14 +864,6 @@ def create_target(
                 detail=f"scope_id must be a valid UUID for scope_type '{payload.scope_type}'.",
             )
         normalized_scope_id = str(parsed_scope_uuid)
-    elif payload.scope_type == "business_unit":
-        raw_bu = (payload.scope_id or "").strip()
-        if not raw_bu:
-            raise HTTPException(
-                status_code=422,
-                detail="scope_id (Business Unit name) is required for scope_type 'business_unit'.",
-            )
-        normalized_scope_id = raw_bu
 
     clean_key = idempotency_key.strip() if idempotency_key else None
     if clean_key:
@@ -766,41 +962,355 @@ def list_targets(
     return {"items": items, "total": total, "page": page, "page_size": page_size}
 
 
-def get_target(db: Session, target_id: uuid.UUID, current_user: User) -> dict:
+def _get_authorized_target(db: Session, target_id: uuid.UUID, current_user: User) -> Target:
+    from fastapi import HTTPException
+
     target = db.get(Target, target_id)
     if not target:
-        from fastapi import HTTPException
         raise HTTPException(status_code=404, detail="Target not found.")
+    visible = db.execute(
+        _apply_permission_filter(select(Target).where(Target.id == target_id), current_user, db)
+    ).scalar_one_or_none()
+    if not visible:
+        raise HTTPException(status_code=403, detail="Access denied: target is outside your organizational scope.")
+    return visible
+
+
+def get_target(db: Session, target_id: uuid.UUID, current_user: User) -> dict:
+    target = _get_authorized_target(db, target_id, current_user)
     return _build_target_response(db, target, include_achievement=True)
 
 
-def get_target_achievement(db: Session, target_id: uuid.UUID, current_user: User) -> dict:
-    target = db.get(Target, target_id)
-    if not target:
-        from fastapi import HTTPException
-        raise HTTPException(status_code=404, detail="Target not found.")
+def _serialize_manual_entry(db: Session, entry: TargetManualAchievement) -> dict:
+    t = entry.target or db.get(Target, entry.target_id)
+    sub = entry.submitter or db.get(User, entry.submitted_by_id)
+    app_u = entry.approver or (db.get(User, entry.approved_by_id) if entry.approved_by_id else None)
+    return {
+        "id": entry.id,
+        "target_id": entry.target_id,
+        "target_name": t.name if t else None,
+        "submitted_by_id": entry.submitted_by_id,
+        "submitted_by_name": sub.full_name if sub else None,
+        "submitted_by_role": sub.role if sub else None,
+        "amount": entry.amount,
+        "achievement_date": entry.achievement_date,
+        "description": entry.description,
+        "invoice_reference": entry.invoice_reference,
+        "evidence_filename": entry.evidence_filename,
+        "status": entry.status,
+        "approved_by_id": entry.approved_by_id,
+        "approved_by_name": app_u.full_name if app_u else None,
+        "decision_comment": entry.decision_comment,
+        "decided_at": entry.decided_at,
+        "created_at": entry.created_at,
+    }
 
-    achieved, pct, formula, source, filters = compute_achievement(db, target)
+
+def _list_invoice_sources(db: Session, target: Target) -> list[dict]:
+    if target.target_type != "sales_value":
+        return []
+    from app.models.hco import HCO
+
+    ELIGIBLE = ("issued", "partially_credited", "fully_credited", "partially_paid", "fully_paid")
+    p_start_date = target.period_start.astimezone(_CAIRO_TZ).date()
+    p_end_date = target.period_end.astimezone(_CAIRO_TZ).date()
+    rep_ids = _resolve_scope_rep_ids(db, target)
+
+    q = (
+        select(Invoice, User.full_name.label("salesperson_name"))
+        .outerjoin(SellInOrder, SellInOrder.id == Invoice.order_id)
+        .outerjoin(User, User.id == func.coalesce(Invoice.employee_id, SellInOrder.rep_id))
+        .where(
+            and_(
+                Invoice.status.in_(ELIGIBLE),
+                Invoice.issue_date >= p_start_date,
+                Invoice.issue_date <= p_end_date,
+            )
+        )
+        .order_by(Invoice.issue_date.desc())
+        .limit(100)
+    )
+    if target.scope_type == "territory":
+        tid = _safe_uuid(target.scope_id)
+        if not tid:
+            return []
+        q = q.outerjoin(Distributor, Distributor.id == Invoice.distributor_id).outerjoin(HCO, HCO.id == Invoice.hco_id).where(
+            or_(Distributor.territory_id == tid, HCO.territory_id == tid)
+        )
+    elif target.scope_type == "distributor":
+        did = _safe_uuid(target.scope_id)
+        if not did:
+            return []
+        q = q.where(Invoice.distributor_id == did)
+    elif rep_ids is not None:
+        if not rep_ids:
+            return []
+        q = q.where(func.coalesce(Invoice.employee_id, SellInOrder.rep_id).in_(rep_ids))
+
+    rows = db.execute(q).all()
+    return [
+        {
+            "invoice_id": str(inv.id),
+            "invoice_number": inv.invoice_number,
+            "customer_name": inv.customer_name,
+            "issue_date": inv.issue_date,
+            "salesperson_name": sp_name,
+            "eligible_net_amount": Decimal(str(inv.total_amount)) - Decimal(str(inv.credited_amount)),
+            "status": inv.status,
+        }
+        for inv, sp_name in rows
+    ]
+
+
+def get_target_achievement(db: Session, target_id: uuid.UUID, current_user: User) -> dict:
+    target = _get_authorized_target(db, target_id, current_user)
+
+    achieved, auto_av, app_man, pend_man, pct, formula, source, filters = compute_achievement_breakdown(db, target)
+    remaining = max(Decimal("0.00"), Decimal(str(target.target_value)) - achieved)
+
+    target_ids = [target.id]
+    if target.scope_type in ("bum", "flm_team"):
+        target_ids.extend(
+            db.execute(
+                select(Target.id).where(Target.parent_target_id == target.id, Target.status != "archived")
+            ).scalars().all()
+        )
+    manual_rows = db.execute(
+        select(TargetManualAchievement)
+        .where(TargetManualAchievement.target_id.in_(target_ids))
+        .order_by(TargetManualAchievement.created_at.desc())
+    ).scalars().all()
+
     return {
         "target_id": target.id,
         "target_type": target.target_type,
         "target_value": target.target_value,
         "achieved_value": achieved,
+        "automatic_achieved": auto_av,
+        "approved_manual_achieved": app_man,
+        "pending_manual_achieved": pend_man,
+        "remaining_target": remaining,
         "achievement_pct": pct,
         "formula": formula,
         "source_table": source,
         "filters_applied": filters,
         "period_start": target.period_start,
         "period_end": target.period_end,
+        "invoice_sources": _list_invoice_sources(db, target),
+        "manual_entries": [_serialize_manual_entry(db, m) for m in manual_rows],
     }
 
 
+def submit_manual_achievement(
+    db: Session,
+    target_id: uuid.UUID,
+    payload: Any,
+    current_user: User,
+) -> dict:
+    from fastapi import HTTPException
+    from app.services.audit_service import log_action
+
+    if current_user.role not in ("rep", "first_line_manager", "business_unit_manager"):
+        raise HTTPException(
+            status_code=403,
+            detail="Only Rep, FLM, and BUM accounts can submit manual achievement entries.",
+        )
+
+    target = _get_authorized_target(db, target_id, current_user)
+    if target.status != "active":
+        raise HTTPException(status_code=400, detail="Manual achievements can only be submitted against active targets.")
+
+    p_start = target.period_start.astimezone(_CAIRO_TZ).date()
+    p_end = target.period_end.astimezone(_CAIRO_TZ).date()
+    if payload.achievement_date < p_start or payload.achievement_date > p_end:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Achievement date ({payload.achievement_date}) must fall within the target period ({p_start} to {p_end}).",
+        )
+
+    clean_desc = payload.description.strip()
+    clean_inv_ref = payload.invoice_reference.strip() if getattr(payload, "invoice_reference", None) else None
+
+    if clean_inv_ref:
+        ELIGIBLE = ("issued", "partially_credited", "fully_credited", "partially_paid", "fully_paid")
+        existing_inv = db.execute(
+            select(Invoice).where(
+                func.lower(Invoice.invoice_number) == clean_inv_ref.lower(),
+                Invoice.status.in_(ELIGIBLE),
+            )
+        ).scalar_one_or_none()
+        if existing_inv:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Invoice '{clean_inv_ref}' is already an eligible issued invoice counted automatically.",
+            )
+
+        dup_ref = db.execute(
+            select(TargetManualAchievement).where(
+                TargetManualAchievement.target_id == target.id,
+                func.lower(TargetManualAchievement.invoice_reference) == clean_inv_ref.lower(),
+                TargetManualAchievement.status.in_(("pending", "approved")),
+            )
+        ).scalar_one_or_none()
+        if dup_ref:
+            raise HTTPException(status_code=409, detail=f"A manual submission for reference '{clean_inv_ref}' already exists.")
+
+    dup_entry = db.execute(
+        select(TargetManualAchievement).where(
+            TargetManualAchievement.target_id == target.id,
+            TargetManualAchievement.submitted_by_id == current_user.id,
+            TargetManualAchievement.achievement_date == payload.achievement_date,
+            TargetManualAchievement.amount == payload.amount,
+            func.lower(TargetManualAchievement.description) == clean_desc.lower(),
+            TargetManualAchievement.status.in_(("pending", "approved")),
+        )
+    ).scalar_one_or_none()
+    if dup_entry:
+        raise HTTPException(status_code=409, detail="Duplicate manual achievement submission detected.")
+
+    entry = TargetManualAchievement(
+        target_id=target.id,
+        submitted_by_id=current_user.id,
+        amount=payload.amount,
+        achievement_date=payload.achievement_date,
+        description=clean_desc,
+        invoice_reference=clean_inv_ref,
+        evidence_filename=payload.evidence_filename.strip() if getattr(payload, "evidence_filename", None) else None,
+        status="pending",
+    )
+    db.add(entry)
+    db.flush()
+
+    db.add(
+        TargetAuditLog(
+            target_id=target.id,
+            action="manual_achievement_submitted",
+            actor_id=current_user.id,
+            new_value={
+                "entry_id": str(entry.id),
+                "amount": str(entry.amount),
+                "achievement_date": str(entry.achievement_date),
+                "status": "pending",
+            },
+        )
+    )
+    log_action(
+        db=db,
+        action="manual_achievement_submitted",
+        actor_id=current_user.id,
+        target_type="TargetManualAchievement",
+        target_id=str(entry.id),
+        new_value={"target_id": str(target.id), "amount": str(entry.amount), "status": "pending"},
+    )
+    db.commit()
+    db.refresh(entry)
+    return _serialize_manual_entry(db, entry)
+
+
+def list_pending_manual_achievements(db: Session, current_user: User) -> list[dict]:
+    from fastapi import HTTPException
+
+    if current_user.role not in ("admin", "business_unit_manager", "first_line_manager"):
+        raise HTTPException(status_code=403, detail="Only managers and Administrators can view pending achievement approvals.")
+
+    q = (
+        select(TargetManualAchievement)
+        .join(User, User.id == TargetManualAchievement.submitted_by_id)
+        .where(TargetManualAchievement.status == "pending")
+        .order_by(TargetManualAchievement.created_at.desc())
+    )
+    if current_user.role != "admin":
+        q = q.where(
+            User.manager_id == current_user.id,
+            User.role.in_(("rep", "first_line_manager")),
+        )
+    rows = db.execute(q).scalars().all()
+    return [_serialize_manual_entry(db, r) for r in rows]
+
+
+def decide_manual_achievement(
+    db: Session,
+    entry_id: uuid.UUID,
+    payload: Any,
+    approver: User,
+) -> dict:
+    from fastapi import HTTPException
+    from app.services.audit_service import log_action
+
+    if approver.role not in ("admin", "business_unit_manager", "first_line_manager"):
+        raise HTTPException(status_code=403, detail="You do not have permission to approve or reject achievements.")
+
+    entry = db.execute(
+        select(TargetManualAchievement).where(TargetManualAchievement.id == entry_id).with_for_update()
+    ).scalar_one_or_none()
+    if not entry:
+        raise HTTPException(status_code=404, detail="Manual achievement submission not found.")
+
+    if entry.submitted_by_id == approver.id:
+        raise HTTPException(status_code=403, detail="You cannot approve or reject your own manual achievement submission.")
+
+    if entry.status != "pending":
+        raise HTTPException(status_code=409, detail=f"Submission has already been decided (status: {entry.status}).")
+
+    submitter = db.get(User, entry.submitted_by_id)
+    if not submitter:
+        raise HTTPException(status_code=404, detail="Submitter account not found.")
+
+    if approver.role != "admin":
+        if submitter.role == "business_unit_manager":
+            raise HTTPException(
+                status_code=403,
+                detail="Manual achievement submissions by a Business Unit Manager require Administrator approval.",
+            )
+        if submitter.manager_id != approver.id:
+            raise HTTPException(
+                status_code=403,
+                detail="You are only authorized to approve submissions from your direct reporting subordinates.",
+            )
+
+    now = datetime.now(timezone.utc)
+    entry.status = payload.decision
+    entry.approved_by_id = approver.id
+    entry.decision_comment = payload.comment.strip() if getattr(payload, "comment", None) else None
+    entry.decided_at = now
+    entry.updated_at = now
+    db.flush()
+
+    action_name = f"manual_achievement_{payload.decision}"
+    db.add(
+        TargetAuditLog(
+            target_id=entry.target_id,
+            action=action_name,
+            actor_id=approver.id,
+            old_value={"entry_id": str(entry.id), "status": "pending"},
+            new_value={
+                "entry_id": str(entry.id),
+                "status": entry.status,
+                "amount": str(entry.amount),
+                "comment": entry.decision_comment,
+            },
+        )
+    )
+    log_action(
+        db=db,
+        action=action_name,
+        actor_id=approver.id,
+        target_type="TargetManualAchievement",
+        target_id=str(entry.id),
+        old_value={"status": "pending"},
+        new_value={"status": entry.status, "amount": str(entry.amount), "comment": entry.decision_comment},
+    )
+    db.commit()
+    db.refresh(entry)
+    return _serialize_manual_entry(db, entry)
+
+
 def update_target(db: Session, target_id: uuid.UUID, payload: TargetUpdate, current_user: User) -> dict:
-    _assert_admin(current_user)
     target = db.get(Target, target_id)
     if not target:
         from fastapi import HTTPException
         raise HTTPException(status_code=404, detail="Target not found.")
+    _assert_can_manage_target(db, current_user, target.scope_type, target.scope_id)
     if target.status == "archived":
         from fastapi import HTTPException
         raise HTTPException(status_code=409, detail="Cannot modify an archived target.")
@@ -823,6 +1333,26 @@ def update_target(db: Session, target_id: uuid.UUID, payload: TargetUpdate, curr
     if effective_end <= effective_start:
         from fastapi import HTTPException
         raise HTTPException(status_code=422, detail="period_end must be after period_start.")
+
+    if current_user.role in ("business_unit_manager", "first_line_manager") and effective_scope_type != "rep":
+        from fastapi import HTTPException
+        raise HTTPException(status_code=403, detail="Managers cannot reassign a target to a higher-level scope.")
+    if current_user.role in ("business_unit_manager", "first_line_manager") and effective_scope_id:
+        _assert_can_manage_target(db, current_user, effective_scope_type, effective_scope_id)
+
+    effective_status = update_data.get("status", target.status)
+    if effective_status == "active":
+        _validate_parent_target_cap(
+            db,
+            current_user,
+            scope_type=effective_scope_type,
+            target_type=update_data.get("target_type", target.target_type),
+            product_id=update_data.get("product_id", target.product_id),
+            period_start=eff_start,
+            period_end=eff_end,
+            target_value=update_data.get("target_value", target.target_value),
+            exclude_target_id=target.id,
+        )
 
     if effective_scope_type == "company":
         if "scope_type" in update_data or "scope_id" in update_data:
@@ -885,22 +1415,35 @@ def archive_target(db: Session, target_id: uuid.UUID, current_user: User) -> dic
 
 
 def get_summary(db: Session, current_user: User) -> dict:
-    q = select(Target).where(Target.status == "active")
-    q = _apply_permission_filter(q, current_user, db)
-    targets = db.execute(q).scalars().all()
+    base_q = _apply_permission_filter(select(Target), current_user, db)
+    active_q = base_q.where(Target.status == "active")
+    targets = db.execute(active_q).scalars().all()
 
     total_target_value = Decimal("0")
     total_achieved_value = Decimal("0")
+    total_automatic_achieved = Decimal("0")
+    total_approved_manual_achieved = Decimal("0")
+    total_pending_manual_achieved = Decimal("0")
     by_type: Dict[str, Dict[str, Any]] = {}
+    target_id_set = {t.id for t in targets}
 
     for t in targets:
+        # Avoid double-counting child allocations when parent target is also in scope
+        if t.parent_target_id and t.parent_target_id in target_id_set:
+            continue
         try:
-            achieved, pct, _, _, _ = compute_achievement(db, t)
+            achieved, auto_av, app_man, pend_man, pct, _, _, _ = compute_achievement_breakdown(db, t)
         except Exception:
             achieved = Decimal("0")
+            auto_av = Decimal("0")
+            app_man = Decimal("0")
+            pend_man = Decimal("0")
 
         total_target_value += t.target_value
         total_achieved_value += achieved
+        total_automatic_achieved += auto_av
+        total_approved_manual_achieved += app_man
+        total_pending_manual_achieved += pend_man
 
         if t.target_type not in by_type:
             by_type[t.target_type] = {
@@ -926,15 +1469,25 @@ def get_summary(db: Session, current_user: User) -> dict:
         if len(by_type) > 1:
             total_target_value = Decimal("0")
             total_achieved_value = Decimal("0")
+            total_automatic_achieved = Decimal("0")
+            total_approved_manual_achieved = Decimal("0")
+            total_pending_manual_achieved = Decimal("0")
 
     active_count = len(targets)
-    total_count = db.execute(select(func.count(Target.id))).scalar() or 0
+    non_archived_q = base_q.where(Target.status != "archived")
+    non_archived_subq = non_archived_q.subquery()
+    total_count = db.execute(
+        select(func.count(func.distinct(non_archived_subq.c.id)))
+    ).scalar() or 0
 
     return {
         "total_targets": total_count,
         "active_targets": active_count,
         "total_target_value": total_target_value,
         "total_achieved_value": total_achieved_value,
+        "total_automatic_achieved": total_automatic_achieved,
+        "total_approved_manual_achieved": total_approved_manual_achieved,
+        "total_pending_manual_achieved": total_pending_manual_achieved,
         "overall_attainment_pct": overall_pct,
         "by_type": by_type,
     }
@@ -953,6 +1506,10 @@ def get_rep_leaderboard(
     q = select(Target).where(
         and_(Target.scope_type == "rep", Target.status == "active")
     )
+    if period_start:
+        q = q.where(Target.period_end >= date.fromisoformat(str(period_start)[:10]))
+    if period_end:
+        q = q.where(Target.period_start <= date.fromisoformat(str(period_end)[:10]))
     q = _apply_permission_filter(q, current_user, db)
     targets = db.execute(q).scalars().all()
 
@@ -993,4 +1550,199 @@ def get_rep_leaderboard(
         "items": entries,
         "period_start": period_start,
         "period_end": period_end,
+    }
+
+
+def allocate_from_parent_target(
+    db: Session,
+    parent_target_id: uuid.UUID,
+    payload: Any,
+    current_user: User,
+) -> dict:
+    """
+    Distribute part or all of a parent target's unallocated amount to an eligible
+    subordinate FLM (flm_team) or Rep (rep) within the manager's hierarchy.
+    Uses SELECT ... FOR UPDATE on the parent target to prevent concurrent over-allocation.
+    """
+    from fastapi import HTTPException
+
+    parent = db.execute(
+        select(Target).where(Target.id == parent_target_id).with_for_update()
+    ).scalar_one_or_none()
+    if not parent:
+        raise HTTPException(status_code=404, detail="Parent target not found.")
+    if parent.status != "active":
+        raise HTTPException(status_code=400, detail="Parent target must be active to allocate from.")
+
+    # Verify actor owns/manages the parent target
+    if current_user.role == "admin":
+        pass
+    elif current_user.role == "business_unit_manager":
+        if parent.scope_type != "bum" or parent.scope_id != str(current_user.id):
+            raise HTTPException(status_code=403, detail="You can only allocate from your own assigned BUM target.")
+    elif current_user.role == "first_line_manager":
+        if parent.scope_type != "flm_team" or parent.scope_id != str(current_user.id):
+            raise HTTPException(status_code=403, detail="You can only allocate from your own FLM team target.")
+    else:
+        raise HTTPException(status_code=403, detail="Only Admins, BUMs, or FLMs can allocate targets.")
+
+    _assert_can_manage_target(db, current_user, payload.recipient_scope_type, payload.recipient_scope_id)
+
+    already_allocated = Decimal(
+        str(
+            db.execute(
+                select(func.coalesce(func.sum(Target.target_value), 0)).where(
+                    Target.parent_target_id == parent.id,
+                    Target.status != "archived",
+                )
+            ).scalar()
+            or 0
+        )
+    )
+    available_unallocated = max(Decimal("0"), Decimal(str(parent.target_value)) - already_allocated)
+    amount = Decimal(str(payload.amount))
+
+    if amount > available_unallocated:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Allocation amount ({amount}) exceeds remaining unallocated target ({available_unallocated}). "
+                f"Assigned: {parent.target_value}, already allocated: {already_allocated}."
+            ),
+        )
+
+    recipient_name = _resolve_scope_name(db, payload.recipient_scope_type, payload.recipient_scope_id) or payload.recipient_scope_id
+    child_name = (payload.name or "").strip() or f"{parent.name} — {recipient_name}"
+
+    child = Target(
+        name=child_name,
+        name_ar=parent.name_ar,
+        target_type=parent.target_type,
+        scope_type=payload.recipient_scope_type,
+        scope_id=payload.recipient_scope_id,
+        product_id=parent.product_id,
+        period_type=parent.period_type,
+        period_start=parent.period_start,
+        period_end=parent.period_end,
+        target_value=amount,
+        parent_target_id=parent.id,
+        status="active",
+        notes=payload.notes,
+        created_by_id=current_user.id,
+        updated_by_id=current_user.id,
+    )
+    db.add(child)
+    db.flush()
+
+    db.add(
+        TargetAuditLog(
+            target_id=parent.id,
+            action="allocated",
+            actor_id=current_user.id,
+            old_value={"unallocated_amount": str(available_unallocated)},
+            new_value={
+                "child_target_id": str(child.id),
+                "recipient_scope_type": payload.recipient_scope_type,
+                "recipient_scope_id": payload.recipient_scope_id,
+                "recipient_name": recipient_name,
+                "amount": str(amount),
+                "remaining_unallocated": str(available_unallocated - amount),
+            },
+        )
+    )
+    db.add(
+        TargetAuditLog(
+            target_id=child.id,
+            action="created",
+            actor_id=current_user.id,
+            old_value=None,
+            new_value={
+                "parent_target_id": str(parent.id),
+                "target_value": str(amount),
+                "scope_type": payload.recipient_scope_type,
+                "scope_id": payload.recipient_scope_id,
+            },
+        )
+    )
+    db.commit()
+    db.refresh(child)
+    return _build_target_response(db, child, include_achievement=True)
+
+
+def get_scope_options(db: Session, current_user: User) -> dict:
+    """
+    Returns selectable target scope options strictly limited to the authenticated user's
+    role and organizational hierarchy. Unauthorized roles receive HTTP 403.
+    """
+    from fastapi import HTTPException
+    from app.models.territory import Territory
+    from app.models.sell_out import Distributor
+    from app.services.org_scope import get_scoped_flm_ids, get_scoped_rep_ids
+
+    role = current_user.role
+    if role not in ("admin", "business_unit_manager", "first_line_manager", "rep"):
+        raise HTTPException(
+            status_code=403,
+            detail="You do not have permission to view target scope options.",
+        )
+
+    reps_q = select(User).where(and_(User.role == "rep", User.is_active.is_(True)))
+    flms_q = select(User).where(and_(User.role == "first_line_manager", User.is_active.is_(True)))
+    bums_q = select(User).where(and_(User.role == "business_unit_manager", User.is_active.is_(True)))
+
+    if role == "admin":
+        rep_rows = db.execute(reps_q.order_by(User.full_name)).scalars().all()
+        flm_rows = db.execute(flms_q.order_by(User.full_name)).scalars().all()
+        bum_rows = db.execute(bums_q.order_by(User.full_name)).scalars().all()
+        territories = db.execute(select(Territory).where(Territory.is_active.is_(True)).order_by(Territory.name)).scalars().all()
+        distributors = db.execute(select(Distributor).where(Distributor.is_active.is_(True)).order_by(Distributor.name)).scalars().all()
+    elif role == "business_unit_manager":
+        scoped_rep_ids = list(get_scoped_rep_ids(db, current_user, include_inactive=False) or set())
+        scoped_flm_ids = list(get_scoped_flm_ids(db, current_user, include_inactive=False) or set())
+        rep_rows = (
+            db.execute(reps_q.where(User.id.in_(scoped_rep_ids)).order_by(User.full_name)).scalars().all()
+            if scoped_rep_ids
+            else []
+        )
+        flm_rows = (
+            db.execute(flms_q.where(User.id.in_(scoped_flm_ids)).order_by(User.full_name)).scalars().all()
+            if scoped_flm_ids
+            else []
+        )
+        bum_rows = [current_user] if current_user.is_active else []
+        territories = db.execute(select(Territory).where(Territory.is_active.is_(True)).order_by(Territory.name)).scalars().all()
+        distributors = db.execute(select(Distributor).where(Distributor.is_active.is_(True)).order_by(Distributor.name)).scalars().all()
+    elif role == "first_line_manager":
+        scoped_rep_ids = list(get_scoped_rep_ids(db, current_user, include_inactive=False) or set())
+        rep_rows = (
+            db.execute(reps_q.where(User.id.in_(scoped_rep_ids)).order_by(User.full_name)).scalars().all()
+            if scoped_rep_ids
+            else []
+        )
+        flm_rows = [current_user] if current_user.is_active else []
+        bum_rows = []
+        territories = db.execute(select(Territory).where(Territory.is_active.is_(True)).order_by(Territory.name)).scalars().all()
+        distributors = db.execute(select(Distributor).where(Distributor.is_active.is_(True)).order_by(Distributor.name)).scalars().all()
+    else:  # rep
+        rep_rows = [current_user] if current_user.is_active else []
+        flm_rows = []
+        bum_rows = []
+        territories = []
+        distributors = []
+
+    return {
+        "reps": [
+            {"id": str(u.id), "name": u.full_name, "email": u.email}
+            for u in rep_rows
+        ],
+        "flms": [
+            {"id": str(u.id), "name": u.full_name, "email": u.email}
+            for u in flm_rows
+        ],
+        "bums": [
+            {"id": str(u.id), "name": u.full_name, "email": u.email}
+            for u in bum_rows
+        ],
+        "territories": [{"id": str(t.id), "name": t.name} for t in territories],
+        "distributors": [{"id": str(d.id), "name": d.name} for d in distributors],
     }

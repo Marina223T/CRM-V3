@@ -8,6 +8,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Column,
+    Date,
     DateTime,
     ForeignKey,
     Index,
@@ -56,6 +57,7 @@ class Visit(Base):
 
     # Planned timing
     planned_date = Column(DateTime(timezone=True), nullable=False)
+    visit_date = Column(Date, nullable=True, index=True)
     plan_item_id = Column(UUID(as_uuid=True), ForeignKey("visit_plan_items.id", ondelete="SET NULL"), nullable=True, index=True)
     is_unplanned = Column(Boolean, nullable=False, default=True, server_default="true")
     # Actual completion time

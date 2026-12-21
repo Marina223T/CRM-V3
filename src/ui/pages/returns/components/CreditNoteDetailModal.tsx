@@ -1,13 +1,14 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { AlertCircle, CheckCircle2, FileText, XCircle } from 'lucide-react'
+import { AlertCircle, CheckCircle2, XCircle } from 'lucide-react'
 import { StandardModal } from '@/ui/design-system/components/Modal'
 import { Button } from '@/ui/design-system/components/Button'
 import { StatusPill } from '@/ui/design-system/components/StatusPill'
 import { formatCurrency, formatDate } from '@/lib/format'
 import { showErrorToast, showSuccessToast } from '@/lib/feedback/mutation-feedback'
 import { invoiceApi, type CreditNoteRecord } from '@/lib/invoices/invoice-service'
+import { isAdminRole } from '../returns-helpers'
 
 interface CreditNoteDetailModalProps {
   creditNoteId: string | null
@@ -58,29 +59,52 @@ export function CreditNoteDetailModal({
     }
   }, [creditNoteId, initialRecord])
 
+  const isAdmin = isAdminRole(role)
+
+  const modalFooter = (
+    <div
+      style={{
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        width: '100%',
+        gap: '12px',
+        flexWrap: 'wrap',
+        fontSize: '0.85rem',
+      }}
+    >
+      <div style={{ color: 'var(--muted)' }}>
+        {record ? (
+          <>
+            Subtotal: {formatCurrency(Number(record.subtotal || 0))} · Tax:{' '}
+            {formatCurrency(Number(record.tax_amount || 0))} · Total:{' '}
+            <strong style={{ color: 'var(--text)' }}>
+              {formatCurrency(Number(record.total_amount || 0))}
+            </strong>
+          </>
+        ) : null}
+      </div>
+      <Button type="button" variant="secondary" onClick={onClose} disabled={busy}>
+        Close
+      </Button>
+    </div>
+  )
+
   return (
     <StandardModal
       isOpen={Boolean(creditNoteId)}
       onClose={onClose}
       title={record?.credit_note_number || 'Credit Note Details'}
+      description={
+        record
+          ? `Original Invoice: ${record.invoice_number || record.invoice_id || '—'}`
+          : undefined
+      }
+      headerExtra={record ? <StatusPill status={record.status} /> : undefined}
       size="lg"
+      footer={modalFooter}
     >
-      <div style={{ padding: '24px' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '16px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <FileText size={20} style={{ color: 'var(--accent)' }} />
-            <div>
-              <h2 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 700 }}>
-                {record?.credit_note_number || 'Credit Note Details'}
-              </h2>
-              <p style={{ margin: '2px 0 0', fontSize: '0.83rem', color: 'var(--muted)' }}>
-                Original Invoice: {record?.invoice_number || record?.invoice_id || '—'}
-              </p>
-            </div>
-          </div>
-          {record && <StatusPill status={record.status} />}
-        </div>
-
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
         {loading && !record && (
           <div style={{ padding: '24px', textAlign: 'center', color: 'var(--muted)' }}>
             Loading credit note details…
@@ -112,7 +136,7 @@ export function CreditNoteDetailModal({
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
                 gap: '12px',
                 padding: '12px 14px',
                 borderRadius: '10px',
@@ -210,7 +234,7 @@ export function CreditNoteDetailModal({
               </table>
             </div>
 
-            {role === 'admin' && record.status === 'pending' && (
+            {isAdmin && record.status === 'pending' && (
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', padding: '10px', borderRadius: '8px', border: '1px solid var(--border)' }}>
                 <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flex: 1 }}>
                   <input
@@ -271,27 +295,6 @@ export function CreditNoteDetailModal({
               </div>
             )}
 
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                paddingTop: '12px',
-                borderTop: '1px solid var(--border)',
-                fontSize: '0.85rem',
-              }}
-            >
-              <div style={{ color: 'var(--muted)' }}>
-                Subtotal: {formatCurrency(Number(record.subtotal || 0))} · Tax:{' '}
-                {formatCurrency(Number(record.tax_amount || 0))} · Total:{' '}
-                <strong style={{ color: 'var(--text)' }}>
-                  {formatCurrency(Number(record.total_amount || 0))}
-                </strong>
-              </div>
-              <Button type="button" variant="secondary" onClick={onClose}>
-                Close
-              </Button>
-            </div>
           </div>
         )}
       </div>

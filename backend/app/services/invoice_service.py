@@ -28,6 +28,7 @@ from app.models.sell_in import (
 )
 from app.models.sell_out import Distributor
 from app.models.user import User
+from app.services.org_scope import has_effective_permission
 from app.schemas.invoice import (
     CreditNoteCreate,
     InvoiceDraftCreate,
@@ -80,16 +81,19 @@ def _accessible_rep_ids(db: Session, current_user: User) -> Optional[List[uuid.U
     if current_user.role == "rep":
         return [current_user.id]
 
-    from sqlalchemy import or_
+    if current_user.role == "marketing_manager":
+        return []
+
+    from app.services.org_scope import get_scoped_rep_ids
+
+    scoped = get_scoped_rep_ids(db, current_user, include_inactive=True)
+    if scoped is None:
+        return None
+    if current_user.role in ("business_unit_manager", "first_line_manager"):
+        return list(scoped | {current_user.id})
+
     reps_q = db.query(User.id).filter(User.role == "rep", User.is_active.is_(True))
-    if current_user.role == "business_unit_manager":
-        if current_user.business_unit:
-            reps_q = reps_q.filter(or_(User.business_unit == current_user.business_unit, User.manager_id == current_user.id))
-        else:
-            reps_q = reps_q.filter(User.manager_id == current_user.id)
-    elif current_user.role == "first_line_manager":
-        reps_q = reps_q.filter(User.manager_id == current_user.id)
-    elif current_user.region:
+    if current_user.region:
         reps_q = reps_q.filter(User.region == current_user.region)
 
     rep_ids = [row[0] for row in reps_q.all()]
@@ -633,15 +637,29 @@ class InvoiceService:
         Becomes legally immutable and establishes accounts receivable.
         Only Administrators can issue commercial invoices.
         """
-        if current_user.role != "admin":
+        if not has_effective_permission(db, current_user, "can_approve_invoices"):
             raise HTTPException(
                 status_code=403,
-                detail="Only Administrators can issue commercial invoices.",
+                detail="You do not have permission to issue commercial invoices.",
             )
 
         inv = db.query(Invoice).filter(Invoice.id == invoice_id).with_for_update().first()
         if not inv:
             raise HTTPException(status_code=404, detail="Invoice not found.")
+
+        accessible_reps = _accessible_rep_ids(db, current_user)
+        if accessible_reps is not None:
+            in_scope = (
+                (inv.order is not None and inv.order.rep_id in accessible_reps)
+                or (inv.employee_id is not None and inv.employee_id in accessible_reps)
+                or (inv.created_by_id in accessible_reps)
+                or (inv.created_by_id == current_user.id)
+            )
+            if not in_scope:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Access denied: Invoice is outside your organizational scope.",
+                )
 
         if inv.status != "draft":
             raise HTTPException(
@@ -783,7 +801,10 @@ class InvoiceService:
         Rejects issued, credited, paid, voided, or financially referenced invoices.
         Preserves immutable AuditLog history.
         """
-        if current_user.role not in ("admin", "business_unit_manager", "first_line_manager"):
+        if (
+            current_user.role not in ("admin", "business_unit_manager", "first_line_manager")
+            and not has_effective_permission(db, current_user, "can_delete_data")
+        ):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="You do not have permission to delete commercial invoices.",
@@ -806,18 +827,6 @@ class InvoiceService:
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Access denied: You do not have permission to delete this organization's invoice.",
                 )
-        if (
-            current_user.role != "admin"
-            and current_user.business_unit
-            and inv.creator
-            and inv.creator.business_unit
-            and inv.creator.business_unit != current_user.business_unit
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access denied: Invoice belongs to a different business unit.",
-            )
-
         if inv.status != "draft":
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -918,15 +927,29 @@ class InvoiceService:
         Releases delivery allocations so goods can be re-invoiced if legitimate.
         Preserves complete historical audit trail.
         """
-        if current_user.role != "admin":
+        if not has_effective_permission(db, current_user, "can_approve_invoices"):
             raise HTTPException(
                 status_code=403,
-                detail="Only Administrators can void/cancel issued invoices.",
+                detail="You do not have permission to void/cancel issued invoices.",
             )
 
         inv = db.query(Invoice).filter(Invoice.id == invoice_id).with_for_update().first()
         if not inv:
             raise HTTPException(status_code=404, detail="Invoice not found.")
+
+        accessible_reps = _accessible_rep_ids(db, current_user)
+        if accessible_reps is not None:
+            in_scope = (
+                (inv.order is not None and inv.order.rep_id in accessible_reps)
+                or (inv.employee_id is not None and inv.employee_id in accessible_reps)
+                or (inv.created_by_id in accessible_reps)
+                or (inv.created_by_id == current_user.id)
+            )
+            if not in_scope:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Access denied: Invoice is outside your organizational scope.",
+                )
 
         if inv.status in ("voided", "fully_credited"):
             raise HTTPException(
@@ -1104,6 +1127,8 @@ class InvoiceService:
         """
         if current_user.role == "rep":
             raise HTTPException(status_code=403, detail="Medical Representatives cannot issue credit notes.")
+        if current_user.role == "marketing_manager":
+            raise HTTPException(status_code=403, detail="Marketing Managers cannot issue credit notes.")
 
         if payload.idempotency_key:
             dup = db.query(CreditNote).filter(CreditNote.idempotency_key == payload.idempotency_key).first()
@@ -1289,10 +1314,10 @@ class InvoiceService:
         commit: bool = True,
     ) -> Dict[str, Any]:
         """Admin-only: approve a pending credit note and reconcile parent invoice balances."""
-        if current_user.role != "admin":
+        if not has_effective_permission(db, current_user, "can_approve_invoices"):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="Only Administrators can approve credit notes.",
+                detail="You do not have permission to approve credit notes.",
             )
 
         cn = db.query(CreditNote).filter(CreditNote.id == credit_note_id).with_for_update().first()
@@ -1379,10 +1404,10 @@ class InvoiceService:
         current_user: User,
     ) -> Dict[str, Any]:
         """Admin-only: reject a pending credit note without altering invoice receivables."""
-        if current_user.role != "admin":
+        if not has_effective_permission(db, current_user, "can_approve_invoices"):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="Only Administrators can reject credit notes.",
+                detail="You do not have permission to reject credit notes.",
             )
 
         cn = db.query(CreditNote).filter(CreditNote.id == credit_note_id).with_for_update().first()
@@ -1513,6 +1538,9 @@ class InvoiceService:
         page: int = 1,
         page_size: int = 50,
     ) -> Tuple[List[Dict[str, Any]], int]:
+        if current_user.role == "marketing_manager":
+            raise HTTPException(status_code=403, detail="Marketing Managers cannot access credit notes.")
+
         query = db.query(CreditNote).options(
             selectinload(CreditNote.lines).selectinload(CreditNoteLine.product),
             selectinload(CreditNote.invoice),
@@ -1587,6 +1615,9 @@ class InvoiceService:
         if not cn:
             raise HTTPException(status_code=404, detail="Credit note not found.")
 
+        if current_user.role == "marketing_manager":
+            raise HTTPException(status_code=403, detail="Marketing Managers cannot access credit notes.")
+
         accessible_reps = _accessible_rep_ids(db, current_user)
         if accessible_reps is not None:
             inv = cn.invoice
@@ -1607,6 +1638,48 @@ class InvoiceService:
                 raise HTTPException(status_code=403, detail="You do not have permission to view this credit note.")
 
         return InvoiceService._enrich_credit_note(cn)
+
+    @staticmethod
+    def get_credit_notes_summary(db: Session, current_user: User) -> Dict[str, Any]:
+        if current_user.role == "marketing_manager":
+            raise HTTPException(status_code=403, detail="Marketing Managers cannot access credit notes.")
+
+        query = db.query(CreditNote)
+        accessible_reps = _accessible_rep_ids(db, current_user)
+        if accessible_reps is not None:
+            query = (
+                query.outerjoin(Invoice, CreditNote.invoice_id == Invoice.id)
+                .outerjoin(SellInOrder, Invoice.order_id == SellInOrder.id)
+                .filter(
+                    or_(
+                        SellInOrder.rep_id.in_(accessible_reps),
+                        Invoice.employee_id.in_(accessible_reps),
+                        Invoice.created_by_id.in_(accessible_reps),
+                        Invoice.created_by_id == current_user.id,
+                        CreditNote.created_by_id.in_(accessible_reps),
+                        CreditNote.created_by_id == current_user.id,
+                    )
+                )
+            )
+
+        rows = query.with_entities(CreditNote.status, CreditNote.total_amount).all()
+        total_count = len(rows)
+        pending_count = sum(1 for s, _ in rows if s == "pending")
+        approved_count = sum(1 for s, _ in rows if s == "approved")
+        rejected_count = sum(1 for s, _ in rows if s == "rejected")
+        voided_count = sum(1 for s, _ in rows if s == "voided")
+        total_credited_amount = sum(
+            (Decimal(str(amt or 0)) for s, amt in rows if s == "approved"),
+            Decimal("0.00"),
+        )
+        return {
+            "total_count": total_count,
+            "pending_count": pending_count,
+            "approved_count": approved_count,
+            "rejected_count": rejected_count,
+            "voided_count": voided_count,
+            "total_credited_amount": total_credited_amount,
+        }
 
     @staticmethod
     def get_invoice(db: Session, invoice_id: uuid.UUID, current_user: User) -> Dict[str, Any]:

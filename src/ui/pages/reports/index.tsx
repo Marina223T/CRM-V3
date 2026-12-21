@@ -28,6 +28,7 @@ import { useT } from '@/lib/i18n'
 import { isReportAuthorizedForRole, REPORT_CATALOG } from './reportCatalog'
 import { exportReportToExcel, validateExportPermission } from '@/lib/export/reportExport'
 import { reportsApi } from '@/lib/reports/reports-service'
+import { useAuth } from '@/lib/auth'
 import type { UserRole } from '@/lib/auth/types'
 
 export interface ReportsPageProps {
@@ -50,6 +51,7 @@ export default function ReportsPage({
   onAction,
 }: ReportsPageProps) {
   const { t, lang } = useT()
+  const { user } = useAuth()
 
   // Determine authorized initial report ID
   const defaultReportId = role === 'rep'
@@ -91,13 +93,14 @@ export default function ReportsPage({
       name: currentUserName,
       role,
       businessUnit,
+      permissions: user?.permissions,
     }
     const authCheck = validateExportPermission(currentUserObj, selectedReportId || undefined)
 
     if (!authCheck.allowed) {
       const msg = lang === 'ar'
-        ? (authCheck.error || 'غير مصرح بتصدير البيانات والتقارير المالية أو التشغيلية.')
-        : (authCheck.error || 'Permission Denied: Medical Representatives are not permitted to export data.')
+        ? 'ليس لديك صلاحية تصدير البيانات.'
+        : (authCheck.error || "You don't have permission to export data.")
       if (onAction) onAction(msg)
       else alert(msg)
       return
@@ -127,6 +130,13 @@ export default function ReportsPage({
       const msg = lang === 'ar' ? `تم تصدير تقرير ${getReportTitle(selectedReportId)} بنجاح.` : `Exported ${getReportTitle(selectedReportId)} successfully.`
       if (onAction) onAction(msg)
     } catch (err: unknown) {
+      const status = (err as { status?: number })?.status
+      if (status === 403) {
+        const deniedMsg = lang === 'ar' ? 'ليس لديك صلاحية تصدير البيانات.' : "You don't have permission to export data."
+        if (onAction) onAction(deniedMsg)
+        else alert(deniedMsg)
+        return
+      }
       const errDetail = err instanceof Error ? err.message : String(err)
       const errPrefix = lang === 'ar' ? 'فشل التصدير: ' : 'Export failed: '
       if (onAction) onAction(`${errPrefix}${errDetail}`)

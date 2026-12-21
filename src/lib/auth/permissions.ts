@@ -16,18 +16,22 @@ export const ALL_STANDARD_PAGES = [
   'Targets',
   'Visits',
   'Visit plan',
+  'Daily Report',
   'Budgets',
   'Reports',
 ]
 
 export const ALL_ADMIN_PAGES = [
   'Admin',
+  'Organization Management',
   'Users',
   'Products & Batches',
   'Territories',
   'Audit log',
   'Settings',
 ]
+
+export const ALL_OPERATIONAL_PAGES = [...ALL_STANDARD_PAGES, 'Home', 'Territories', 'Products & Batches']
 
 export const ALL_PAGES = [...ALL_STANDARD_PAGES, ...ALL_ADMIN_PAGES]
 
@@ -39,10 +43,13 @@ export const ROLE_ALLOWED_PAGES: Record<UserRole, string[]> = {
     'Clients',
     'Visits',
     'Visit plan',
+    'Daily Report',
     'Sell-out',
     'Performance Analytics',
     'Targets',
+    'Budgets',
     'Reports',
+    'Territories',
   ],
   business_unit_manager: [
     'Dashboard',
@@ -50,9 +57,11 @@ export const ROLE_ALLOWED_PAGES: Record<UserRole, string[]> = {
     'Clients',
     'Visits',
     'Visit plan',
+    'Daily Report',
     'Sell-out',
     'Performance Analytics',
     'Targets',
+    'Budgets',
     'Reports',
     'Territories',
   ],
@@ -69,6 +78,7 @@ export const ROLE_ALLOWED_PAGES: Record<UserRole, string[]> = {
     'Clients',
     'Visits',
     'Visit plan',
+    'Daily Report',
     'Sell-out',
     'Targets',
     'Performance Analytics',
@@ -93,26 +103,18 @@ export function getDefaultPermissions(role: UserRole): UserPermissions {
       canApproveInvoices: true,
       canExport: true,
       canDeleteData: true,
+      canTransferDoctor: true,
     }
   }
 
-  if (role === 'first_line_manager') {
+  if (role === 'first_line_manager' || role === 'business_unit_manager') {
     return {
-      pages: [...ROLE_ALLOWED_PAGES.first_line_manager],
+      pages: [...ROLE_ALLOWED_PAGES[role]],
       canEditPrices: false,
       canApproveInvoices: false,
       canExport: true,
       canDeleteData: false,
-    }
-  }
-
-  if (role === 'business_unit_manager') {
-    return {
-      pages: [...ROLE_ALLOWED_PAGES.business_unit_manager],
-      canEditPrices: false,
-      canApproveInvoices: false,
-      canExport: true,
-      canDeleteData: false,
+      canTransferDoctor: true,
     }
   }
 
@@ -123,6 +125,7 @@ export function getDefaultPermissions(role: UserRole): UserPermissions {
       canApproveInvoices: false,
       canExport: true,
       canDeleteData: false,
+      canTransferDoctor: false,
     }
   }
 
@@ -132,6 +135,7 @@ export function getDefaultPermissions(role: UserRole): UserPermissions {
     canApproveInvoices: false,
     canExport: false,
     canDeleteData: false,
+    canTransferDoctor: false,
   }
 }
 
@@ -143,25 +147,16 @@ export function sanitizeRolePermissions(
   newRole: UserRole,
   currentPermissions: UserPermissions
 ): UserPermissions {
-  const allowedPages = new Set(ROLE_ALLOWED_PAGES[newRole])
-  const filteredPages = currentPermissions.pages.filter((p) => allowedPages.has(p))
-
-  // If filtered pages lost core pages, merge defaults
   const defaults = getDefaultPermissions(newRole)
-  const combinedPages = Array.from(new Set([...filteredPages, ...defaults.pages]))
+  const combinedPages = Array.from(new Set([...(currentPermissions.pages || []), ...defaults.pages]))
 
   return {
     pages: combinedPages,
-    canEditPrices: newRole === 'admin' ? currentPermissions.canEditPrices : false,
-    canApproveInvoices:
-      newRole === 'admin' || newRole === 'business_unit_manager'
-        ? currentPermissions.canApproveInvoices
-        : false,
-    canExport:
-      newRole === 'rep'
-        ? false
-        : (currentPermissions.canExport ?? defaults.canExport),
-    canDeleteData: newRole === 'admin' ? currentPermissions.canDeleteData : false,
+    canEditPrices: currentPermissions.canEditPrices ?? defaults.canEditPrices,
+    canApproveInvoices: currentPermissions.canApproveInvoices ?? defaults.canApproveInvoices,
+    canExport: currentPermissions.canExport ?? defaults.canExport,
+    canDeleteData: currentPermissions.canDeleteData ?? defaults.canDeleteData,
+    canTransferDoctor: currentPermissions.canTransferDoctor ?? defaults.canTransferDoctor,
   }
 }
 
@@ -176,6 +171,7 @@ export function getUserPermissions(user?: User | null, fallbackRole: UserRole = 
     canApproveInvoices: user.permissions.canApproveInvoices ?? defaults.canApproveInvoices,
     canExport: user.permissions.canExport ?? defaults.canExport,
     canDeleteData: user.permissions.canDeleteData ?? defaults.canDeleteData,
+    canTransferDoctor: user.permissions.canTransferDoctor ?? defaults.canTransferDoctor,
   }
 }
 

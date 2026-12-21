@@ -13,6 +13,7 @@ EXEMPT_CSRF_PATHS = {
     "/api/v1/auth/resend-verification",
     "/api/v1/auth/forgot-password",
     "/api/v1/auth/reset-password",
+    "/api/v1/auth/validate-invitation",
     "/api/v1/auth/accept-invitation",
 }
 

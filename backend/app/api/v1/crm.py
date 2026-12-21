@@ -21,6 +21,7 @@ from app.schemas.crm import (
     HCPCreate,
     HCPListResponse,
     HCPResponse,
+    HCPTransferRequest,
     HCPUpdate,
     SpecialtyCreate,
     SpecialtyListResponse,
@@ -46,10 +47,24 @@ router = APIRouter(prefix="/crm", tags=["CRM Master Data"])
 @router.get("/territories", response_model=TerritoryListResponse)
 def get_territories(
     active_only: bool = Query(False),
+    governorate_id: Optional[uuid.UUID] = Query(None),
+    city_id: Optional[uuid.UUID] = Query(None),
+    manager_id: Optional[uuid.UUID] = Query(None),
+    unassigned_only: bool = Query(False),
+    level: Optional[str] = Query(None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    items = crm_service.list_territories(db, active_only=active_only)
+    items = crm_service.list_territories(
+        db,
+        active_only=active_only,
+        current_user=current_user,
+        governorate_id=governorate_id,
+        city_id=city_id,
+        manager_id=manager_id,
+        unassigned_only=unassigned_only,
+        level=level,
+    )
     return {"items": items, "total": len(items)}
 
 
@@ -61,20 +76,7 @@ def create_territory(
 ):
     terr = crm_service.create_territory(db, payload, current_user)
     db.commit()
-    return TerritoryResponse(
-        id=str(terr.id),
-        name=terr.name,
-        name_ar=terr.name_ar,
-        region=terr.region,
-        target=terr.target,
-        target_currency=terr.target_currency,
-        is_active=terr.is_active,
-        lead_rep=None,
-        assigned_reps_count=0,
-        accounts_count=0,
-        created_at=terr.created_at,
-        updated_at=terr.updated_at,
-    )
+    return crm_service.get_territory_by_id(db, terr.id, current_user)
 
 
 @router.get("/territories/{territory_id}", response_model=TerritoryResponse)
@@ -83,14 +85,7 @@ def get_territory(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    terr = db.get(Territory, territory_id)
-    if not terr:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Territory not found.")
-    items = crm_service.list_territories(db, active_only=False)
-    match = next((item for item in items if item["id"] == str(territory_id)), None)
-    if not match:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Territory not found.")
-    return match
+    return crm_service.get_territory_by_id(db, territory_id, current_user)
 
 
 @router.put("/territories/{territory_id}", response_model=TerritoryResponse)
@@ -102,9 +97,7 @@ def update_territory(
 ):
     terr = crm_service.update_territory(db, territory_id, payload, current_user)
     db.commit()
-    items = crm_service.list_territories(db, active_only=False)
-    match = next((item for item in items if item["id"] == str(territory_id)), None)
-    return match
+    return crm_service.get_territory_by_id(db, terr.id, current_user)
 
 
 @router.delete("/territories/{territory_id}", response_model=TerritoryResponse)
@@ -115,9 +108,7 @@ def archive_territory(
 ):
     terr = crm_service.archive_territory(db, territory_id, current_user)
     db.commit()
-    items = crm_service.list_territories(db, active_only=False)
-    match = next((item for item in items if item["id"] == str(territory_id)), None)
-    return match
+    return crm_service.get_territory_by_id(db, terr.id, current_user)
 
 
 @router.post("/territories/{territory_id}/assign", response_model=UserTerritoryAssignmentResponse)
@@ -133,6 +124,7 @@ def assign_user_to_territory(
         user_id=payload.user_id,
         role_in_territory=payload.role_in_territory,
         admin_user=current_user,
+        confirm_hierarchy_conflict=payload.confirm_hierarchy_conflict,
     )
     db.commit()
     return UserTerritoryAssignmentResponse(
@@ -146,6 +138,17 @@ def assign_user_to_territory(
         is_active=assignment.is_active,
         assigned_at=assignment.assigned_at,
     )
+
+
+@router.delete("/territories/{territory_id}/assignments/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+def unassign_user_from_territory(
+    territory_id: uuid.UUID,
+    user_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    crm_service.unassign_user_from_territory(db, territory_id=territory_id, user_id=user_id, admin_user=current_user)
+    db.commit()
 
 
 # ─── Specialties ─────────────────────────────────────────────────────────────
@@ -422,6 +425,7 @@ def get_hcps(
             notes=item["notes"],
             is_active=item["active"],
             associated_hco_count=len(item["associated_hco_names"]),
+            created_by_id=item.get("created_by_id"),
             created_at=item["created_at"],
             updated_at=item["updated_at"],
         )
@@ -464,6 +468,7 @@ def create_hcp(
         notes=hcp.notes,
         is_active=hcp.is_active,
         associated_hco_count=0,
+        created_by_id=str(hcp.created_by_id) if getattr(hcp, "created_by_id", None) else None,
         created_at=hcp.created_at,
         updated_at=hcp.updated_at,
         updated_by_id=str(hcp.updated_by_id) if getattr(hcp, "updated_by_id", None) else None,
@@ -508,6 +513,7 @@ def get_hcp_detail(
         notes=hcp.notes,
         is_active=hcp.is_active,
         associated_hco_count=len(hcp.affiliations),
+        created_by_id=str(hcp.created_by_id) if getattr(hcp, "created_by_id", None) else None,
         created_at=hcp.created_at,
         updated_at=hcp.updated_at,
         updated_by_id=str(hcp.updated_by_id) if getattr(hcp, "updated_by_id", None) else None,
@@ -549,6 +555,7 @@ def update_hcp(
         notes=hcp.notes,
         is_active=hcp.is_active,
         associated_hco_count=len(hcp.affiliations),
+        created_by_id=str(hcp.created_by_id) if getattr(hcp, "created_by_id", None) else None,
         created_at=hcp.created_at,
         updated_at=hcp.updated_at,
         updated_by_id=str(hcp.updated_by_id) if getattr(hcp, "updated_by_id", None) else None,
@@ -589,6 +596,54 @@ def archive_hcp(
         notes=hcp.notes,
         is_active=hcp.is_active,
         associated_hco_count=len(hcp.affiliations),
+        created_at=hcp.created_at,
+        updated_at=hcp.updated_at,
+        updated_by_id=str(hcp.updated_by_id) if getattr(hcp, "updated_by_id", None) else None,
+    )
+
+
+@router.post("/hcps/{hcp_id}/transfer", response_model=HCPResponse)
+def transfer_hcp(
+    hcp_id: uuid.UUID,
+    payload: HCPTransferRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    hcp = crm_service.transfer_hcp(
+        db=db,
+        hcp_id=hcp_id,
+        new_rep_id=payload.new_rep_id,
+        user=current_user,
+        reason=payload.reason,
+    )
+    db.commit()
+    return HCPResponse(
+        id=str(hcp.id),
+        full_name=hcp.full_name,
+        full_name_ar=hcp.full_name_ar,
+        professional_title=hcp.professional_title,
+        hcp_type=hcp.hcp_type,
+        specialty_id=str(hcp.specialty_id) if hcp.specialty_id else None,
+        specialty_name=hcp.specialty.name if hcp.specialty else None,
+        sub_specialty=hcp.sub_specialty,
+        classification=hcp.classification,
+        territory_id=str(hcp.territory_id) if hcp.territory_id else None,
+        region=hcp.region,
+        city=hcp.city,
+        governorate=hcp.governorate,
+        address=hcp.address,
+        latitude=float(hcp.latitude) if hcp.latitude is not None else None,
+        longitude=float(hcp.longitude) if hcp.longitude is not None else None,
+        phone=hcp.phone,
+        email=hcp.email,
+        license_number=hcp.license_number,
+        assigned_rep_id=str(hcp.assigned_rep_id) if hcp.assigned_rep_id else None,
+        assigned_rep_name=hcp.assigned_rep.full_name if hcp.assigned_rep else None,
+        relationship_status=hcp.relationship_status,
+        notes=hcp.notes,
+        is_active=hcp.is_active,
+        associated_hco_count=len(hcp.affiliations),
+        created_by_id=str(hcp.created_by_id) if getattr(hcp, "created_by_id", None) else None,
         created_at=hcp.created_at,
         updated_at=hcp.updated_at,
         updated_by_id=str(hcp.updated_by_id) if getattr(hcp, "updated_by_id", None) else None,

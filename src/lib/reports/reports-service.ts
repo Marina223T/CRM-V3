@@ -46,7 +46,6 @@ function buildQuery(params: Record<string, string | number | undefined | null>):
 export interface ReportQueryParams {
   start_date?: string
   end_date?: string
-  business_unit?: string
   territory_id?: string
   flm_id?: string
   rep_id?: string
@@ -355,7 +354,22 @@ export const reportsApi = {
     })
 
     if (!res.ok) {
-      throw new Error(`Export failed with HTTP ${res.status}`)
+      let detail = ''
+      try {
+        const err = await res.json()
+        if (err && typeof err.detail === 'string') {
+          detail = err.detail
+        }
+      } catch {
+        // Ignore JSON parse errors
+      }
+      const message =
+        res.status === 403
+          ? "You don't have permission to export data."
+          : detail || `Export failed with HTTP ${res.status}`
+      const error = new Error(message) as Error & { status?: number }
+      error.status = res.status
+      throw error
     }
 
     const blob = await res.blob()

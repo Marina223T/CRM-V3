@@ -1032,9 +1032,6 @@ export function AdminDashboard({
                       <div className="leaderboard-rep-name" style={{ fontWeight: 700, fontSize: '0.88rem', color: 'var(--heading-text, #0F172A)' }}>
                         {rep.name}
                       </div>
-                      <div className="leaderboard-rep-sub" style={{ fontSize: '0.75rem', color: 'var(--muted-text, #64748B)' }}>
-                        {rep.business_unit || (isAr ? 'وحدة عامة' : 'General BU')}
-                      </div>
                     </div>
                   </div>
 

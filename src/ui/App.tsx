@@ -30,6 +30,7 @@ import TargetsPage from '@/ui/pages/targets'
 import VisitsPage from '@/ui/pages/visits'
 import { NewVisitWizard } from '@/ui/pages/visits/components/NewVisitWizard'
 import VisitPlanPage from '@/ui/pages/visit-plan'
+import DailyReportPage from '@/ui/pages/daily-report'
 import BudgetsPage from '@/ui/pages/budgets'
 import AdminPage from '@/ui/pages/admin'
 import LoginPage from '@/ui/pages/login'
@@ -209,7 +210,8 @@ function AppContent() {
   }, [])
 
   const navigateTo = (page: string, options?: { filter?: string; overlay?: string }) => {
-    if (!canAccessPage(page, role, user)) {
+    const unguardedPages = new Set(['Home', 'Profile', 'More', 'Login', 'Settings'])
+    if (!unguardedPages.has(page) && !canAccessPage(page, role, user)) {
       action(t('app.toastNoPageAccess'))
       setActive('Home')
       return
@@ -334,7 +336,6 @@ function AppContent() {
               role={role}
               currentUserName={currentUserName}
               currentUserId={user.id}
-              businessUnit={user.businessUnit}
             />
           )}
           {active === 'Distribution Overview' && canAccessPage('Distribution Overview', role, user) && (
@@ -383,7 +384,6 @@ function AppContent() {
               role={role}
               currentUserName={currentUserName}
               currentUserId={user.id}
-              businessUnit={user.businessUnit}
               onAction={action}
             />
           )}
@@ -407,7 +407,6 @@ function AppContent() {
               role={role}
               currentUserName={user.name}
               currentUserId={user.id}
-              businessUnit={user.businessUnit}
               onAction={action}
             />
           )}
@@ -419,7 +418,6 @@ function AppContent() {
               role={role}
               currentUserName={currentUserName}
               currentUserId={user.id}
-              businessUnit={user.businessUnit}
             />
           )}
           {active === 'Visit plan' && canAccessPage('Visit plan', role, user) && (
@@ -427,8 +425,13 @@ function AppContent() {
               role={role}
               currentUserName={currentUserName}
               currentUserId={user.id}
-              businessUnit={user.businessUnit}
               filter={pageFilter['Visit plan']}
+            />
+          )}
+          {active === 'Daily Report' && canAccessPage('Daily Report', role, user) && (
+            <DailyReportPage
+              onNewVisit={() => setOverlay('visit')}
+              onAddDoctor={() => setOverlay('customer')}
             />
           )}
           {active === 'Budgets' && canAccessPage('Budgets', role, user) && (
@@ -439,7 +442,6 @@ function AppContent() {
               role={role}
               currentUserName={currentUserName}
               currentUserId={user.id}
-              businessUnit={user.businessUnit}
               initialReportId={pageFilter['Reports'] || undefined}
               onClearFilter={() => clearPageFilter('Reports')}
               onAction={action}
@@ -455,11 +457,14 @@ function AppContent() {
             />
           )}
           {active === 'Admin' && canAccessPage('Admin', role, user) && <AdminPage />}
+          {active === 'Organization Management' && canAccessPage('Organization Management', role, user) && (
+            <AdminPage initialSubpage="organization" />
+          )}
           {active === 'Users' && canAccessPage('Users', role, user) && (
             <AdminPage initialSubpage="users" filter={pageFilter['Users']} />
           )}
-          {active === 'Products & Batches' && canAccessPage('Products & Batches', role, user) && <AdminPage initialSubpage="products" />}
-          {active === 'Territories' && canAccessPage('Territories', role, user) && <AdminPage initialSubpage="territories" />}
+          {active === 'Products & Batches' && canAccessPage('Products & Batches', role, user) && <AdminPage initialSubpage="products" role={role} />}
+          {active === 'Territories' && canAccessPage('Territories', role, user) && <AdminPage initialSubpage="territories" role={role} />}
           {active === 'Audit log' && canAccessPage('Audit log', role, user) && <AdminPage initialSubpage="audit-log" />}
           {active === 'Settings' && (canAccessPage('Settings', role, user) ? (
             <AdminPage
@@ -507,7 +512,17 @@ function AppContent() {
           open('logout')
         }}
         userName={currentUserName}
-        accountType={role === 'admin' ? t('app.adminAccount') : t('app.repAccount')}
+        accountType={
+          role === 'admin'
+            ? t('app.adminAccount')
+            : role === 'business_unit_manager'
+              ? 'Business Unit Manager'
+              : role === 'first_line_manager'
+                ? 'First Line Manager'
+                : role === 'marketing_manager'
+                  ? 'Marketing Manager'
+                  : t('app.repAccount')
+        }
       />
 
       {/* Mobile Bottom Navigation (<768px) */}

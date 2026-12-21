@@ -1,4 +1,4 @@
-import { ClipboardCheck, MapPin, Package, Settings2, Users } from 'lucide-react'
+import { ClipboardCheck, GitBranch, MapPin, Package, Settings2, Users } from 'lucide-react'
 import type { ElementType } from 'react'
 
 export interface AdminSectionItem {
@@ -9,6 +9,7 @@ export interface AdminSectionItem {
 }
 
 export const adminSections: AdminSectionItem[] = [
+  { key: 'organization', label: 'Organization Management', description: 'Org hierarchy, BUM/FLM/Rep assignments & activation', icon: GitBranch },
   { key: 'users', label: 'Users', description: 'User roles, permissions & rep assignments', icon: Users },
   { key: 'products', label: 'Products & Batches', description: 'Product catalog, formulations & expiry lots', icon: Package },
   { key: 'territories', label: 'Territories', description: 'Geographic regions, rep coverage & quotas', icon: MapPin },

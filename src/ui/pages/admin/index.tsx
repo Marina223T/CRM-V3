@@ -4,11 +4,13 @@ import { Button } from '@/ui/design-system/components/Button'
 import { useT } from '@/lib/i18n'
 import { AdminNavCards } from './components/AdminNavCards'
 import AdminUsersPage from './users'
+import AdminOrganizationPage from './organization'
 import AdminProductsPage from './products'
 import AdminTerritoriesPage from './territories'
 import AdminAuditLogPage from './audit-log'
 import AdminSettingsPage from './settings'
 
+import { canAccessPage, useAuth } from '@/lib/auth'
 import type { UserRole } from '@/lib/auth/types'
 
 export interface AdminPageProps {
@@ -33,72 +35,72 @@ export default function AdminPage({
   onAction,
 }: AdminPageProps) {
   const { t } = useT()
+  const { user, role: authRole } = useAuth()
+  const effectiveRole = (user?.role || role || authRole) as UserRole
+  const canViewAdminHub = canAccessPage('Admin', effectiveRole, user)
   const [selected, setSelected] = useState<string | null>(initialSubpage || null)
 
   useEffect(() => {
     if (initialSubpage) setSelected(initialSubpage)
   }, [initialSubpage])
 
-  if (selected === 'users') {
-    return (
+  const backToAdminButton = canViewAdminHub ? (
+    <div style={{ padding: '24px 32px 0' }}>
+      <Button variant="text" onClick={() => setSelected(null)}>
+        <ArrowLeft /> {t('admin.backToAdmin')}
+      </Button>
+    </div>
+  ) : null
+
+  if (selected === 'users' && canAccessPage('Users', effectiveRole, user)) {
+  return (
       <div>
-        <div style={{ padding: '24px 32px 0' }}>
-          <Button variant="text" onClick={() => setSelected(null)}>
-            <ArrowLeft /> {t('admin.backToAdmin')}
-          </Button>
-        </div>
+        {backToAdminButton}
         <AdminUsersPage initialTab={filter === 'pending' ? 'pending' : 'all'} />
       </div>
     )
   }
 
-  if (selected === 'products') {
-    return (
+  if (selected === 'organization' && canAccessPage('Organization Management', effectiveRole, user)) {
+  return (
       <div>
-        <div style={{ padding: '24px 32px 0' }}>
-          <Button variant="text" onClick={() => setSelected(null)}>
-            <ArrowLeft /> {t('admin.backToAdmin')}
-          </Button>
-        </div>
+        {backToAdminButton}
+        <AdminOrganizationPage />
+      </div>
+    )
+  }
+
+  if (selected === 'products' && canAccessPage('Products & Batches', effectiveRole, user)) {
+  return (
+      <div>
+        {backToAdminButton}
         <AdminProductsPage />
       </div>
     )
   }
 
-  if (selected === 'territories') {
-    return (
+  if (selected === 'territories' && canAccessPage('Territories', effectiveRole, user)) {
+  return (
       <div>
-        <div style={{ padding: '24px 32px 0' }}>
-          <Button variant="text" onClick={() => setSelected(null)}>
-            <ArrowLeft /> {t('admin.backToAdmin')}
-          </Button>
-        </div>
+        {backToAdminButton}
         <AdminTerritoriesPage />
       </div>
     )
   }
 
-  if (selected === 'audit-log') {
-    return (
+  if (selected === 'audit-log' && canAccessPage('Audit log', effectiveRole, user)) {
+  return (
       <div>
-        <div style={{ padding: '24px 32px 0' }}>
-          <Button variant="text" onClick={() => setSelected(null)}>
-            <ArrowLeft /> {t('admin.backToAdmin')}
-          </Button>
-        </div>
+        {backToAdminButton}
         <AdminAuditLogPage />
       </div>
     )
   }
 
-  if (selected === 'settings') {
-    return (
+  if (selected === 'settings' && canAccessPage('Settings', effectiveRole, user)) {
+  return (
       <div>
-        <div style={{ padding: '24px 32px 0' }}>
-          <Button variant="text" onClick={() => setSelected(null)}>
-            <ArrowLeft /> {t('admin.backToAdmin')}
-          </Button>
-        </div>
+        {backToAdminButton}
         <AdminSettingsPage
           currentUserName={currentUserName}
           currentUserEmail={currentUserEmail}
@@ -109,6 +111,10 @@ export default function AdminPage({
         />
       </div>
     )
+  }
+
+  if (!canViewAdminHub) {
+    return null
   }
 
   return (

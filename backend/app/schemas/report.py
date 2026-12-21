@@ -18,7 +18,6 @@ from pydantic import BaseModel, Field
 class ReportFilterParams(BaseModel):
     start_date: Optional[datetime] = None
     end_date: Optional[datetime] = None
-    business_unit: Optional[str] = None
     territory_id: Optional[uuid.UUID] = None
     flm_id: Optional[uuid.UUID] = None
     rep_id: Optional[uuid.UUID] = None

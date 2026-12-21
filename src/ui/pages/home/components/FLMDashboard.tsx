@@ -126,7 +126,7 @@ export function FLMDashboard({ user }: FLMDashboardProps) {
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
       <div className="panel" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '16px 20px' }}>
         <div>
-          <span className="eyebrow">{user?.businessUnit || (isAr ? 'الفريق الميداني' : 'Field Team')}</span>
+          <span className="eyebrow">{user?.region || (isAr ? 'الفريق الميداني' : 'Field Team')}</span>
           <h2 style={{ margin: 0 }}>{isAr ? 'لوحة مشرف الخط الأول' : 'First-Line Manager Dashboard'}</h2>
         </div>
         <div style={{ display: 'flex', gap: '8px' }}>

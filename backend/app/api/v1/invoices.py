@@ -1,8 +1,8 @@
 import uuid
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, get_db
@@ -12,6 +12,7 @@ from app.schemas.invoice import (
     CreditNoteListResponse,
     CreditNoteRejectRequest,
     CreditNoteResponse,
+    CreditNoteSummaryResponse,
     InvoiceAgingSummary,
     InvoiceDraftCreate,
     InvoiceDraftUpdate,
@@ -47,6 +48,86 @@ def list_uninvoiced_deliveries(
         current_user=current_user,
         order_id=order_id,
         distributor_id=distributor_id,
+    )
+
+
+# ─── Export Confirmed Invoices ────────────────────────────────────────────────
+
+@router.get(
+    "/export",
+    summary="Export confirmed invoices to Excel (.xlsx)",
+)
+def export_confirmed_invoices(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Exports all confirmed invoices within the user's organizational scope.
+    Authorization (can_export) is enforced BEFORE any invoice data query.
+    """
+    from app.services.org_scope import has_effective_permission
+    from app.services import report_service
+
+    if not has_effective_permission(db, current_user, "can_export"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You don't have permission to export data.",
+        )
+
+    items, _ = InvoiceService.list_invoices(
+        db=db,
+        current_user=current_user,
+        page=1,
+        page_size=5000,
+    )
+    excluded_statuses = {"draft", "voided", "void", "pending", "rejected"}
+    confirmed = [
+        inv for inv in items
+        if (str(getattr(inv, "status", "") or "").lower() not in excluded_statuses)
+    ]
+
+    if not confirmed:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No confirmed invoices available to export.",
+        )
+
+    headers = [
+        "Invoice #",
+        "Order #",
+        "Customer",
+        "Supply Date",
+        "Status",
+        "Subtotal (EGP)",
+        "Tax (EGP)",
+        "Total (EGP)",
+        "Paid (EGP)",
+        "Remaining (EGP)",
+    ]
+    rows = []
+    for inv in confirmed:
+        rows.append([
+            str(getattr(inv, "invoice_number", "") or inv.id),
+            str(getattr(inv, "order_number", "") or ""),
+            str(getattr(inv, "distributor_name", "") or ""),
+            str(getattr(inv, "issue_date", "") or ""),
+            str(getattr(inv, "status", "") or ""),
+            str(getattr(inv, "subtotal", "0")),
+            str(getattr(inv, "tax_amount", "0")),
+            str(getattr(inv, "total_amount", "0")),
+            str(getattr(inv, "paid_amount", "0")),
+            str(getattr(inv, "remaining_balance", "0")),
+        ])
+
+    file_bytes = report_service.generate_xlsx_bytes("Confirmed Invoices", headers, rows)
+    filename = f"Navigen_Confirmed_Invoices_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.xlsx"
+    return Response(
+        content=file_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Exported-Count": str(len(confirmed)),
+        },
     )
 
 
@@ -147,6 +228,18 @@ def list_credit_notes(
         "page_size": page_size,
         "total_pages": total_pages,
     }
+
+
+@router.get(
+    "/credit-notes/summary",
+    response_model=CreditNoteSummaryResponse,
+    summary="Get credit notes summary counts and total credited value",
+)
+def get_credit_notes_summary(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return InvoiceService.get_credit_notes_summary(db=db, current_user=current_user)
 
 
 @router.get(

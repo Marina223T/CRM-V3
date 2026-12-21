@@ -268,3 +268,12 @@ class InvoiceSummaryKPIs(BaseModel):
     total_credited_value_egp: Decimal
     net_receivable_egp: Decimal
     overdue_receivable_egp: Decimal
+
+
+class CreditNoteSummaryResponse(BaseModel):
+    total_count: int = 0
+    pending_count: int = 0
+    approved_count: int = 0
+    rejected_count: int = 0
+    voided_count: int = 0
+    total_credited_amount: Decimal = Decimal("0.00")

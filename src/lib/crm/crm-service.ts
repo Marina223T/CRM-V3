@@ -16,16 +16,40 @@ function csrfHeaders(): Record<string, string> {
   return csrf ? { 'X-CSRF-Token': csrf } : {}
 }
 
+export type TerritoryLevel = 'country' | 'governorate' | 'city' | 'district' | 'area'
+
+export interface TerritoryAssignedUserItem {
+  id: string
+  full_name: string
+  email: string
+  role: string
+  role_in_territory: string
+  manager_id?: string | null
+}
+
 export interface TerritoryItem {
   id: string
   name: string
   name_ar?: string | null
+  level: TerritoryLevel
+  parent_id?: string | null
+  parent_name?: string | null
+  primary_manager_id?: string | null
+  primary_manager_name?: string | null
+  primary_manager_role?: string | null
+  effective_manager_id?: string | null
+  effective_manager_name?: string | null
+  effective_manager_role?: string | null
+  is_inherited_manager?: boolean
+  inherited_from_id?: string | null
+  inherited_from_name?: string | null
   region?: string | null
   target: number
   target_currency: string
   is_active: boolean
   lead_rep?: string | null
   assigned_reps_count: number
+  assigned_users?: TerritoryAssignedUserItem[]
   accounts_count: number
   created_at: string
   updated_at: string
@@ -63,6 +87,7 @@ export interface ClientUnifiedItem {
   associated_hco_names: string[]
   associated_hcp_ids: string[]
   associated_hcp_names: string[]
+  created_by_id?: string | null
   created_at: string
   updated_at: string
 }
@@ -119,8 +144,24 @@ export const crmService = {
   },
 
   // ─── Territories ──────────────────────────────────────────────────────────
-  async fetchTerritories(activeOnly = false): Promise<TerritoryItem[]> {
-    const url = `${API_BASE}/crm/territories?active_only=${activeOnly}`
+  async fetchTerritories(
+    activeOnly = false,
+    filters?: {
+      governorate_id?: string
+      city_id?: string
+      manager_id?: string
+      unassigned_only?: boolean
+      level?: string
+    }
+  ): Promise<TerritoryItem[]> {
+    const sp = new URLSearchParams()
+    sp.set('active_only', String(activeOnly))
+    if (filters?.governorate_id) sp.set('governorate_id', filters.governorate_id)
+    if (filters?.city_id) sp.set('city_id', filters.city_id)
+    if (filters?.manager_id) sp.set('manager_id', filters.manager_id)
+    if (filters?.unassigned_only) sp.set('unassigned_only', 'true')
+    if (filters?.level) sp.set('level', filters.level)
+    const url = `${API_BASE}/crm/territories?${sp.toString()}`
     const res = await fetch(url, { credentials: 'include' })
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: 'Failed to fetch territories' }))
@@ -133,6 +174,9 @@ export const crmService = {
   async createTerritory(data: {
     name: string
     name_ar?: string
+    level?: TerritoryLevel
+    parent_id?: string | null
+    primary_manager_id?: string | null
     region?: string
     target: number
     target_currency?: string
@@ -155,6 +199,11 @@ export const crmService = {
     data: {
       name?: string
       name_ar?: string
+      level?: TerritoryLevel
+      parent_id?: string | null
+      clear_parent?: boolean
+      primary_manager_id?: string | null
+      clear_primary_manager?: boolean
       region?: string
       target?: number
       target_currency?: string
@@ -172,6 +221,40 @@ export const crmService = {
       throw new Error(err.detail || 'Failed to update territory')
     }
     return res.json()
+  },
+
+  async assignUserToTerritory(
+    territoryId: string,
+    payload: { user_id: string; role_in_territory?: string; confirm_hierarchy_conflict?: boolean }
+  ): Promise<void> {
+    const res = await fetch(`${API_BASE}/crm/territories/${territoryId}/assign`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json', ...csrfHeaders() },
+      body: JSON.stringify({
+        user_id: payload.user_id,
+        role_in_territory: payload.role_in_territory || 'assigned_rep',
+        confirm_hierarchy_conflict: Boolean(payload.confirm_hierarchy_conflict),
+      }),
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: 'Failed to assign user to territory' }))
+      const error = new Error(err.detail || 'Failed to assign user to territory') as Error & { status?: number }
+      error.status = res.status
+      throw error
+    }
+  },
+
+  async unassignUserFromTerritory(territoryId: string, userId: string): Promise<void> {
+    const res = await fetch(`${API_BASE}/crm/territories/${territoryId}/assignments/${userId}`, {
+      method: 'DELETE',
+      credentials: 'include',
+      headers: { ...csrfHeaders() },
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: 'Failed to remove user from territory' }))
+      throw new Error(err.detail || 'Failed to remove user from territory')
+    }
   },
 
   async archiveTerritory(id: string): Promise<TerritoryItem> {
@@ -349,6 +432,20 @@ export const crmService = {
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: 'Failed to archive Healthcare Professional' }))
       throw new Error(err.detail || 'Failed to archive Healthcare Professional')
+    }
+    return res.json()
+  },
+
+  async transferHcp(id: string, payload: { new_rep_id: string; reason?: string }): Promise<any> {
+    const res = await fetch(`${API_BASE}/crm/hcps/${encodeURIComponent(id)}/transfer`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json', ...csrfHeaders() },
+      body: JSON.stringify(payload),
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: 'Failed to transfer Healthcare Professional' }))
+      throw new Error(err.detail || 'Failed to transfer Healthcare Professional')
     }
     return res.json()
   },

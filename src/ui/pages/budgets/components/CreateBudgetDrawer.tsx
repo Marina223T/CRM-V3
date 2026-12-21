@@ -4,6 +4,7 @@ import { Button } from '@/ui/design-system/components/Button'
 import { FieldError } from '@/ui/design-system/components/FieldError'
 import { useT } from '@/lib/i18n'
 import { apiCreateBudget, type ApiBudget } from '@/lib/budgets/budgets-service'
+import { targetsApi } from '@/lib/targets/targets-service'
 import { emitDataChanged, showErrorToast, showSuccessToast } from '@/lib/feedback/mutation-feedback'
 
 import { API_BASE } from '@/lib/api/base-url'
@@ -12,16 +13,27 @@ export interface CreateBudgetDrawerProps {
   isOpen: boolean
   onClose: () => void
   onSaved: (budget: ApiBudget) => void
+  role?: string
+  availableParentBudgets?: ApiBudget[]
 }
 
-export function CreateBudgetDrawer({ isOpen, onClose, onSaved }: CreateBudgetDrawerProps) {
+export function CreateBudgetDrawer({
+  isOpen,
+  onClose,
+  onSaved,
+  role = 'admin',
+  availableParentBudgets = [],
+}: CreateBudgetDrawerProps) {
   const { lang } = useT()
+  const isAdmin = role === 'admin'
   const today = new Date().toISOString().slice(0, 10)
   const monthEnd = new Date(new Date().getFullYear(), new Date().getMonth() + 1, 0).toISOString().slice(0, 10)
 
   const [name, setName] = useState('')
-  const [scopeType, setScopeType] = useState<'company' | 'business_unit' | 'territory' | 'rep'>('company')
+  const [scopeType, setScopeType] = useState<'company' | 'bum' | 'territory' | 'rep'>(isAdmin ? 'company' : 'rep')
   const [scopeId, setScopeId] = useState('')
+  const [parentBudgetId, setParentBudgetId] = useState('')
+  const [notes, setNotes] = useState('')
   const [category, setCategory] = useState('Travel & Visits')
   const [status, setStatus] = useState<'draft' | 'active'>('active')
   const [periodStart, setPeriodStart] = useState(today)
@@ -29,6 +41,7 @@ export function CreateBudgetDrawer({ isOpen, onClose, onSaved }: CreateBudgetDra
   const [allocatedAmount, setAllocatedAmount] = useState('')
   const [territories, setTerritories] = useState<Array<{ id: string; name: string }>>([])
   const [reps, setReps] = useState<Array<{ id: string; full_name: string }>>([])
+  const [bums, setBums] = useState<Array<{ id: string; full_name: string }>>([])
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
 
@@ -36,19 +49,14 @@ export function CreateBudgetDrawer({ isOpen, onClose, onSaved }: CreateBudgetDra
     if (!isOpen) return
     void (async () => {
       try {
-        const [tRes, uRes] = await Promise.all([
-          fetch(`${API_BASE}/crm/territories?active_only=true`, { credentials: 'include' }),
-          fetch(`${API_BASE}/admin/users?page=1&page_size=200`, { credentials: 'include' }),
-        ])
-        if (tRes.ok) {
-          const td = await tRes.json()
-          setTerritories(Array.isArray(td.items) ? td.items : [])
-        }
-        if (uRes.ok) {
-          const ud = await uRes.json()
-          const list = Array.isArray(ud.items) ? ud.items : Array.isArray(ud) ? ud : []
-          setReps(list)
-        }
+        const opts = await targetsApi.getScopeOptions()
+        setTerritories(opts.territories || [])
+        const employees = [...(opts.flms || []), ...(opts.reps || [])].map((u) => ({
+          id: u.id,
+          full_name: u.name,
+        }))
+        setReps(employees)
+        setBums((opts.bums || []).map((u) => ({ id: u.id, full_name: u.name })))
       } catch {
         // non-blocking lookup
       }
@@ -92,6 +100,8 @@ export function CreateBudgetDrawer({ isOpen, onClose, onSaved }: CreateBudgetDra
         amount_allocated: amountNum,
         currency: 'EGP',
         status,
+        notes: notes.trim() || undefined,
+        parent_budget_id: parentBudgetId || undefined,
       })
       showSuccessToast(
         lang === 'ar'
@@ -103,6 +113,8 @@ export function CreateBudgetDrawer({ isOpen, onClose, onSaved }: CreateBudgetDra
       setName('')
       setAllocatedAmount('')
       setScopeId('')
+      setParentBudgetId('')
+      setNotes('')
       onClose()
     } catch (err) {
       const msg = showErrorToast(err, lang === 'ar' ? 'فشل إنشاء الميزانية' : 'Failed to create budget')
@@ -172,14 +184,15 @@ export function CreateBudgetDrawer({ isOpen, onClose, onSaved }: CreateBudgetDra
             <select
               style={inputStyle}
               value={scopeType}
+              disabled={!isAdmin}
               onChange={(e) => {
                 setScopeType(e.target.value as typeof scopeType)
                 setScopeId('')
               }}
             >
-              <option value="company">{lang === 'ar' ? 'الشركة بالكامل' : 'Company'}</option>
-              <option value="business_unit">{lang === 'ar' ? 'وحدة الأعمال' : 'Business Unit'}</option>
-              <option value="territory">{lang === 'ar' ? 'الإقليم' : 'Territory'}</option>
+              {isAdmin && <option value="company">{lang === 'ar' ? 'الشركة بالكامل' : 'Company'}</option>}
+              {isAdmin && <option value="bum">{lang === 'ar' ? 'مدير وحدة الأعمال (BUM)' : 'Business Unit Manager (BUM)'}</option>}
+              {isAdmin && <option value="territory">{lang === 'ar' ? 'الإقليم' : 'Territory'}</option>}
               <option value="rep">{lang === 'ar' ? 'مندوب' : 'Representative'}</option>
             </select>
           </label>
@@ -222,15 +235,15 @@ export function CreateBudgetDrawer({ isOpen, onClose, onSaved }: CreateBudgetDra
           </label>
         )}
 
-        {scopeType === 'business_unit' && (
+        {scopeType === 'bum' && (
           <label style={labelStyle}>
-            {lang === 'ar' ? 'وحدة الأعمال' : 'Business Unit'} *
-            <input
-              style={inputStyle}
-              value={scopeId}
-              onChange={(e) => setScopeId(e.target.value)}
-              placeholder="e.g. Pharma"
-            />
+            {lang === 'ar' ? 'مدير وحدة الأعمال (BUM)' : 'Business Unit Manager (BUM)'} *
+            <select style={inputStyle} value={scopeId} onChange={(e) => setScopeId(e.target.value)}>
+              <option value="">{lang === 'ar' ? 'اختر مدير وحدة الأعمال...' : 'Select BUM...'}</option>
+              {bums.map((b) => (
+                <option key={b.id} value={b.id}>{b.full_name} — Business Unit Manager</option>
+              ))}
+            </select>
           </label>
         )}
 
@@ -269,6 +282,33 @@ export function CreateBudgetDrawer({ isOpen, onClose, onSaved }: CreateBudgetDra
             <input type="date" style={inputStyle} value={periodEnd} onChange={(e) => setPeriodEnd(e.target.value)} />
           </label>
         </div>
+
+        {!isAdmin && availableParentBudgets.filter((b) => b.status === 'active' && b.scope_type !== 'company').length > 0 && (
+          <label style={labelStyle}>
+            {lang === 'ar' ? 'الميزانية الأب (اختياري)' : 'Parent Allocation (optional)'}
+            <select style={inputStyle} value={parentBudgetId} onChange={(e) => setParentBudgetId(e.target.value)}>
+              <option value="">{lang === 'ar' ? 'تحديد تلقائي من ميزانية النطاق' : 'Auto-resolve from active scope budget'}</option>
+              {availableParentBudgets
+                .filter((b) => b.status === 'active' && b.scope_type !== 'company')
+                .map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name} ({b.scope_type}) — {lang === 'ar' ? 'المتبقي' : 'Remaining'}: {b.remaining_amount} {b.currency}
+                  </option>
+                ))}
+            </select>
+          </label>
+        )}
+
+        <label style={labelStyle}>
+          {lang === 'ar' ? 'ملاحظات الغرض من التخصيص' : 'Allocation Notes (purpose)'}
+          <textarea
+            rows={2}
+            style={inputStyle}
+            placeholder={lang === 'ar' ? 'اشرح الغرض من تخصيص الميزانية...' : 'Explain the purpose of this budget allocation...'}
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+          />
+        </label>
       </div>
     </StandardModal>
   )

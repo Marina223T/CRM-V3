@@ -31,6 +31,7 @@ export function mapBackendUserToFrontend(backendUser: any): User {
         canApproveInvoices: backendUser.permissions.can_approve_invoices ?? defaultPerms.canApproveInvoices,
         canExport: backendUser.permissions.can_export ?? defaultPerms.canExport,
         canDeleteData: backendUser.permissions.can_delete_data ?? defaultPerms.canDeleteData,
+        canTransferDoctor: backendUser.permissions.can_transfer_doctor ?? defaultPerms.canTransferDoctor,
       }
     : defaultPerms
 
@@ -41,12 +42,23 @@ export function mapBackendUserToFrontend(backendUser: any): User {
     phone: backendUser.phone || undefined,
     role,
     region: backendUser.region || undefined,
-    businessUnit: backendUser.business_unit || undefined,
     status,
     emailVerified: Boolean(backendUser.is_email_verified),
     permissions: perms,
     managerId: backendUser.manager_id || undefined,
     requestedDate: backendUser.created_at ? backendUser.created_at.slice(0, 10) : undefined,
+    latestInvitation: backendUser.latest_invitation
+      ? {
+          id: backendUser.latest_invitation.id,
+          status: backendUser.latest_invitation.status,
+          deliveryStatus: backendUser.latest_invitation.delivery_status,
+          deliveryError: backendUser.latest_invitation.delivery_error ?? null,
+          lastDeliveryAttemptAt: backendUser.latest_invitation.last_delivery_attempt_at ?? null,
+          expiresAt: backendUser.latest_invitation.expires_at,
+          acceptedAt: backendUser.latest_invitation.accepted_at ?? null,
+          createdAt: backendUser.latest_invitation.created_at,
+        }
+      : undefined,
   }
 }
 
@@ -213,6 +225,42 @@ export async function resetPasswordWithToken(token: string, newPassword: string)
 }
 
 // ─── Invitation Acceptance ───────────────────────────────
+export interface ValidateInvitationResult {
+  valid: boolean
+  status: 'valid' | 'invalid' | 'revoked' | 'expired' | 'accepted'
+  message: string
+  full_name?: string | null
+  email_masked?: string | null
+  role?: string | null
+  expires_at?: string | null
+}
+
+export async function validateInvitation(token: string): Promise<ValidateInvitationResult> {
+  const trimmed = token.trim()
+  if (!trimmed || trimmed.length < 16) {
+    return {
+      valid: false,
+      status: 'invalid',
+      message: 'Invalid or missing invitation link.',
+    }
+  }
+
+  const res = await fetch(`${API_BASE}/auth/validate-invitation`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify({ token: trimmed }),
+  })
+
+  const resData = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    const detail = typeof resData?.detail === 'string' ? resData.detail : 'Unable to validate invitation.'
+    throw new Error(detail)
+  }
+
+  return resData as ValidateInvitationResult
+}
+
 export async function acceptInvitation(
   token: string,
   password: string,
@@ -250,6 +298,28 @@ export async function fetchCurrentUser(): Promise<User | null> {
   } catch {
     return null
   }
+}
+
+export async function updateOwnProfile(payload: {
+  full_name?: string
+  phone?: string | null
+}): Promise<User> {
+  const res = await fetch(`${API_BASE}/auth/me`, {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      ...csrfHeaders(),
+    },
+    credentials: 'include',
+    body: JSON.stringify(payload),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw new Error(typeof data?.detail === 'string' ? data.detail : `Request failed (${res.status})`)
+  }
+  const user = mapBackendUserToFrontend(data)
+  _cacheUser(user)
+  return user
 }
 
 // ─── Sign Out ────────────────────────────────────────────

@@ -4,7 +4,7 @@ import { useRef } from 'react'
 import type { ElementType } from 'react'
 import {
   Activity, ArrowUpRight, BarChart2, Boxes, CalendarDays, ChevronLeft, ChevronRight,
-  ClipboardCheck, FileText, LayoutGrid, MapPin, Package,
+  ClipboardCheck, FileCheck2, FileText, GitBranch, LayoutGrid, MapPin, Package,
   Power, RotateCcw, Settings2, Shield, Stethoscope, Target, TrendingUp, User, Users,
   Warehouse, Wallet, BadgeDollarSign,
 } from 'lucide-react'
@@ -94,6 +94,7 @@ export function Sidebar({
     { label: 'Targets', activeKey: 'Targets', icon: Target },
     { label: 'Visits', activeKey: 'Visits', icon: Stethoscope },
     { label: 'Visit plan', activeKey: 'Visit plan', icon: CalendarDays },
+    { label: 'Daily Report', activeKey: 'Daily Report', icon: FileCheck2 },
     { label: 'Budgets', activeKey: 'Budgets', icon: Wallet },
   ]
 
@@ -111,6 +112,7 @@ export function Sidebar({
   const adminNav: NavItem[] = [
     { label: 'Reports', activeKey: 'Reports', icon: BarChart2 },
     { label: 'Admin', activeKey: 'Admin', icon: Shield },
+    { label: 'Organization Management', activeKey: 'Organization Management', icon: GitBranch },
     {
       label: 'Users',
       activeKey: 'Users',
@@ -124,8 +126,10 @@ export function Sidebar({
     { label: 'Settings', activeKey: 'Settings', icon: Settings2 },
   ]
 
-  // Rep-only items
+  // Non-admin / operational items (plus Territories & Products & Batches when granted by Admin)
   const repNav: NavItem[] = [
+    { label: 'Products & Batches', activeKey: 'Products & Batches', icon: Package },
+    { label: 'Territories', activeKey: 'Territories', icon: MapPin },
     { label: 'My scorecard', activeKey: 'Reports', icon: BarChart2 },
     { label: 'My profile', activeKey: 'Profile', icon: User },
   ]

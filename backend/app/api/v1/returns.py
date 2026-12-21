@@ -7,6 +7,9 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user, get_db
 from app.models.user import User
 from app.schemas.returns import (
+    EligibleReturnCustomerListResponse,
+    EligibleReturnProductListResponse,
+    ExpiredReturnCountResponse,
     ReturnApproveCreditRequest,
     ReturnInspectRequest,
     ReturnReceiveCreate,
@@ -14,6 +17,7 @@ from app.schemas.returns import (
     ReturnRequestCreate,
     ReturnRequestListResponse,
     ReturnRequestResponse,
+    ReturnSummaryResponse,
 )
 from app.services.return_service import ReturnService
 
@@ -58,6 +62,47 @@ def create_return_request(
 ):
     ip = request.client.host if request.client else None
     return ReturnService.create_return_request(db=db, payload=payload, current_user=current_user, ip=ip)
+
+
+@router.get("/expired-count", response_model=ExpiredReturnCountResponse)
+def get_expired_returns_count(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return ReturnService.get_expired_returns_count(db=db, current_user=current_user)
+
+
+@router.get("/summary", response_model=ReturnSummaryResponse)
+def get_returns_summary(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return ReturnService.get_returns_summary(db=db, current_user=current_user)
+
+
+@router.get("/eligible-customers", response_model=EligibleReturnCustomerListResponse)
+def get_eligible_return_customers(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return {"items": ReturnService.get_eligible_customers(db=db, current_user=current_user)}
+
+
+@router.get("/eligible-products", response_model=EligibleReturnProductListResponse)
+def get_eligible_return_products(
+    customer_type: str = Query(..., pattern="^(distributor|hco)$"),
+    customer_id: uuid.UUID = Query(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return {
+        "items": ReturnService.get_eligible_products(
+            db=db,
+            current_user=current_user,
+            customer_type=customer_type,
+            customer_id=customer_id,
+        )
+    }
 
 
 @router.get("/{return_id}", response_model=ReturnRequestResponse)

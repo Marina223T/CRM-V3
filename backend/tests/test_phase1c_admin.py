@@ -274,13 +274,13 @@ class TestPhase1CUserManagementAndPermissions(unittest.TestCase):
         self.assertEqual(upd_res.status_code, 200)
         self.assertTrue(upd_res.json()["can_export"])
 
-        # 2. Admin cannot grant can_approve_invoices=True to rep (ceiling violation)
+        # 2. Admin can also grant operational permissions beyond role defaults (e.g. can_approve_invoices)
         inv_res = self.client.put(
             f"/api/v1/admin/users/{rep.id}/permissions",
             json={"can_approve_invoices": True},
         )
-        self.assertEqual(inv_res.status_code, 400)
-        self.assertIn("exceed the role ceiling", inv_res.json()["detail"])
+        self.assertEqual(inv_res.status_code, 200)
+        self.assertTrue(inv_res.json()["can_approve_invoices"])
 
         # 3. Self-modification check: Admin cannot modify their own permissions
         self_mod = self.client.put(

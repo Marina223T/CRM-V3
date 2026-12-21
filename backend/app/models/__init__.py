@@ -48,6 +48,8 @@ from app.models.ocr_document import (
     InvoiceDocumentReviewLog,
 )
 from app.models.notification import Notification, NotificationPreference
+from app.models.role_permission import RolePermissionConfig
+from app.models.daily_report import BusinessPlanConfig, BusinessPlanHoliday, DailyReport
 
 __all__ = [
     "User",

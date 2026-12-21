@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
-import { AlertCircle, RotateCcw } from 'lucide-react'
+import { AlertCircle } from 'lucide-react'
 import { StandardModal } from '@/ui/design-system/components/Modal'
 import { Button } from '@/ui/design-system/components/Button'
 import { StatusPill } from '@/ui/design-system/components/StatusPill'
@@ -40,6 +40,7 @@ export function CreateCreditNoteModal({
   onCreated,
 }: CreateCreditNoteModalProps) {
   const [invoices, setInvoices] = useState<InvoiceRecord[]>([])
+  const [invoiceSearch, setInvoiceSearch] = useState('')
   const [loadingInvoices, setLoadingInvoices] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
 
@@ -56,33 +57,38 @@ export function CreateCreditNoteModal({
   useEffect(() => {
     if (!isOpen) return
     let cancelled = false
-    void (async () => {
-      await Promise.resolve()
-      if (cancelled) return
-      setLoadingInvoices(true)
-      setLoadError(null)
-      setFormError(null)
-      setIdempotencyKey(makeIdempotencyKey())
-      try {
-        const res = await invoiceApi.getInvoices({ page_size: 100 })
+    const timer = setTimeout(() => {
+      void (async () => {
         if (cancelled) return
-        const eligible = (res.items || []).filter(isInvoiceEligibleForCreditNote)
-        setInvoices(eligible)
-        setSelectedInvoiceId((prev) => {
-          if (prev && eligible.some((inv) => inv.id === prev)) return prev
-          return eligible[0]?.id || ''
-        })
-      } catch (err: any) {
-        if (!cancelled) setLoadError(err?.message || 'Failed to load eligible invoices.')
-      } finally {
-        if (!cancelled) setLoadingInvoices(false)
-      }
-    })()
+        setLoadingInvoices(true)
+        setLoadError(null)
+        setFormError(null)
+        setIdempotencyKey(makeIdempotencyKey())
+        try {
+          const res = await invoiceApi.getInvoices({
+            page_size: 50,
+            search: invoiceSearch.trim() || undefined,
+          })
+          if (cancelled) return
+          const eligible = (res.items || []).filter(isInvoiceEligibleForCreditNote)
+          setInvoices(eligible)
+          setSelectedInvoiceId((prev) => {
+            if (prev && eligible.some((inv) => inv.id === prev)) return prev
+            return eligible[0]?.id || ''
+          })
+        } catch (err: any) {
+          if (!cancelled) setLoadError(err?.message || 'Failed to load eligible invoices.')
+        } finally {
+          if (!cancelled) setLoadingInvoices(false)
+        }
+      })()
+    }, invoiceSearch.trim() ? 220 : 0)
 
     return () => {
       cancelled = true
+      clearTimeout(timer)
     }
-  }, [isOpen])
+  }, [isOpen, invoiceSearch])
 
   const selectedInvoice = useMemo(
     () => invoices.find((inv) => inv.id === selectedInvoiceId) || null,
@@ -149,9 +155,10 @@ export function CreateCreditNoteModal({
         lines: validation.lines,
       })
       const created = await invoiceApi.createCreditNote(payload)
-      showSuccessToast(`Credit note ${created.credit_note_number} created`)
+      showSuccessToast(`Credit note ${created.credit_note_number} created (Pending Admin Approval)`)
       setReason('')
       setNotes('')
+      setInvoiceSearch('')
       setLineInputs({})
       onCreated(created)
       onClose()
@@ -164,29 +171,94 @@ export function CreateCreditNoteModal({
     }
   }
 
+  const modalFooter = (
+    <div
+      style={{
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        gap: '12px',
+        width: '100%',
+        flexWrap: 'wrap',
+      }}
+    >
+      <div style={{ fontSize: '0.9rem' }}>
+        <span style={{ color: 'var(--muted)' }}>Estimated Total Credit: </span>
+        <strong>{formatCurrency(estimatedTotal)}</strong>
+      </div>
+      <div style={{ display: 'flex', gap: '10px' }}>
+        <Button type="button" variant="secondary" onClick={onClose} disabled={submitting}>
+          Cancel
+        </Button>
+        <Button type="submit" disabled={submitting || !selectedInvoice}>
+          {submitting ? 'Submitting…' : 'Create Credit Note'}
+        </Button>
+      </div>
+    </div>
+  )
+
   return (
     <StandardModal
       isOpen={isOpen}
       onClose={onClose}
       title="New Return / Credit Note"
+      description="Create a pending credit note against an issued invoice. Requires Admin approval before reducing invoice receivable; does not alter warehouse stock."
       size="xl"
+      isForm
+      onSubmit={handleSubmit}
+      error={formError}
+      closeDisabled={submitting}
+      footer={modalFooter}
       isDirty={Boolean(reason.trim() || notes.trim() || Object.keys(lineInputs).length > 0)}
     >
-      <div style={{ padding: '24px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '16px' }}>
-          <RotateCcw size={20} style={{ color: 'var(--accent)' }} />
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px' }}>
           <div>
-            <h2 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 700 }}>
-              New Return / Credit Note
-            </h2>
-            <p style={{ margin: '2px 0 0', fontSize: '0.85rem', color: 'var(--muted)' }}>
-              Create a credit note against an issued invoice. Reduces invoice receivable without altering warehouse stock.
-            </p>
+            <label htmlFor="cn-invoice-search" style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, marginBottom: '6px' }}>
+              Search Invoices / Customers
+            </label>
+            <input
+              id="cn-invoice-search"
+              type="search"
+              value={invoiceSearch}
+              disabled={submitting}
+              onChange={(e) => setInvoiceSearch(e.target.value)}
+              placeholder="Search by invoice # or customer name..."
+              style={{
+                width: '100%',
+                padding: '8px 12px',
+                borderRadius: '8px',
+                border: '1px solid var(--border)',
+                background: 'var(--surface-2, var(--surface))',
+                color: 'var(--text)',
+                boxSizing: 'border-box',
+              }}
+            />
+          </div>
+          <div>
+            <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, marginBottom: '6px' }}>
+              Issue Date
+            </label>
+            <input
+              type="date"
+              value={issueDate}
+              disabled={submitting}
+              onChange={(e) => setIssueDate(e.target.value)}
+              style={{
+                width: '100%',
+                padding: '8px 12px',
+                borderRadius: '8px',
+                border: '1px solid var(--border)',
+                background: 'var(--surface-2, var(--surface))',
+                color: 'var(--text)',
+                boxSizing: 'border-box',
+              }}
+            />
           </div>
         </div>
 
         {loadingInvoices ? (
-          <div style={{ padding: '28px', textAlign: 'center', color: 'var(--muted)' }}>
+          <div style={{ padding: '24px 16px', textAlign: 'center', color: 'var(--muted)' }}>
             Loading eligible invoices…
           </div>
         ) : loadError ? (
@@ -206,54 +278,37 @@ export function CreateCreditNoteModal({
             <span>{loadError}</span>
           </div>
         ) : invoices.length === 0 ? (
-          <div style={{ padding: '24px', textAlign: 'center', color: 'var(--muted)' }}>
-            No issued invoices with remaining creditable quantities were found.
+          <div style={{ padding: '24px 16px', textAlign: 'center', color: 'var(--muted)' }}>
+            {invoiceSearch.trim()
+              ? 'No eligible issued invoices match your search.'
+              : 'No issued invoices with remaining creditable quantities were found.'}
           </div>
         ) : (
-          <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-            <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '12px' }}>
-              <div>
-                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, marginBottom: '6px' }}>
-                  Original Invoice *
-                </label>
-                <select
-                  value={selectedInvoiceId}
-                  onChange={(e) => setSelectedInvoiceId(e.target.value)}
-                  style={{
-                    width: '100%',
-                    padding: '9px 12px',
-                    borderRadius: '8px',
-                    border: '1px solid var(--border)',
-                    background: 'var(--surface-2, var(--surface))',
-                    color: 'var(--text)',
-                  }}
-                >
-                  {invoices.map((inv) => (
-                    <option key={inv.id} value={inv.id}>
-                      {inv.invoice_number} — {inv.customer_name || inv.distributor_name || 'Customer'} (Remaining:{' '}
-                      {formatCurrency(Number(inv.remaining_receivable || 0))})
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, marginBottom: '6px' }}>
-                  Issue Date
-                </label>
-                <input
-                  type="date"
-                  value={issueDate}
-                  onChange={(e) => setIssueDate(e.target.value)}
-                  style={{
-                    width: '100%',
-                    padding: '8px 12px',
-                    borderRadius: '8px',
-                    border: '1px solid var(--border)',
-                    background: 'var(--surface-2, var(--surface))',
-                    color: 'var(--text)',
-                  }}
-                />
-              </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            <div>
+              <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, marginBottom: '6px' }}>
+                Original Invoice *
+              </label>
+              <select
+                value={selectedInvoiceId}
+                onChange={(e) => setSelectedInvoiceId(e.target.value)}
+                disabled={submitting}
+                style={{
+                  width: '100%',
+                  padding: '9px 12px',
+                  borderRadius: '8px',
+                  border: '1px solid var(--border)',
+                  background: 'var(--surface-2, var(--surface))',
+                  color: 'var(--text)',
+                }}
+              >
+                {invoices.map((inv) => (
+                  <option key={inv.id} value={inv.id}>
+                    {inv.invoice_number} — {inv.customer_name || inv.distributor_name || 'Customer'} (Remaining:{' '}
+                    {formatCurrency(Number(inv.remaining_receivable || 0))})
+                  </option>
+                ))}
+              </select>
             </div>
 
             {selectedInvoice && (
@@ -264,7 +319,7 @@ export function CreateCreditNoteModal({
                   border: '1px solid var(--border)',
                   background: 'var(--surface-2, rgba(255,255,255,0.02))',
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
                   gap: '12px',
                   fontSize: '0.82rem',
                 }}
@@ -390,7 +445,7 @@ export function CreateCreditNoteModal({
               </div>
             )}
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px' }}>
               <div>
                 <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, marginBottom: '6px' }}>
                   Return Reason *
@@ -437,48 +492,7 @@ export function CreateCreditNoteModal({
               </div>
             </div>
 
-            {formError && (
-              <div
-                style={{
-                  padding: '10px 12px',
-                  borderRadius: '8px',
-                  background: 'rgba(239, 68, 68, 0.08)',
-                  border: '1px solid rgba(239, 68, 68, 0.25)',
-                  color: '#ef4444',
-                  fontSize: '0.85rem',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                }}
-              >
-                <AlertCircle size={16} />
-                <span>{formError}</span>
-              </div>
-            )}
-
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                paddingTop: '12px',
-                borderTop: '1px solid var(--border)',
-              }}
-            >
-              <div style={{ fontSize: '0.9rem' }}>
-                <span style={{ color: 'var(--muted)' }}>Estimated Total Credit: </span>
-                <strong>{formatCurrency(estimatedTotal)}</strong>
-              </div>
-              <div style={{ display: 'flex', gap: '10px' }}>
-                <Button type="button" variant="secondary" onClick={onClose} disabled={submitting}>
-                  Cancel
-                </Button>
-                <Button type="submit" disabled={submitting || !selectedInvoice}>
-                  {submitting ? 'Submitting…' : 'Create Credit Note'}
-                </Button>
-              </div>
-            </div>
-          </form>
+          </div>
         )}
       </div>
     </StandardModal>

@@ -79,7 +79,9 @@ export function ReturnsList({
           }}
         >
           <option value="all">All Statuses</option>
+          <option value="pending">Pending Approval</option>
           <option value="approved">Approved</option>
+          <option value="rejected">Rejected</option>
           <option value="voided">Voided</option>
         </select>
 
@@ -160,6 +162,11 @@ export function ReturnsList({
                   </td>
                   <td style={{ padding: '12px 14px' }}>
                     <StatusPill status={cn.status} />
+                    {cn.status === 'pending' && (
+                      <div style={{ fontSize: '0.72rem', color: 'var(--muted)', marginTop: '3px' }}>
+                        Awaiting Admin approval
+                      </div>
+                    )}
                   </td>
                   <td
                     style={{

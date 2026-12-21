@@ -144,7 +144,6 @@ export interface ExportReportOptions {
     id?: string
     name?: string
     role?: UserRole | string
-    businessUnit?: string
     permissions?: { canExport?: boolean }
   }
 }
@@ -158,7 +157,20 @@ export function validateExportPermission(
 } {
   const role = (user.role || 'rep') as UserRole
 
-  // Report-level authorization check
+  // Explicit per-user permission check (Admin's explicit decision overrides role defaults)
+  if (user.permissions) {
+    if (user.permissions.canExport === false) {
+      return {
+        allowed: false,
+        error: "You don't have permission to export data.",
+      }
+    }
+    if (user.permissions.canExport === true) {
+      return { allowed: true }
+    }
+  }
+
+  // Report-level authorization fallback when no explicit per-user override is set
   if (reportId && !isReportAuthorizedForRole(reportId, role)) {
     return {
       allowed: false,
@@ -166,23 +178,15 @@ export function validateExportPermission(
     }
   }
 
-  // Explicit permission check
-  if (user.permissions && user.permissions.canExport === false) {
+  // Representative default policy fallback
+  if (role === 'rep') {
     return {
       allowed: false,
-      error: 'Permission Denied: Your account role does not permit exporting operational or financial reports.',
+      error: "You don't have permission to export data.",
     }
   }
 
-  // Representative default policy check
-  if (role === 'rep' && (!user.permissions || !user.permissions.canExport)) {
-    return {
-      allowed: false,
-      error: 'Permission Denied: Medical Representatives are not permitted to export data.',
-    }
-  }
-
-  // Marketing Manager policy check
+  // Marketing Manager policy fallback
   if (role === 'marketing_manager' && reportId && reportId !== 'sell-in-vs-sell-out' && reportId !== 'stock-expiry') {
     return {
       allowed: false,

@@ -1,33 +1,33 @@
 'use client'
 
 import { useState, useMemo } from 'react'
-import { Building, FileText, ArrowDownLeft, ArrowUpRight, Calendar, Printer } from 'lucide-react'
+import { Building, Printer } from 'lucide-react'
 import { Button } from '@/ui/design-system/components/Button'
-import { StatusPill } from '@/ui/design-system/components/StatusPill'
 import { useT } from '@/lib/i18n'
 import { formatCurrency, formatDate } from '@/lib/format'
 import type { CashReceiptRecord, DistributorARSummary } from '@/lib/cash-in/cash-in-service'
+import type { InvoiceRecord } from '@/lib/invoices/invoice-service'
+import {
+  getCustomerStatementInvoices,
+  getInvoicePaidAmount,
+  getInvoicePaymentStatus,
+  summarizeCustomerStatementInvoices,
+} from '../cash-in-helpers'
 
 export interface CustomerStatementViewProps {
   receipts: CashReceiptRecord[]
   distributorSummary: DistributorARSummary[]
+  invoices?: InvoiceRecord[]
+  invoicesLoading?: boolean
   initialDistributorId?: string | null
   onCollectPayment?: (distributorId: string) => void
-}
-
-interface StatementEntry {
-  id: string
-  date: string
-  type: 'Payment'
-  reference: string
-  amount: number
-  status: string
-  notes?: string
 }
 
 export function CustomerStatementView({
   receipts,
   distributorSummary,
+  invoices = [],
+  invoicesLoading = false,
   initialDistributorId = null,
   onCollectPayment,
 }: CustomerStatementViewProps) {
@@ -40,10 +40,27 @@ export function CustomerStatementView({
     return distributorSummary.find((d) => d.distributor_id === selectedDistributorId)
   }, [distributorSummary, selectedDistributorId])
 
+  const customerInvoices = useMemo(
+    () => getCustomerStatementInvoices(invoices, selectedDistributorId),
+    [invoices, selectedDistributorId]
+  )
+
+  const statementTotals = useMemo(() => {
+    if (customerInvoices.length > 0 || !currentDistributor) {
+      return summarizeCustomerStatementInvoices(customerInvoices)
+    }
+    return {
+      totalInvoiced: Number(currentDistributor.total_invoiced),
+      totalCredited: Number(currentDistributor.total_credited),
+      totalCollected: Number(currentDistributor.total_paid),
+      totalRemaining: Number(currentDistributor.outstanding),
+    }
+  }, [customerInvoices, currentDistributor])
+
   const distributorReceipts = useMemo(() => {
     if (!selectedDistributorId) return []
     return receipts
-      .filter((r) => r.distributor_id === selectedDistributorId)
+      .filter((r) => r.distributor_id === selectedDistributorId || r.hco_id === selectedDistributorId)
       .sort((a, b) => new Date(b.receipt_date).getTime() - new Date(a.receipt_date).getTime())
   }, [receipts, selectedDistributorId])
 
@@ -129,8 +146,8 @@ export function CustomerStatementView({
         </div>
       </div>
 
-      {/* Distributor Financial Summary Card */}
-      {currentDistributor && (
+      {/* Customer Financial Summary Card (Reconciled with Invoice Rows) */}
+      {(currentDistributor || customerInvoices.length > 0) && (
         <div
           style={{
             display: 'grid',
@@ -147,7 +164,7 @@ export function CustomerStatementView({
               {lang === 'ar' ? 'إجمالي المفوتر' : 'Total Invoiced'}
             </span>
             <strong style={{ fontSize: '18px', color: 'var(--heading-text)', display: 'block', marginTop: '2px' }}>
-              {formatCurrency(Number(currentDistributor.total_invoiced), 'EGP', lang)}
+              {formatCurrency(statementTotals.totalInvoiced, 'EGP', lang)}
             </strong>
           </div>
 
@@ -156,7 +173,7 @@ export function CustomerStatementView({
               {lang === 'ar' ? 'إجمالي المردودات/الخصومات' : 'Total Credited'}
             </span>
             <strong style={{ fontSize: '18px', color: 'var(--amber-text, #d97706)', display: 'block', marginTop: '2px' }}>
-              {formatCurrency(Number(currentDistributor.total_credited), 'EGP', lang)}
+              {formatCurrency(statementTotals.totalCredited, 'EGP', lang)}
             </strong>
           </div>
 
@@ -165,7 +182,7 @@ export function CustomerStatementView({
               {lang === 'ar' ? 'إجمالي المحصّل' : 'Total Collected'}
             </span>
             <strong style={{ fontSize: '18px', color: 'var(--green-text, #10b981)', display: 'block', marginTop: '2px' }}>
-              {formatCurrency(Number(currentDistributor.total_paid), 'EGP', lang)}
+              {formatCurrency(statementTotals.totalCollected, 'EGP', lang)}
             </strong>
           </div>
 
@@ -176,16 +193,113 @@ export function CustomerStatementView({
             <strong
               style={{
                 fontSize: '18px',
-                color: Number(currentDistributor.outstanding) > 0 ? 'var(--heading-text)' : 'var(--green-text, #10b981)',
+                color: statementTotals.totalRemaining > 0 ? 'var(--heading-text)' : 'var(--green-text, #10b981)',
                 display: 'block',
                 marginTop: '2px',
               }}
             >
-              {formatCurrency(Number(currentDistributor.outstanding), 'EGP', lang)}
+              {formatCurrency(statementTotals.totalRemaining, 'EGP', lang)}
             </strong>
           </div>
         </div>
       )}
+
+      {/* Invoice-Level Statement Table */}
+      <div
+        style={{
+          borderRadius: '16px',
+          background: 'var(--card-bg, #ffffff)',
+          border: '1px solid var(--border-card, #e2e8f0)',
+          overflow: 'hidden',
+        }}
+      >
+        <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--border-card, #e2e8f0)' }}>
+          <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 700 }}>
+            {lang === 'ar' ? 'تفاصيل الفواتير' : 'Invoice-Level Statement'}
+          </h3>
+        </div>
+
+        {invoicesLoading && customerInvoices.length === 0 ? (
+          <div style={{ padding: '36px', textAlign: 'center', color: 'var(--muted-text)', fontSize: '13.5px' }}>
+            {lang === 'ar' ? 'جاري تحميل الفواتير...' : 'Loading customer invoices...'}
+          </div>
+        ) : customerInvoices.length === 0 ? (
+          <div style={{ padding: '36px', textAlign: 'center', color: 'var(--muted-text)', fontSize: '13.5px' }}>
+            {lang === 'ar' ? 'لا توجد فواتير صادرة لهذا العميل.' : 'No issued invoices found for this customer.'}
+          </div>
+        ) : (
+          <div style={{ overflowX: 'auto' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px', textAlign: 'start' }}>
+              <thead>
+                <tr style={{ background: 'var(--input-bg)', borderBottom: '1px solid var(--border-card, #e2e8f0)' }}>
+                  <th style={{ padding: '12px 16px', fontWeight: 600, color: 'var(--muted-text)' }}>{lang === 'ar' ? 'رقم الفاتورة' : 'Invoice #'}</th>
+                  <th style={{ padding: '12px 16px', fontWeight: 600, color: 'var(--muted-text)' }}>{lang === 'ar' ? 'تاريخ الإصدار' : 'Issue Date'}</th>
+                  <th style={{ padding: '12px 16px', fontWeight: 600, color: 'var(--muted-text)' }}>{lang === 'ar' ? 'المبلغ الأصلي' : 'Original'}</th>
+                  <th style={{ padding: '12px 16px', fontWeight: 600, color: 'var(--muted-text)' }}>{lang === 'ar' ? 'المرتجع/الخصم' : 'Credited'}</th>
+                  <th style={{ padding: '12px 16px', fontWeight: 600, color: 'var(--muted-text)' }}>{lang === 'ar' ? 'المحصّل' : 'Collected'}</th>
+                  <th style={{ padding: '12px 16px', fontWeight: 600, color: 'var(--muted-text)' }}>{lang === 'ar' ? 'الرصيد المتبقي' : 'Remaining'}</th>
+                  <th style={{ padding: '12px 16px', fontWeight: 600, color: 'var(--muted-text)' }}>{lang === 'ar' ? 'حالة الدفع' : 'Payment Status'}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {customerInvoices.map((inv) => {
+                  const orig = Number(inv.total_amount || 0)
+                  const credited = Number(inv.credited_amount || 0)
+                  const collected = getInvoicePaidAmount(inv)
+                  const remaining = Number(inv.remaining_receivable || 0)
+                  const payStatus = getInvoicePaymentStatus(inv)
+                  return (
+                    <tr key={inv.id} style={{ borderBottom: '1px solid var(--border-card, #e2e8f0)' }}>
+                      <td style={{ padding: '12px 16px', fontWeight: 700, color: 'var(--heading-text)' }}>
+                        #{inv.invoice_number}
+                      </td>
+                      <td style={{ padding: '12px 16px', color: 'var(--muted-text)' }}>
+                        {formatDate(inv.issue_date)}
+                      </td>
+                      <td style={{ padding: '12px 16px', fontWeight: 600 }}>
+                        {formatCurrency(orig, 'EGP', lang)}
+                      </td>
+                      <td style={{ padding: '12px 16px', color: credited > 0 ? 'var(--amber-text, #d97706)' : 'var(--muted-text)' }}>
+                        {formatCurrency(credited, 'EGP', lang)}
+                      </td>
+                      <td style={{ padding: '12px 16px', fontWeight: 600, color: collected > 0 ? 'var(--green-text, #10b981)' : 'var(--muted-text)' }}>
+                        {formatCurrency(collected, 'EGP', lang)}
+                      </td>
+                      <td style={{ padding: '12px 16px', fontWeight: 700, color: remaining > 0 ? 'var(--heading-text)' : 'var(--green-text, #10b981)' }}>
+                        {formatCurrency(remaining, 'EGP', lang)}
+                      </td>
+                      <td style={{ padding: '12px 16px' }}>
+                        <span
+                          style={{
+                            padding: '3px 9px',
+                            borderRadius: '999px',
+                            fontSize: '11px',
+                            fontWeight: 700,
+                            background:
+                              payStatus === 'Paid' || payStatus === 'Credited'
+                                ? 'rgba(16, 185, 129, 0.12)'
+                                : payStatus === 'Partially Paid'
+                                ? 'rgba(245, 158, 11, 0.14)'
+                                : 'rgba(225, 29, 72, 0.1)',
+                            color:
+                              payStatus === 'Paid' || payStatus === 'Credited'
+                                ? 'var(--green-text, #10b981)'
+                                : payStatus === 'Partially Paid'
+                                ? 'var(--amber-text, #d97706)'
+                                : 'var(--rose-text, #e11d48)',
+                          }}
+                        >
+                          {payStatus}
+                        </span>
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
 
       {/* Receipts Table */}
       <div

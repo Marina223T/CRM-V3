@@ -1,5 +1,6 @@
 import { ChevronRight } from 'lucide-react'
 import { useT } from '@/lib/i18n'
+import { canAccessPage, useAuth } from '@/lib/auth'
 import { moreLinksMockData } from '../mock-data'
 
 export interface MoreGridProps {
@@ -8,9 +9,16 @@ export interface MoreGridProps {
   role?: import('@/lib/auth/types').UserRole | string
 }
 
-export function MoreGrid({ onSelectPage, onAction, role = 'admin' }: MoreGridProps) {
+export function MoreGrid({ onSelectPage, onAction, role }: MoreGridProps) {
   const { t, lang } = useT()
-  const visibleLinks = moreLinksMockData.filter((item) => !(item.adminOnly && role === 'rep'))
+  const { user, role: authRole } = useAuth()
+  const effectiveRole = (role || authRole) as import('@/lib/auth/types').UserRole
+  const visibleLinks = moreLinksMockData.filter((item) => {
+    if (item.targetPage) {
+      return canAccessPage(item.targetPage, effectiveRole, user)
+    }
+    return !(item.adminOnly && effectiveRole === 'rep')
+  })
 
   return (
     <div className="more-grid">

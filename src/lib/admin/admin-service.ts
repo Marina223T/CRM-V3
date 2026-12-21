@@ -15,6 +15,22 @@ function csrfHeaders(): Record<string, string> {
   return csrf ? { 'X-CSRF-Token': csrf } : {}
 }
 
+export function extractApiError(errData: { detail?: unknown } | null | undefined, fallback: string): string {
+  const detail = errData?.detail
+  if (typeof detail === 'string' && detail.trim()) {
+    return detail
+  }
+  if (Array.isArray(detail) && detail.length > 0) {
+    const msgs = detail
+      .map((item) => (item && typeof item === 'object' && 'msg' in item ? String((item as { msg?: unknown }).msg || '') : typeof item === 'string' ? item : ''))
+      .filter(Boolean)
+    if (msgs.length > 0) {
+      return msgs.join('; ')
+    }
+  }
+  return fallback
+}
+
 export interface UserListParams {
   search?: string
   role?: string
@@ -39,7 +55,6 @@ export interface HierarchyNode {
   email: string
   role: string
   region?: string | null
-  business_unit?: string | null
   is_active: boolean
   manager_id?: string | null
   subordinates: HierarchyNode[]
@@ -53,9 +68,28 @@ export interface PermissionDefinitionItem {
     can_approve_invoices: boolean
     can_export: boolean
     can_delete_data: boolean
+    can_transfer_doctor?: boolean
   }
   ceilings: Record<string, boolean>
   allowed_pages: string[]
+}
+
+export interface RolePermissionConfigItem {
+  role_key: string
+  label: string
+  pages: string[]
+  can_edit_prices: boolean
+  can_approve_invoices: boolean
+  can_export: boolean
+  can_delete_data: boolean
+  can_transfer_doctor: boolean
+  allowed_pages: string[]
+  ceilings: Record<string, boolean>
+}
+
+export interface RolePermissionConfigListResult {
+  all_pages: string[]
+  configs: RolePermissionConfigItem[]
 }
 
 export interface PermissionDefinitionsResult {
@@ -80,7 +114,7 @@ export async function fetchUsersList(params?: UserListParams): Promise<UserListR
 
   if (!res.ok) {
     const errData = await res.json().catch(() => ({}))
-    throw new Error(errData.detail || 'Failed to fetch users')
+    throw new Error(extractApiError(errData, 'Failed to fetch users'))
   }
 
   const data = await res.json()
@@ -114,7 +148,6 @@ export async function updateEmployee(
     role?: string
     manager_id?: string | null
     region?: string | null
-    business_unit?: string | null
   }
 ): Promise<User> {
   const res = await fetch(`${API_BASE}/admin/users/${userId}`, {
@@ -139,7 +172,7 @@ export async function activateEmployee(userId: string): Promise<User> {
   })
   if (!res.ok) {
     const errData = await res.json().catch(() => ({}))
-    throw new Error(errData.detail || 'Failed to activate employee')
+    throw new Error(extractApiError(errData, 'Failed to activate employee'))
   }
   const data = await res.json()
   return mapBackendUserToFrontend(data)
@@ -153,7 +186,7 @@ export async function deactivateEmployee(userId: string): Promise<User> {
   })
   if (!res.ok) {
     const errData = await res.json().catch(() => ({}))
-    throw new Error(errData.detail || 'Failed to deactivate employee')
+    throw new Error(extractApiError(errData, 'Failed to deactivate employee'))
   }
   const data = await res.json()
   return mapBackendUserToFrontend(data)
@@ -167,6 +200,7 @@ export async function updateEmployeePermissions(
     can_approve_invoices?: boolean
     can_export?: boolean
     can_delete_data?: boolean
+    can_transfer_doctor?: boolean
   }
 ): Promise<void> {
   const res = await fetch(`${API_BASE}/admin/users/${userId}/permissions`, {
@@ -190,7 +224,7 @@ export async function reassignManager(userId: string, managerId: string | null):
   })
   if (!res.ok) {
     const errData = await res.json().catch(() => ({}))
-    throw new Error(errData.detail || 'Failed to reassign manager')
+    throw new Error(extractApiError(errData, 'Failed to reassign manager'))
   }
   const data = await res.json()
   return mapBackendUserToFrontend(data)
@@ -203,14 +237,14 @@ export async function fetchHierarchy(): Promise<HierarchyNode[]> {
   })
   if (!res.ok) {
     const errData = await res.json().catch(() => ({}))
-    throw new Error(errData.detail || 'Failed to fetch hierarchy')
+    throw new Error(extractApiError(errData, 'Failed to fetch hierarchy'))
   }
   const data = await res.json()
   return data.nodes
 }
 
 export async function fetchPermissionDefinitions(): Promise<PermissionDefinitionsResult> {
-  const res = await fetch(`${API_BASE}/admin/permissions`, {
+  const res = await fetch(`${API_BASE}/admin/permissions/definitions`, {
     method: 'GET',
     credentials: 'include',
   })
@@ -221,13 +255,48 @@ export async function fetchPermissionDefinitions(): Promise<PermissionDefinition
   return await res.json()
 }
 
+export async function fetchRolePermissionConfigs(): Promise<RolePermissionConfigListResult> {
+  const res = await fetch(`${API_BASE}/admin/role-permissions`, {
+    method: 'GET',
+    credentials: 'include',
+  })
+  if (!res.ok) {
+    const errData = await res.json().catch(() => ({}))
+    throw new Error(extractApiError(errData, 'Failed to fetch role permission configurations'))
+  }
+  return await res.json()
+}
+
+export async function updateRolePermissionConfig(
+  roleKey: string,
+  payload: {
+    pages?: string[]
+    can_edit_prices?: boolean
+    can_approve_invoices?: boolean
+    can_export?: boolean
+    can_delete_data?: boolean
+    can_transfer_doctor?: boolean
+  }
+): Promise<RolePermissionConfigItem> {
+  const res = await fetch(`${API_BASE}/admin/role-permissions/${encodeURIComponent(roleKey)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...csrfHeaders() },
+    credentials: 'include',
+    body: JSON.stringify(payload),
+  })
+  if (!res.ok) {
+    const errData = await res.json().catch(() => ({}))
+    throw new Error(extractApiError(errData, 'Failed to update role permission configuration'))
+  }
+  return await res.json()
+}
+
 export async function createEmployeeInvitation(payload: {
   email: string
   full_name: string
   role: string
   manager_id?: string | null
   region?: string | null
-  business_unit?: string | null
   pages?: string[]
   can_edit_prices?: boolean
   can_approve_invoices?: boolean
@@ -243,6 +312,27 @@ export async function createEmployeeInvitation(payload: {
   if (!res.ok) {
     const errData = await res.json().catch(() => ({}))
     throw new Error(errData.detail || 'Failed to create employee invitation')
+  }
+  return await res.json()
+}
+
+export async function resendUserInvitation(userId: string): Promise<{
+  id: string
+  user_id: string
+  email: string
+  invitation_status: string
+  delivery_status: string
+  delivery_error?: string | null
+  expires_at: string
+}> {
+  const res = await fetch(`${API_BASE}/admin/users/${userId}/resend-invitation`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...csrfHeaders() },
+    credentials: 'include',
+  })
+  if (!res.ok) {
+    const errData = await res.json().catch(() => ({}))
+    throw new Error(extractApiError(errData, 'Failed to resend employee invitation'))
   }
   return await res.json()
 }
@@ -264,7 +354,6 @@ export async function approveRegistration(
   payload: {
     manager_id?: string | null
     region?: string | null
-    business_unit?: string | null
   }
 ): Promise<User> {
   const res = await fetch(`${API_BASE}/admin/registrations/${userId}/approve`, {
@@ -359,7 +448,6 @@ export interface AdminDashboardProductPerformance {
 export interface AdminDashboardTopRep {
   id: string
   name: string
-  business_unit: string | null
   achievement_pct: number
   sales_egp: number
 }

@@ -83,22 +83,20 @@ def _accessible_distributor_ids(db: Session, current_user: User) -> Optional[Lis
     if current_user.role == "rep":
         q = q.filter(or_(Inv.created_by_id == current_user.id, Inv.employee_id == current_user.id))
     elif current_user.role in ("first_line_manager", "business_unit_manager"):
-        # Get all reps in this region
-        reps_q = db.query(User.id).filter(
-            User.role == "rep",
-            User.is_active.is_(True),
-        )
-        if current_user.region:
-            reps_q = reps_q.filter(User.region == current_user.region)
-        rep_ids = [r[0] for r in reps_q.all()]
-        q = q.outerjoin(SellInOrder, Inv.order_id == SellInOrder.id).filter(
-            or_(
-                SellInOrder.rep_id.in_(rep_ids),
-                Inv.employee_id.in_(rep_ids),
-                Inv.created_by_id.in_(rep_ids),
-                Inv.created_by_id == current_user.id,
+        from app.services.org_scope import get_scoped_rep_ids
+
+        rep_ids = list(get_scoped_rep_ids(db, current_user, include_inactive=True) or set())
+        if rep_ids:
+            q = q.outerjoin(SellInOrder, Inv.order_id == SellInOrder.id).filter(
+                or_(
+                    SellInOrder.rep_id.in_(rep_ids),
+                    Inv.employee_id.in_(rep_ids),
+                    Inv.created_by_id.in_(rep_ids),
+                    Inv.created_by_id == current_user.id,
+                )
             )
-        )
+        else:
+            q = q.filter(Inv.created_by_id == current_user.id)
     else:
         return []
 

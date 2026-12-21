@@ -1389,30 +1389,10 @@ class RepAllocationService:
         """
         if actor.role == "admin":
             return None
-        if actor.role == "business_unit_manager":
-            if not actor.business_unit:
-                return set()
-            rows = (
-                db.query(User.id)
-                .filter(
-                    User.role == "rep",
-                    User.is_active.is_(True),
-                    User.business_unit == actor.business_unit,
-                )
-                .all()
-            )
-            return {r[0] for r in rows}
-        if actor.role == "first_line_manager":
-            rows = (
-                db.query(User.id)
-                .filter(
-                    User.role == "rep",
-                    User.is_active.is_(True),
-                    User.manager_id == actor.id,
-                )
-                .all()
-            )
-            return {r[0] for r in rows}
+        if actor.role in ("business_unit_manager", "first_line_manager"):
+            from app.services.org_scope import get_scoped_rep_ids
+
+            return get_scoped_rep_ids(db, actor, include_inactive=False) or set()
         if actor.role == "rep":
             return {actor.id}
         return set()
@@ -1441,20 +1421,15 @@ class RepAllocationService:
         if actor.role == "admin":
             return
 
-        if actor.role == "business_unit_manager":
-            if not actor.business_unit or rep.business_unit != actor.business_unit:
+        if actor.role in ("business_unit_manager", "first_line_manager"):
+            from app.services.org_scope import is_rep_in_scope
+
+            if not is_rep_in_scope(db, actor, rep.id, include_inactive=False):
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Access denied: recipient representative is outside your business unit.",
+                    detail="Access denied: recipient representative is outside your organizational scope.",
                 )
             return
-
-        if actor.role == "first_line_manager":
-            if rep.manager_id != actor.id:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Access denied: recipient representative does not report to you.",
-                )
 
     @staticmethod
     def _lock_or_create_rep_balance(

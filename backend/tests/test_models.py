@@ -84,21 +84,19 @@ class TestModelArchitecture(unittest.TestCase):
         self.assertNotIn("delete-orphan", inv_rel.cascade)
 
     def test_04_user_permission_ceilings_and_defaults(self):
-        """Verify permission ceilings and default configuration."""
-        self.assertFalse(ROLE_PERMISSION_CEILINGS["business_unit_manager"]["can_approve_invoices"])
-        self.assertFalse(ROLE_PERMISSION_CEILINGS["first_line_manager"]["can_approve_invoices"])
-        self.assertFalse(ROLE_PERMISSION_CEILINGS["marketing_manager"]["can_approve_invoices"])
-        self.assertFalse(ROLE_PERMISSION_CEILINGS["rep"]["can_approve_invoices"])
-        self.assertTrue(ROLE_PERMISSION_CEILINGS["admin"]["can_approve_invoices"])
+        """Verify role defaults remain intact while Admin has full override authority."""
+        self.assertFalse(DEFAULT_ROLE_PERMISSIONS["business_unit_manager"]["can_approve_invoices"])
+        self.assertFalse(DEFAULT_ROLE_PERMISSIONS["first_line_manager"]["can_approve_invoices"])
+        self.assertFalse(DEFAULT_ROLE_PERMISSIONS["marketing_manager"]["can_approve_invoices"])
+        self.assertFalse(DEFAULT_ROLE_PERMISSIONS["rep"]["can_approve_invoices"])
+        self.assertTrue(DEFAULT_ROLE_PERMISSIONS["admin"]["can_approve_invoices"])
 
-        # Rep ceiling allows can_export override by Admin
+        # Role ceilings no longer block Admin from granting operational permissions
         self.assertFalse(DEFAULT_ROLE_PERMISSIONS["rep"]["can_export"])
         self.assertTrue(ROLE_PERMISSION_CEILINGS["rep"]["can_export"])
-
-        # Ceiling validation helper
         self.assertTrue(UserPermission.validate_permission_ceilings("rep", {"can_export": True}))
-        self.assertFalse(UserPermission.validate_permission_ceilings("rep", {"can_approve_invoices": True}))
-        self.assertFalse(UserPermission.validate_permission_ceilings("business_unit_manager", {"can_approve_invoices": True}))
+        self.assertTrue(UserPermission.validate_permission_ceilings("rep", {"can_approve_invoices": True}))
+        self.assertTrue(UserPermission.validate_permission_ceilings("business_unit_manager", {"can_approve_invoices": True}))
 
     def test_05_session_aliases(self):
         """Verify Session alias points to SessionModel."""

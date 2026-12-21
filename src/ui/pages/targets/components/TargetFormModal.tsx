@@ -18,7 +18,7 @@ import type {
 } from '@/lib/targets/targets-service'
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const UUID_SCOPES: ScopeType[] = ['rep', 'flm_team', 'territory', 'distributor']
+const UUID_SCOPES: ScopeType[] = ['rep', 'flm_team', 'bum', 'territory', 'distributor']
 
 function createAttemptKey(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -68,7 +68,7 @@ const TARGET_TYPES: { value: TargetType; labelEn: string; labelAr: string }[] = 
 
 const SCOPE_TYPES: { value: ScopeType; labelEn: string; labelAr: string }[] = [
   { value: 'company', labelEn: 'Company-wide', labelAr: 'الشركة كاملة' },
-  { value: 'business_unit', labelEn: 'Business Unit', labelAr: 'وحدة أعمال' },
+  { value: 'bum', labelEn: 'Business Unit Manager (BUM)', labelAr: 'مدير وحدة الأعمال (BUM)' },
   { value: 'territory', labelEn: 'Territory', labelAr: 'المنطقة' },
   { value: 'flm_team', labelEn: 'FLM Team', labelAr: 'فريق مدير الخط الأول' },
   { value: 'rep', labelEn: 'Sales Rep', labelAr: 'مندوب مبيعات' },
@@ -102,9 +102,10 @@ const labelStyle: React.CSSProperties = {
   marginBottom: '6px',
 }
 
-export function TargetFormModal({ isOpen, onClose, onSaved, targetToEdit }: TargetFormModalProps) {
+export function TargetFormModal({ isOpen, onClose, onSaved, targetToEdit, role = 'admin' }: TargetFormModalProps & { role?: string }) {
   const { lang } = useT()
   const isEditing = Boolean(targetToEdit)
+  const isAdmin = role === 'admin'
 
   const [name, setName] = useState('')
   const [nameAr, setNameAr] = useState('')
@@ -211,12 +212,15 @@ export function TargetFormModal({ isOpen, onClose, onSaved, targetToEdit }: Targ
       return
     }
 
-    if (scopeType !== 'company' && !scopeId.trim()) {
+    const effectiveScopeType = scopeType
+    const effectiveScopeId = scopeId.trim()
+
+    if (effectiveScopeType !== 'company' && !effectiveScopeId) {
       setError(lang === 'ar' ? 'يرجى اختيار أو إدخال النطاق المستهدف' : 'Please select or enter a scope target.')
       return
     }
 
-    if (UUID_SCOPES.includes(scopeType) && !UUID_REGEX.test(scopeId.trim())) {
+    if (UUID_SCOPES.includes(effectiveScopeType) && !UUID_REGEX.test(effectiveScopeId)) {
       setError(
         lang === 'ar'
           ? 'معرف النطاق يجب أن يكون معرفاً صالحاً (UUID) من القائمة'
@@ -231,8 +235,8 @@ export function TargetFormModal({ isOpen, onClose, onSaved, targetToEdit }: Targ
         const payload: TargetUpdateRequest = {
           name: name.trim(),
           name_ar: nameAr.trim() || undefined,
-          scope_type: scopeType,
-          scope_id: scopeType !== 'company' ? scopeId.trim() : undefined,
+          scope_type: effectiveScopeType,
+          scope_id: effectiveScopeType !== 'company' ? effectiveScopeId : undefined,
           period_type: periodType,
           period_start: new Date(startDate).toISOString(),
           period_end: new Date(endDate + 'T23:59:59').toISOString(),
@@ -246,8 +250,8 @@ export function TargetFormModal({ isOpen, onClose, onSaved, targetToEdit }: Targ
           name: name.trim(),
           name_ar: nameAr.trim() || undefined,
           target_type: targetType,
-          scope_type: scopeType,
-          scope_id: scopeType !== 'company' ? scopeId.trim() : undefined,
+          scope_type: effectiveScopeType,
+          scope_id: effectiveScopeType !== 'company' ? effectiveScopeId : undefined,
           period_type: periodType,
           period_start: new Date(startDate).toISOString(),
           period_end: new Date(endDate + 'T23:59:59').toISOString(),
@@ -279,14 +283,20 @@ export function TargetFormModal({ isOpen, onClose, onSaved, targetToEdit }: Targ
         label: u.email ? `${u.name} (${u.email})` : u.name,
       }))
     }
+    if (scopeType === 'bum') {
+      return (scopeOptions.bums ?? []).map((u) => ({
+        id: u.id,
+        label:
+          lang === 'ar'
+            ? `${u.name} — مدير وحدة الأعمال`
+            : `${u.name} — Business Unit Manager`,
+      }))
+    }
     if (scopeType === 'territory') {
       return scopeOptions.territories.map((tr) => ({ id: tr.id, label: tr.name }))
     }
     if (scopeType === 'distributor') {
       return scopeOptions.distributors.map((d) => ({ id: d.id, label: d.name }))
-    }
-    if (scopeType === 'business_unit') {
-      return scopeOptions.businessUnits.map((bu) => ({ id: bu, label: bu }))
     }
     return []
   })()
@@ -474,6 +484,7 @@ export function TargetFormModal({ isOpen, onClose, onSaved, targetToEdit }: Targ
                 </label>
                 <select
                   value={scopeType}
+                  disabled={!isAdmin}
                   onChange={e => {
                     const nextScope = e.target.value as ScopeType
                     setScopeType(nextScope)
@@ -484,7 +495,7 @@ export function TargetFormModal({ isOpen, onClose, onSaved, targetToEdit }: Targ
                   }}
                   style={inputStyle}
                 >
-                  {SCOPE_TYPES.map(st => (
+                  {(isAdmin ? SCOPE_TYPES : SCOPE_TYPES.filter(st => st.value === 'rep')).map(st => (
                     <option key={st.value} value={st.value}>
                       {lang === 'ar' ? st.labelAr : st.labelEn}
                     </option>
@@ -495,8 +506,8 @@ export function TargetFormModal({ isOpen, onClose, onSaved, targetToEdit }: Targ
                 <label style={labelStyle}>
                   {scopeType === 'company'
                     ? (lang === 'ar' ? 'النطاق المحدد' : 'Scope Target')
-                    : scopeType === 'business_unit'
-                    ? (lang === 'ar' ? 'وحدة الأعمال' : 'Business Unit')
+                    : scopeType === 'bum'
+                    ? (lang === 'ar' ? 'مدير وحدة الأعمال (BUM)' : 'Business Unit Manager (BUM)')
                     : (lang === 'ar' ? 'الجهة المستهدفة' : 'Target Entity')}
                   {scopeType === 'company' && (
                     <span style={{ color: 'var(--muted-text)', fontWeight: 400 }}>
@@ -542,7 +553,7 @@ export function TargetFormModal({ isOpen, onClose, onSaved, targetToEdit }: Targ
                       setScopeId(e.target.value)
                       setAttemptKey(createAttemptKey())
                     }}
-                    placeholder={scopeType === 'business_unit' ? 'e.g. Cardiology' : 'paste valid UUID'}
+                    placeholder="paste valid UUID"
                     style={inputStyle}
                   />
                 )}

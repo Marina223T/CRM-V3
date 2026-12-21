@@ -16,6 +16,8 @@ from app.schemas.budget import (
     BudgetExpenseVoidRequest,
     BudgetListResponse,
     BudgetOverviewResponse,
+    BudgetReallocateRequest,
+    BudgetAllocationLogResponse,
     BudgetResponse,
     BudgetSummaryResponse,
     BudgetUpdate,
@@ -42,6 +44,17 @@ def get_budgets_overview(
     current_user: User = Depends(get_current_user),
 ):
     return BudgetService.get_overview(db, current_user)
+
+
+@router.post("/reallocate", response_model=BudgetAllocationLogResponse)
+def reallocate_budget(
+    payload: BudgetReallocateRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    ip = request.client.host if request.client else None
+    return BudgetService.reallocate_budget(db, payload, current_user, ip=ip)
 
 
 @router.get("", response_model=BudgetListResponse)

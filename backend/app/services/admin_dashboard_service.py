@@ -681,7 +681,6 @@ def get_top_reps_leaderboard(
         select(
             User.id,
             User.full_name,
-            User.business_unit,
             func.coalesce(
                 func.sum(deliv_val_expr),
                 Decimal("0.00"),
@@ -700,7 +699,7 @@ def get_top_reps_leaderboard(
                 cast(SellInDispatch.dispatch_date, Date) <= end_date,
             )
         )
-        .group_by(User.id, User.full_name, User.business_unit)
+        .group_by(User.id, User.full_name)
         .order_by(func.sum(deliv_val_expr).desc())
         .limit(limit)
     )
@@ -731,7 +730,6 @@ def get_top_reps_leaderboard(
             AdminDashboardTopRep(
                 id=str(r.id),
                 name=r.full_name,
-                business_unit=r.business_unit,
                 achievement_pct=achieve,
                 sales_egp=float(val),
             )

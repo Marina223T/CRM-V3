@@ -53,6 +53,11 @@ class HCP(Base):
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
     )
+    created_by_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
 
     relationship_status = Column(Text, nullable=False, default="Regular")  # Regular, Key Opinion Leader, Target, VIP
     notes = Column(Text, nullable=True)

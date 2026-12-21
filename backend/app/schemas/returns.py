@@ -1,19 +1,24 @@
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
 
 class ReturnRequestLineCreate(BaseModel):
-    invoice_line_id: uuid.UUID
+    invoice_line_id: Optional[uuid.UUID] = None
+    product_id: Optional[uuid.UUID] = None
+    batch_id: Optional[uuid.UUID] = None
+    batch_number: Optional[str] = Field(None, max_length=100)
     requested_package_quantity: Decimal = Field(..., gt=0)
     reason: Optional[str] = Field(None, max_length=255)
 
 
 class ReturnRequestCreate(BaseModel):
-    invoice_id: uuid.UUID
+    invoice_id: Optional[uuid.UUID] = None
+    customer_type: Optional[Literal["distributor", "hco"]] = None
+    customer_id: Optional[uuid.UUID] = None
     receiving_warehouse_id: Optional[uuid.UUID] = None
     reason: str = Field(..., min_length=2, max_length=1000)
     notes: Optional[str] = None
@@ -137,10 +142,15 @@ class ReturnRequestResponse(BaseModel):
 
     id: uuid.UUID
     return_number: str
-    invoice_id: uuid.UUID
+    invoice_id: Optional[uuid.UUID] = None
     invoice_number: Optional[str] = None
     distributor_id: Optional[uuid.UUID] = None
     distributor_name: Optional[str] = None
+    hco_id: Optional[uuid.UUID] = None
+    hco_name: Optional[str] = None
+    customer_type: Optional[str] = None
+    customer_id: Optional[uuid.UUID] = None
+    customer_name: Optional[str] = None
     receiving_warehouse_id: Optional[uuid.UUID] = None
     receiving_warehouse_name: Optional[str] = None
     credit_note_id: Optional[uuid.UUID] = None
@@ -170,3 +180,47 @@ class ReturnRequestListResponse(BaseModel):
     page: int
     page_size: int
     total_pages: int
+
+
+class ExpiredReturnCountResponse(BaseModel):
+    expired_returns_count: int = 0
+
+
+class ReturnSummaryResponse(BaseModel):
+    total_count: int = 0
+    open_count: int = 0
+    expired_returns_count: int = 0
+
+
+class EligibleReturnCustomerItem(BaseModel):
+    customer_type: Literal["distributor", "hco"]
+    customer_id: uuid.UUID
+    customer_name: str
+    has_eligible_sales: bool = False
+
+
+class EligibleReturnCustomerListResponse(BaseModel):
+    items: List[EligibleReturnCustomerItem] = []
+
+
+class EligibleReturnBatchItem(BaseModel):
+    batch_id: Optional[uuid.UUID] = None
+    batch_number: str
+    expiry_date: Optional[date] = None
+    remaining_package_quantity: Decimal
+    remaining_quantity: Decimal
+
+
+class EligibleReturnProductItem(BaseModel):
+    product_id: uuid.UUID
+    product_name: str
+    product_code: Optional[str] = None
+    base_unit: str
+    remaining_package_quantity: Decimal
+    remaining_quantity: Decimal
+    unit_price: Decimal
+    batches: List[EligibleReturnBatchItem] = []
+
+
+class EligibleReturnProductListResponse(BaseModel):
+    items: List[EligibleReturnProductItem] = []

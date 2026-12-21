@@ -4,6 +4,7 @@ import { Button } from './Button'
 import { Avatar } from './Avatar'
 import { FieldError } from './FieldError'
 import { CreatableRegionCombobox } from './CreatableRegionCombobox'
+import { CreatableSpecialtyCombobox } from './CreatableSpecialtyCombobox'
 import { StandardModal } from './Modal'
 import { emitDataChanged, showErrorToast } from '@/lib/feedback/mutation-feedback'
 import { crmService } from '@/lib/crm/crm-service'
@@ -693,14 +694,10 @@ export function RecordFormDrawer({
             </label>
             <label>
               Specialty
-              <select value={docSpecialty} onChange={(e) => setDocSpecialty(e.target.value)}>
-                <option>Cardiology</option>
-                <option>Pediatrics</option>
-                <option>General Medicine</option>
-                <option>Gastroenterology</option>
-                <option>Neurology</option>
-                <option>Pharmacy</option>
-              </select>
+              <CreatableSpecialtyCombobox
+                value={docSpecialty}
+                onChange={(name) => setDocSpecialty(name)}
+              />
             </label>
             <label>
               Region

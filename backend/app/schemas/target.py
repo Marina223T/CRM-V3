@@ -4,7 +4,7 @@ Phase 2I — Targets & Performance Management Schemas
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import List, Optional
 from zoneinfo import ZoneInfo
@@ -32,8 +32,8 @@ def _normalize_cairo_period(v: datetime, *, is_end: bool = False) -> datetime:
 # ---------------------------------------------------------------------------
 
 TARGET_TYPES = ("sales_value", "sales_quantity", "sellout_quantity", "visit_count", "sample_quantity", "collection_value")
-SCOPE_TYPES = ("company", "business_unit", "territory", "flm_team", "rep", "distributor")
-UUID_SCOPE_TYPES = ("territory", "flm_team", "rep", "distributor")
+SCOPE_TYPES = ("company", "bum", "territory", "flm_team", "rep", "distributor")
+UUID_SCOPE_TYPES = ("bum", "territory", "flm_team", "rep", "distributor")
 PERIOD_TYPES = ("monthly", "quarterly", "yearly", "custom")
 TARGET_STATUSES = ("active", "inactive", "archived")
 
@@ -47,7 +47,7 @@ class TargetCreate(BaseModel):
     name_ar: Optional[str] = Field(None, max_length=200)
     target_type: str
     scope_type: str
-    scope_id: Optional[str] = None  # UUID or BU name text
+    scope_id: Optional[str] = None  # UUID
     product_id: Optional[uuid.UUID] = None
     period_type: str
     period_start: datetime
@@ -102,11 +102,6 @@ class TargetCreate(BaseModel):
                 raise ValueError(
                     f"scope_id must be a valid UUID for scope_type '{self.scope_type}'."
                 ) from exc
-        elif self.scope_type == "business_unit":
-            raw = (self.scope_id or "").strip()
-            if not raw:
-                raise ValueError("scope_id (Business Unit name) is required for scope_type 'business_unit'.")
-            self.scope_id = raw
         return self
 
 
@@ -179,7 +174,14 @@ class TargetResponse(BaseModel):
     period_start: datetime
     period_end: datetime
     target_value: Decimal
+    parent_target_id: Optional[uuid.UUID] = None
+    allocated_amount: Decimal = Decimal("0")
+    unallocated_amount: Decimal = Decimal("0")
     achieved_value: Optional[Decimal]
+    automatic_achieved: Optional[Decimal] = None
+    approved_manual_achieved: Optional[Decimal] = None
+    pending_manual_achieved: Optional[Decimal] = None
+    remaining_to_achieve: Optional[Decimal] = None
     achievement_pct: Optional[Decimal]
     status: str
     notes: Optional[str]
@@ -200,17 +202,69 @@ class TargetListResponse(BaseModel):
     page_size: int
 
 
+class InvoiceAchievementSource(BaseModel):
+    invoice_id: str
+    invoice_number: str
+    customer_name: Optional[str] = None
+    issue_date: date
+    salesperson_name: Optional[str] = None
+    eligible_net_amount: Decimal
+    status: str
+
+
+class ManualAchievementCreate(BaseModel):
+    amount: Decimal = Field(..., gt=0)
+    achievement_date: date
+    description: str = Field(..., min_length=3, max_length=2000)
+    invoice_reference: Optional[str] = Field(None, max_length=100)
+    evidence_filename: Optional[str] = Field(None, max_length=255)
+
+
+class ManualAchievementDecide(BaseModel):
+    decision: str = Field(..., pattern="^(approved|rejected)$")
+    comment: Optional[str] = Field(None, max_length=2000)
+
+
+class ManualAchievementResponse(BaseModel):
+    id: uuid.UUID
+    target_id: uuid.UUID
+    target_name: Optional[str] = None
+    submitted_by_id: uuid.UUID
+    submitted_by_name: Optional[str] = None
+    submitted_by_role: Optional[str] = None
+    amount: Decimal
+    achievement_date: date
+    description: str
+    invoice_reference: Optional[str] = None
+    evidence_filename: Optional[str] = None
+    status: str
+    approved_by_id: Optional[uuid.UUID] = None
+    approved_by_name: Optional[str] = None
+    decision_comment: Optional[str] = None
+    decided_at: Optional[datetime] = None
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
 class TargetAchievementDetail(BaseModel):
     target_id: uuid.UUID
     target_type: str
     target_value: Decimal
     achieved_value: Decimal
+    automatic_achieved: Decimal = Decimal("0.00")
+    approved_manual_achieved: Decimal = Decimal("0.00")
+    pending_manual_achieved: Decimal = Decimal("0.00")
+    remaining_target: Decimal = Decimal("0.00")
     achievement_pct: Decimal
     formula: str
     source_table: str
     filters_applied: dict
     period_start: datetime
     period_end: datetime
+    invoice_sources: List[InvoiceAchievementSource] = Field(default_factory=list)
+    manual_entries: List[ManualAchievementResponse] = Field(default_factory=list)
 
 
 class TargetSummaryResponse(BaseModel):
@@ -218,6 +272,9 @@ class TargetSummaryResponse(BaseModel):
     active_targets: int
     total_target_value: Decimal
     total_achieved_value: Decimal
+    total_automatic_achieved: Decimal = Decimal("0.00")
+    total_approved_manual_achieved: Decimal = Decimal("0.00")
+    total_pending_manual_achieved: Decimal = Decimal("0.00")
     overall_attainment_pct: Optional[Decimal]
     by_type: dict  # target_type -> {target_value, achieved_value, attainment_pct}
 
@@ -249,3 +306,30 @@ class TargetAuditLogResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class TargetScopeUserOption(BaseModel):
+    id: str
+    name: str
+    email: Optional[str] = None
+
+
+class TargetScopeEntityOption(BaseModel):
+    id: str
+    name: str
+
+
+class TargetScopeOptionsResponse(BaseModel):
+    reps: List[TargetScopeUserOption]
+    flms: List[TargetScopeUserOption]
+    bums: List[TargetScopeUserOption] = Field(default_factory=list)
+    territories: List[TargetScopeEntityOption]
+    distributors: List[TargetScopeEntityOption]
+
+
+class TargetAllocateRequest(BaseModel):
+    recipient_scope_type: str = Field(..., pattern="^(flm_team|rep)$")
+    recipient_scope_id: str = Field(..., min_length=1)
+    amount: Decimal = Field(..., gt=0)
+    name: Optional[str] = Field(None, max_length=200)
+    notes: Optional[str] = None

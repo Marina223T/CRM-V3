@@ -70,15 +70,19 @@ def _accessible_rep_ids(db: Session, current_user: User) -> Optional[List[uuid.U
     if current_user.role == "rep":
         return [current_user.id]
 
-    # FLM, BUM, Marketing Manager: access subordinate reps in their region/business unit
+    if current_user.role in ("first_line_manager", "business_unit_manager"):
+        from app.services.org_scope import get_scoped_rep_ids
+
+        scoped = get_scoped_rep_ids(db, current_user, include_inactive=True) or set()
+        return list(scoped | {current_user.id})
+
+    # Marketing Manager: access active reps in their region
     q = db.query(User.id).filter(
         User.role == "rep",
         User.is_active.is_(True),
     )
     if current_user.region:
         q = q.filter(User.region == current_user.region)
-    if current_user.business_unit:
-        q = q.filter(User.business_unit == current_user.business_unit)
 
     ids = [row[0] for row in q.all()]
     ids.append(current_user.id)

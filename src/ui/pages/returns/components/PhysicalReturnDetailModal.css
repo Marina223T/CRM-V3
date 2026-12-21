@@ -1,0 +1,331 @@
+.prd-container {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.prd-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 12px;
+  border: 1px solid var(--border-card, var(--border));
+  background: var(--card-bg, var(--surface));
+}
+
+.prd-card--financial {
+  border-color: var(--border-input, var(--border));
+  background: var(--input-bg, var(--surface));
+}
+
+.prd-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.prd-section-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--heading-text);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.prd-section-subtitle {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.prd-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-subtle, var(--border));
+}
+
+.prd-meta-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  margin-bottom: 3px;
+}
+
+.prd-meta-value {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--heading-text);
+}
+
+.prd-status-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 10px;
+}
+
+.prd-status-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--input-bg, var(--surface));
+  border: 1px solid var(--border-subtle, var(--border));
+}
+
+.prd-status-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.prd-note-banner {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--input-bg, var(--surface));
+  border: 1px solid var(--border-subtle, var(--border));
+}
+
+/* Bordered Product Table */
+.prd-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border-card, var(--border));
+  border-radius: 10px;
+  background: var(--card-bg, var(--surface));
+}
+
+.prd-table {
+  width: 100%;
+  min-width: 680px;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.prd-table th {
+  padding: 10px 12px;
+  text-align: left;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background: var(--input-bg, var(--surface));
+  border-bottom: 1px solid var(--border-card, var(--border));
+  border-right: 1px solid var(--border-subtle, var(--border));
+  white-space: nowrap;
+}
+
+.prd-table th:last-child,
+.prd-table td:last-child {
+  border-right: none;
+}
+
+.prd-table td {
+  padding: 11px 12px;
+  vertical-align: middle;
+  border-bottom: 1px solid var(--border-subtle, var(--border));
+  border-right: 1px solid var(--border-subtle, var(--border));
+  color: var(--text-primary);
+}
+
+.prd-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.prd-table th.prd-num,
+.prd-table td.prd-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.prd-qty-saleable {
+  color: var(--green-text, #16a34a);
+  font-weight: 700;
+}
+
+.prd-qty-quarantine {
+  color: var(--amber-text, #d97706);
+  font-weight: 700;
+}
+
+.prd-qty-damaged {
+  color: var(--rose-text, #dc2626);
+  font-weight: 700;
+}
+
+/* Controls & Inputs */
+.prd-control {
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-input, var(--border));
+  background: var(--input-bg, var(--surface));
+  color: var(--input-text, var(--text));
+  font-size: 13px;
+  box-sizing: border-box;
+}
+
+.prd-control:focus {
+  outline: none;
+  border-color: var(--ocean, #0284c7);
+  box-shadow: 0 0 0 3px rgba(2, 132, 199, 0.14);
+}
+
+.prd-control--num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.prd-field-label {
+  display: block;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-bottom: 4px;
+}
+
+.prd-receive-row {
+  display: grid;
+  grid-template-columns: minmax(170px, 1.4fr) repeat(3, minmax(115px, 1fr));
+  gap: 10px;
+  align-items: end;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle, var(--border));
+  background: var(--input-bg, var(--surface));
+}
+
+/* Inspection Disposition Card */
+.prd-insp-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-card, var(--border));
+  background: var(--input-bg, var(--surface));
+}
+
+.prd-insp-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.prd-insp-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: 3px;
+}
+
+.prd-preset-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.prd-preset-btn {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-input, var(--border));
+  background: var(--card-bg, var(--surface));
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.prd-preset-btn:hover:not(:disabled) {
+  border-color: var(--ocean, #0284c7);
+  color: var(--ocean, #0284c7);
+}
+
+.prd-preset-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.prd-disp-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.prd-disp-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.prd-total-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.prd-total-badge--ok {
+  background: rgba(16, 185, 129, 0.12);
+  color: var(--green-text, #16a34a);
+}
+
+.prd-total-badge--err {
+  background: rgba(239, 68, 68, 0.12);
+  color: var(--rose-text, #dc2626);
+}
+
+.prd-financial-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.prd-reject-group {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex: 1 1 280px;
+}
+
+@media (max-width: 767px) {
+  .prd-receive-row,
+  .prd-disp-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .prd-reject-group {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}

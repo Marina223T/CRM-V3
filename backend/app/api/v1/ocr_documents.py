@@ -71,12 +71,15 @@ def _check_document_scoping(document: InvoiceDocument, current_user: User, db: S
         return
 
     if current_user.role in ["business_unit_manager", "first_line_manager"]:
-        # Verify submitter is in same business unit
-        submitter = db.query(User).filter(User.id == document.submitted_by_id).first()
-        if current_user.business_unit and submitter and submitter.business_unit != current_user.business_unit:
+        from app.services.org_scope import get_scoped_flm_ids, get_scoped_rep_ids
+
+        allowed_submitters = {current_user.id}
+        allowed_submitters |= get_scoped_rep_ids(db, current_user, include_inactive=True) or set()
+        allowed_submitters |= get_scoped_flm_ids(db, current_user, include_inactive=True) or set()
+        if document.submitted_by_id not in allowed_submitters:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access denied: Document submitter belongs to a different business unit.",
+                detail="Access denied: Document submitter is outside your organizational scope.",
             )
 
 
@@ -146,11 +149,13 @@ def list_invoice_documents(
     # Scoping
     if current_user.role == "rep":
         q = q.filter(InvoiceDocument.submitted_by_id == current_user.id)
-    elif current_user.role in ["business_unit_manager", "first_line_manager"] and current_user.business_unit:
-        # Join User to match business unit
-        q = q.join(User, InvoiceDocument.submitted_by_id == User.id).filter(
-            User.business_unit == current_user.business_unit
-        )
+    elif current_user.role in ["business_unit_manager", "first_line_manager"]:
+        from app.services.org_scope import get_scoped_flm_ids, get_scoped_rep_ids
+
+        allowed_submitters = {current_user.id}
+        allowed_submitters |= get_scoped_rep_ids(db, current_user, include_inactive=True) or set()
+        allowed_submitters |= get_scoped_flm_ids(db, current_user, include_inactive=True) or set()
+        q = q.filter(InvoiceDocument.submitted_by_id.in_(allowed_submitters))
 
     if status_filter:
         q = q.filter(InvoiceDocument.status == status_filter)
@@ -493,8 +498,13 @@ def list_ocr_employees(
     """Returns active approved employees for matching `الموظف` during OCR review."""
     _check_ocr_access(current_user)
     users_q = db.query(User).filter(User.is_active.is_(True), User.approval_status == "approved")
-    if current_user.role != "admin" and current_user.business_unit:
-        users_q = users_q.filter(User.business_unit == current_user.business_unit)
+    if current_user.role in ("business_unit_manager", "first_line_manager"):
+        from app.services.org_scope import get_scoped_flm_ids, get_scoped_rep_ids
+
+        allowed_ids = {current_user.id}
+        allowed_ids |= get_scoped_rep_ids(db, current_user, include_inactive=False) or set()
+        allowed_ids |= get_scoped_flm_ids(db, current_user, include_inactive=False) or set()
+        users_q = users_q.filter(User.id.in_(allowed_ids))
     users = users_q.order_by(User.full_name.asc()).all()
     return [
         {
@@ -502,7 +512,6 @@ def list_ocr_employees(
             "full_name": u.full_name,
             "role": u.role,
             "phone": u.phone,
-            "business_unit": u.business_unit,
         }
         for u in users
     ]

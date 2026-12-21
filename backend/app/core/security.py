@@ -60,6 +60,15 @@ def verify_otp_hash(otp: str, stored_hash: str, secret_key: str | None = None) -
     return hmac.compare_digest(expected_hash, stored_hash)
 
 
+def hash_secure_token(raw_token: str) -> str:
+    """Hash a raw invitation or password reset token using HMAC-SHA256."""
+    return hmac.new(
+        settings.SECRET_KEY.encode("utf-8"),
+        raw_token.strip().encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+
 def generate_secure_token() -> tuple[str, str]:
     """
     Generate a 256-bit cryptographically secure raw token and its HMAC-SHA256 hash.
@@ -67,21 +76,13 @@ def generate_secure_token() -> tuple[str, str]:
     Returns (raw_token_for_user, token_hash_for_db).
     """
     raw_token = secrets.token_urlsafe(32)
-    token_hash = hmac.new(
-        settings.SECRET_KEY.encode("utf-8"),
-        raw_token.encode("utf-8"),
-        hashlib.sha256,
-    ).hexdigest()
+    token_hash = hash_secure_token(raw_token)
     return raw_token, token_hash
 
 
 def verify_secure_token(raw_token: str, stored_hash: str) -> bool:
     """Verify raw token against stored HMAC-SHA256 hash."""
-    expected_hash = hmac.new(
-        settings.SECRET_KEY.encode("utf-8"),
-        raw_token.encode("utf-8"),
-        hashlib.sha256,
-    ).hexdigest()
+    expected_hash = hash_secure_token(raw_token)
     return hmac.compare_digest(expected_hash, stored_hash)
 
 

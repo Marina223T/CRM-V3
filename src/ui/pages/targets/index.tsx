@@ -25,11 +25,15 @@ import type {
   PeriodType,
   ScopeType,
   TargetStatus,
+  ManualAchievementEntry,
 } from '@/lib/targets/targets-service'
 import { TargetCard } from './components/TargetCard'
 import { TargetFormModal } from './components/TargetFormModal'
+import { SubmitManualAchievementModal } from './components/SubmitManualAchievementModal'
+import { PendingApprovalsSection } from './components/PendingApprovalsSection'
 import { TargetArchiveModal } from './components/TargetArchiveModal'
 import { TargetDetailModal } from './components/TargetDetailModal'
+import { AllocateTargetModal } from './components/AllocateTargetModal'
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -100,6 +104,7 @@ export interface TargetsPageProps {
 export default function TargetsPage({ role = 'admin' }: TargetsPageProps) {
   const { t, lang } = useT()
   const isAdmin = role === 'admin'
+  const canManageRepTargets = isAdmin || role === 'business_unit_manager' || role === 'first_line_manager'
 
   // ── State
   const [targets, setTargets] = useState<Target[]>([])
@@ -123,6 +128,12 @@ export default function TargetsPage({ role = 'admin' }: TargetsPageProps) {
   const [detailTarget, setDetailTarget] = useState<Target | null>(null)
   const [archiveTarget, setArchiveTarget] = useState<Target | null>(null)
   const [showArchive, setShowArchive] = useState(false)
+  const [allocatingTarget, setAllocatingTarget] = useState<Target | null>(null)
+  const [showManualModal, setShowManualModal] = useState(false)
+  const [pendingApprovals, setPendingApprovals] = useState<ManualAchievementEntry[]>([])
+
+  const canSubmitManual = role === 'rep' || role === 'first_line_manager' || role === 'business_unit_manager'
+  const canApproveManual = isAdmin || role === 'first_line_manager' || role === 'business_unit_manager'
 
   // ── Data fetchers
   const fetchSummary = useCallback(async () => {
@@ -158,14 +169,26 @@ export default function TargetsPage({ role = 'admin' }: TargetsPageProps) {
     }
   }, [filterType, filterPeriod, filterScope, filterStatus, page])
 
+  const fetchPendingApprovals = useCallback(async () => {
+    if (!canApproveManual) return
+    try {
+      const list = await targetsApi.listPendingManualAchievements()
+      setPendingApprovals(list)
+    } catch {
+      // non-fatal
+    }
+  }, [canApproveManual])
+
   useEffect(() => {
     fetchSummary()
     fetchTargets()
-  }, [fetchSummary, fetchTargets])
+    fetchPendingApprovals()
+  }, [fetchSummary, fetchTargets, fetchPendingApprovals])
 
   useLiveRefresh(['targets', 'invoices'], () => {
     void fetchSummary()
     void fetchTargets()
+    void fetchPendingApprovals()
   })
 
   // ── Derived: client-side text search
@@ -233,7 +256,16 @@ export default function TargetsPage({ role = 'admin' }: TargetsPageProps) {
             <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
             <span>{lang === 'ar' ? 'تحديث' : 'Refresh'}</span>
           </Button>
-          {isAdmin && (
+          {canSubmitManual && (
+            <Button
+              variant="secondary"
+              onClick={() => setShowManualModal(true)}
+            >
+              <Plus size={15} />
+              <span>{lang === 'ar' ? 'تقديم تحقيق يدوي' : 'Submit Manual Achievement'}</span>
+            </Button>
+          )}
+          {canManageRepTargets && (
             <Button
               variant="primary"
               onClick={() => { setEditTarget(null); setShowForm(true) }}
@@ -264,6 +296,13 @@ export default function TargetsPage({ role = 'admin' }: TargetsPageProps) {
           icon={<TrendingUp size={16} />}
           label={lang === 'ar' ? 'القيمة المتحققة' : 'Total Achieved'}
           value={summaryLoading ? '…' : formatEGP(summary?.total_achieved_value)}
+          sub={
+            summary
+              ? lang === 'ar'
+                ? `فواتير: ${formatEGP(summary.total_automatic_achieved)} · يدوي: ${formatEGP(summary.total_approved_manual_achieved)}`
+                : `Invoices: ${formatEGP(summary.total_automatic_achieved)} · Manual: ${formatEGP(summary.total_approved_manual_achieved)}`
+              : undefined
+          }
           color="var(--green-text, #10b981)"
         />
         <KpiCard
@@ -283,6 +322,18 @@ export default function TargetsPage({ role = 'admin' }: TargetsPageProps) {
           }
         />
       </div>
+
+      {/* ── Pending Achievement Approvals Inbox */}
+      {canApproveManual && (
+        <PendingApprovalsSection
+          entries={pendingApprovals}
+          onDecided={() => {
+            void fetchSummary()
+            void fetchTargets()
+            void fetchPendingApprovals()
+          }}
+        />
+      )}
 
       {/* ── Filters */}
       <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
@@ -333,7 +384,7 @@ export default function TargetsPage({ role = 'admin' }: TargetsPageProps) {
         <select value={filterScope} onChange={e => { setFilterScope(e.target.value as ScopeType | ''); setPage(1) }} style={selectStyle}>
           <option value="">{lang === 'ar' ? 'جميع النطاقات' : 'All Scopes'}</option>
           <option value="company">{lang === 'ar' ? 'الشركة' : 'Company'}</option>
-          <option value="business_unit">{lang === 'ar' ? 'وحدة الأعمال' : 'Business Unit'}</option>
+          <option value="bum">{lang === 'ar' ? 'مدير وحدة الأعمال (BUM)' : 'Business Unit Manager (BUM)'}</option>
           <option value="territory">{lang === 'ar' ? 'المنطقة' : 'Territory'}</option>
           <option value="flm_team">{lang === 'ar' ? 'فريق FLM' : 'FLM Team'}</option>
           <option value="rep">{lang === 'ar' ? 'مندوب' : 'Rep'}</option>
@@ -377,11 +428,20 @@ export default function TargetsPage({ role = 'admin' }: TargetsPageProps) {
             {lang === 'ar' ? 'لا توجد مستهدفات' : 'No targets found'}
           </h3>
           <p style={{ fontSize: '13px', color: 'var(--muted-text)', margin: '0 0 16px', maxWidth: '360px' }}>
-            {isAdmin
+            {canManageRepTargets
               ? (lang === 'ar' ? 'أنشئ أول مستهدف للبدء في تتبع الأداء' : 'Create the first target to start tracking performance')
               : (lang === 'ar' ? 'لا توجد مستهدفات مرئية لك حالياً' : 'No targets are currently visible to you')}
           </p>
-          {isAdmin && (
+          {canSubmitManual && (
+            <Button
+              variant="secondary"
+              onClick={() => setShowManualModal(true)}
+            >
+              <Plus size={15} />
+              <span>{lang === 'ar' ? 'تقديم تحقيق يدوي' : 'Submit Manual Achievement'}</span>
+            </Button>
+          )}
+          {canManageRepTargets && (
             <Button variant="primary" onClick={() => { setEditTarget(null); setShowForm(true) }}>
               <Plus size={14} /> {lang === 'ar' ? 'إضافة مستهدف' : 'Add Target'}
             </Button>
@@ -405,7 +465,14 @@ export default function TargetsPage({ role = 'admin' }: TargetsPageProps) {
                 onViewDetails={setDetailTarget}
                 onEdit={handleEdit}
                 onArchive={handleArchiveClick}
-                canManage={isAdmin}
+                onAllocate={setAllocatingTarget}
+                canManage={isAdmin || (canManageRepTargets && t.scope_type === 'rep')}
+                canAllocate={
+                  t.status === 'active' &&
+                  ((isAdmin && (t.scope_type === 'bum' || t.scope_type === 'flm_team')) ||
+                    (role === 'business_unit_manager' && t.scope_type === 'bum') ||
+                    (role === 'first_line_manager' && t.scope_type === 'flm_team'))
+                }
               />
             ))}
           </div>
@@ -442,7 +509,7 @@ export default function TargetsPage({ role = 'admin' }: TargetsPageProps) {
         onClose={() => setDetailTarget(null)}
         onEdit={handleEdit}
         onArchive={handleArchiveClick}
-        canManage={isAdmin}
+        canManage={Boolean(detailTarget && (isAdmin || (canManageRepTargets && detailTarget.scope_type === 'rep')))}
       />
 
       <TargetFormModal
@@ -450,6 +517,7 @@ export default function TargetsPage({ role = 'admin' }: TargetsPageProps) {
         onClose={() => setShowForm(false)}
         onSaved={handleSaved}
         targetToEdit={editTarget}
+        role={role}
       />
 
       <TargetArchiveModal
@@ -457,6 +525,26 @@ export default function TargetsPage({ role = 'admin' }: TargetsPageProps) {
         target={archiveTarget}
         onClose={() => setShowArchive(false)}
         onArchived={handleSaved}
+      />
+
+      <AllocateTargetModal
+        key={allocatingTarget?.id || 'alloc-closed'}
+        isOpen={Boolean(allocatingTarget)}
+        parentTarget={allocatingTarget}
+        role={role}
+        onClose={() => setAllocatingTarget(null)}
+        onAllocated={handleSaved}
+      />
+
+      <SubmitManualAchievementModal
+        isOpen={showManualModal}
+        targets={targets}
+        onClose={() => setShowManualModal(false)}
+        onSubmitted={() => {
+          void fetchSummary()
+          void fetchTargets()
+          void fetchPendingApprovals()
+        }}
       />
     </section>
   )

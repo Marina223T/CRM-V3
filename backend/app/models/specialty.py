@@ -19,6 +19,7 @@ class Specialty(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     name = Column(Text, nullable=False, unique=True)
+    normalized_name = Column(Text, nullable=True, unique=True, index=True)
     name_ar = Column(Text, nullable=True)
     description = Column(Text, nullable=True)
     is_active = Column(Boolean, nullable=False, default=True)

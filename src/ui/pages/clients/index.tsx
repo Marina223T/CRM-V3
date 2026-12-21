@@ -1,13 +1,17 @@
 import { useState, useRef, useMemo, useEffect, useCallback } from 'react'
-import { Plus, Users, Edit3, Building2, Stethoscope, CheckCircle2, RefreshCw, AlertCircle } from 'lucide-react'
+import { Plus, Users, Edit3, Building2, Stethoscope, CheckCircle2, RefreshCw, AlertCircle, ArrowRightLeft } from 'lucide-react'
 import { Button } from '@/ui/design-system/components/Button'
 import { Chip } from '@/ui/design-system/components/Chip'
 import { EmptyState } from '@/ui/design-system/components/EmptyState'
+import { StandardModal } from '@/ui/design-system/components/Modal'
 import { Toast } from '@/ui/design-system/components/Toast'
 import { StatusPill } from '@/ui/design-system/components/StatusPill'
 import { ClientToolbar, type ClientFiltersState, ENTITY_TYPE_AR, STATUS_AR } from './components/ClientToolbar'
 import { ClientListItem } from './components/ClientListItem'
 import { EditCustomerDrawer } from './components/EditCustomerDrawer'
+import { useAuth } from '@/lib/auth'
+import { fetchEligibleUsers, type EligibleUserOption } from '@/lib/crm/eligible-users'
+import { showErrorToast, showSuccessToast } from '@/lib/feedback/mutation-feedback'
 import type { Customer } from '@/types/domain'
 import type { UserRole } from '@/lib/auth/types'
 import { useT } from '@/lib/i18n'
@@ -39,7 +43,18 @@ export default function ClientsPage({
   businessUnit,
 }: ClientsPageProps) {
   const { t, lang } = useT()
+  const { user: authUser } = useAuth()
+  const canTransferDoctor = Boolean(
+    role === 'admin' ||
+      ((role === 'first_line_manager' || role === 'business_unit_manager') &&
+        authUser?.permissions?.canTransferDoctor),
+  )
   const [dbClients, setDbClients] = useState<Customer[]>([])
+  const [transferTarget, setTransferTarget] = useState<Customer | null>(null)
+  const [transferReps, setTransferReps] = useState<EligibleUserOption[]>([])
+  const [transferRepId, setTransferRepId] = useState('')
+  const [transferReason, setTransferReason] = useState('')
+  const [transferring, setTransferring] = useState(false)
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
 
@@ -107,11 +122,42 @@ export default function ClientsPage({
   }
 
   const isCustomerEditable = (c: Customer): boolean => {
-    if (role === 'admin') return true
+    if (role === 'admin' || role === 'first_line_manager' || role === 'business_unit_manager') return true
+    if (currentUserId && c.rep_id === currentUserId) return true
     return Boolean(
       (c.repName && c.repName.toLowerCase() === currentUserName.toLowerCase()) ||
       (c.rep_id && currentUserName && c.rep_id.toLowerCase().includes(currentUserName.toLowerCase().split(' ')[0]))
     )
+  }
+
+  const openTransferModal = async (client: Customer) => {
+    setTransferTarget(client)
+    setTransferRepId('')
+    setTransferReason('')
+    try {
+      const reps = await fetchEligibleUsers('rep')
+      setTransferReps(reps.filter((r) => r.id !== client.rep_id))
+    } catch {
+      setTransferReps([])
+    }
+  }
+
+  const handleConfirmTransfer = async () => {
+    if (!transferTarget?.id || !transferRepId) return
+    setTransferring(true)
+    try {
+      await crmService.transferHcp(transferTarget.id, {
+        new_rep_id: transferRepId,
+        reason: transferReason.trim() || undefined,
+      })
+      showSuccessToast(lang === 'ar' ? 'تم نقل الطبيب بنجاح' : 'Doctor transferred successfully')
+      setTransferTarget(null)
+      await loadClients()
+    } catch (err) {
+      showErrorToast(err instanceof Error ? err.message : 'Failed to transfer doctor')
+    } finally {
+      setTransferring(false)
+    }
   }
 
   const [activeFilters, setActiveFilters] = useState<ClientFiltersState>({
@@ -705,6 +751,28 @@ export default function ClientsPage({
                   </div>
 
                   <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '4px' }}>
+                    {canTransferDoctor && client.clientCategory === 'hcp' && (
+                      <Button
+                        variant="secondary"
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          void openTransferModal(client)
+                        }}
+                        style={{
+                          height: '30px',
+                          padding: '0 10px',
+                          fontSize: '12px',
+                          fontWeight: 600,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '4px',
+                        }}
+                      >
+                        <ArrowRightLeft size={13} />
+                        {lang === 'ar' ? 'نقل' : 'Transfer'}
+                      </Button>
+                    )}
                     {canEdit && (
                       <Button
                         variant="secondary"
@@ -762,6 +830,56 @@ export default function ClientsPage({
           loadClients()
         }}
       />
+
+      {/* Transfer Doctor Modal */}
+      <StandardModal
+        isOpen={Boolean(transferTarget)}
+        onClose={() => setTransferTarget(null)}
+        title={lang === 'ar' ? 'نقل ملكية الطبيب' : 'Transfer Doctor'}
+      >
+        {transferTarget && (
+          <div style={{ display: 'grid', gap: '14px' }}>
+            <p style={{ margin: 0, fontSize: '14px', color: 'var(--text-muted, #64748b)' }}>
+              {lang === 'ar'
+                ? `نقل الطبيب ${transferTarget.name} من ${transferTarget.repName || 'غير معين'} إلى مندوب آخر ضمن نطاقك.`
+                : `Transfer ${transferTarget.name} from ${transferTarget.repName || 'Unassigned'} to an active Rep within your organizational scope.`}
+            </p>
+            <label style={{ display: 'grid', gap: '6px', fontSize: '13px', fontWeight: 600 }}>
+              {lang === 'ar' ? 'المندوب المستلم' : 'Target Representative'}
+              <select
+                value={transferRepId}
+                onChange={(e) => setTransferRepId(e.target.value)}
+                style={{ padding: '10px', borderRadius: '8px', border: '1px solid var(--border-subtle, #cbd5e1)' }}
+              >
+                <option value="">{lang === 'ar' ? 'اختر مندوباً...' : 'Select a representative...'}</option>
+                {transferReps.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name} ({r.email || r.roleLabel})
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label style={{ display: 'grid', gap: '6px', fontSize: '13px', fontWeight: 600 }}>
+              {lang === 'ar' ? 'سبب النقل (اختياري)' : 'Transfer Reason (optional)'}
+              <input
+                type="text"
+                value={transferReason}
+                onChange={(e) => setTransferReason(e.target.value)}
+                placeholder={lang === 'ar' ? 'مثال: إعادة توزيع المناطق' : 'e.g. Territory realignment'}
+                style={{ padding: '9px 10px', borderRadius: '8px', border: '1px solid var(--border-subtle, #cbd5e1)' }}
+              />
+            </label>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <Button variant="secondary" onClick={() => setTransferTarget(null)} disabled={transferring}>
+                {lang === 'ar' ? 'إلغاء' : 'Cancel'}
+              </Button>
+              <Button variant="primary" onClick={() => void handleConfirmTransfer()} disabled={!transferRepId || transferring}>
+                {transferring ? (lang === 'ar' ? 'جاري النقل...' : 'Transferring...') : (lang === 'ar' ? 'تأكيد النقل' : 'Confirm Transfer')}
+              </Button>
+            </div>
+          </div>
+        )}
+      </StandardModal>
 
       {/* Floating Feedback Toast with Undo */}
       {toastMessage && (
