@@ -50,6 +50,13 @@ from app.models.ocr_document import (
 from app.models.notification import Notification, NotificationPreference
 from app.models.role_permission import RolePermissionConfig
 from app.models.daily_report import BusinessPlanConfig, BusinessPlanHoliday, DailyReport
+from app.models.field_planning import (
+    DoctorVisitCapPolicy,
+    EmployeeLeave,
+    EmployeeMonthlyFieldDays,
+    EmployeeMonthlyFieldDaysLog,
+    VisitRateConfig,
+)
 
 __all__ = [
     "User",

@@ -16,6 +16,8 @@ from app.schemas.visit import (
     VisitCompleteRequest,
     VisitCreate,
     VisitListResponse,
+    VisitNotVisitedRequest,
+    VisitRescheduleRequest,
     VisitResponse,
     VisitStatsResponse,
     VisitUpdate,
@@ -107,5 +109,29 @@ def cancel_visit(
     current_user: User = Depends(get_current_user),
 ):
     result = VisitService.cancel_visit(db, visit_id, payload, current_user)
+    db.commit()
+    return result
+
+
+@router.post("/{visit_id}/not-visited", response_model=VisitResponse)
+def mark_visit_not_visited(
+    visit_id: uuid.UUID,
+    payload: VisitNotVisitedRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    result = VisitService.mark_not_visited(db, visit_id, payload, current_user)
+    db.commit()
+    return result
+
+
+@router.post("/{visit_id}/reschedule", response_model=VisitResponse)
+def reschedule_visit(
+    visit_id: uuid.UUID,
+    payload: VisitRescheduleRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    result = VisitService.reschedule_visit(db, visit_id, payload, current_user)
     db.commit()
     return result

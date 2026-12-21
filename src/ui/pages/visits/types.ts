@@ -7,6 +7,14 @@ export interface VisitGpsFlag {
 
 export interface VisitRecord {
   id: string
+  apiId?: string
+  repId?: string
+  isUnplanned?: boolean
+  rawStatus?: string
+  plannedDateIso?: string
+  notVisitedReason?: string
+  rescheduleReason?: string
+  originalPlannedDate?: string
   clientName: string
   clientName_ar?: string
   repName: string

@@ -16,6 +16,8 @@ from app.schemas.daily_report import (
     BusinessPlanHolidayCreate,
     BusinessPlanHolidayItem,
     DailyReportAdminCorrectRequest,
+    DailyReportHistoryItem,
+    DailyReportHistoryResponse,
     DailyReportListResponse,
     DailyReportRejectRequest,
     DailyReportResponse,
@@ -36,6 +38,7 @@ def _serialize_report(r: DailyReport) -> DailyReportResponse:
         rep_name=r.rep.full_name if r.rep else None,
         report_date=r.report_date,
         status=r.status,
+        version=r.version or 1,
         is_late=r.is_late,
         submitted_at=r.submitted_at,
         resubmitted_at=r.resubmitted_at,
@@ -192,6 +195,40 @@ def update_and_resubmit_report(
     report = daily_report_service.update_and_resubmit_daily_report(db, report_id, payload, current_user)
     db.commit()
     return _serialize_report(report)
+
+
+@router.get("/{report_id}/history", response_model=DailyReportHistoryResponse)
+def get_report_history(
+    report_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    entries = daily_report_service.get_daily_report_history(db, report_id, current_user)
+    items = [
+        DailyReportHistoryItem(
+            id=str(e.id),
+            report_id=str(e.report_id),
+            version=e.version,
+            event_type=e.event_type,
+            status_at_event=e.status_at_event,
+            actor_id=str(e.actor_id) if e.actor_id else None,
+            actor_name=e.actor.full_name if e.actor else None,
+            summary_notes=e.summary_notes,
+            planned_visits_count=e.planned_visits_count,
+            unplanned_visits_count=e.unplanned_visits_count,
+            total_visits_count=e.total_visits_count,
+            rejection_reason=e.rejection_reason,
+            correction_reason=e.correction_reason,
+            previous_status=e.previous_status,
+            previous_reviewed_by_id=str(e.previous_reviewed_by_id) if e.previous_reviewed_by_id else None,
+            previous_reviewed_by_name=e.previous_reviewer.full_name if e.previous_reviewer else None,
+            previous_reviewed_at=e.previous_reviewed_at,
+            details=e.details,
+            created_at=e.created_at,
+        )
+        for e in entries
+    ]
+    return DailyReportHistoryResponse(items=items, total=len(items))
 
 
 @router.post("/{report_id}/approve", response_model=DailyReportResponse)

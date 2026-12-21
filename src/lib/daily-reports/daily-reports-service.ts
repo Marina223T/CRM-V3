@@ -37,7 +37,8 @@ export interface DailyReportItem {
   rep_id: string
   rep_name?: string | null
   report_date: string
-  status: 'submitted' | 'approved' | 'rejected'
+  status: 'draft' | 'submitted' | 'approved' | 'rejected'
+  version?: number
   is_late: boolean
   submitted_at: string
   resubmitted_at?: string | null
@@ -63,18 +64,45 @@ export interface MissingReportItem {
   status: string
 }
 
+export interface DailyReportHistoryItem {
+  id: string
+  report_id: string
+  version: number
+  event_type: string
+  status_at_event: string
+  actor_id?: string | null
+  actor_name?: string | null
+  summary_notes?: string | null
+  planned_visits_count: number
+  unplanned_visits_count: number
+  total_visits_count: number
+  rejection_reason?: string | null
+  correction_reason?: string | null
+  previous_status?: string | null
+  previous_reviewed_by_id?: string | null
+  previous_reviewed_by_name?: string | null
+  previous_reviewed_at?: string | null
+  details?: Record<string, unknown> | null
+  created_at: string
+}
+
 export interface DailyReportSummary {
   start_date: string
   end_date: string
   working_days_count: number
   planned_visits: number
+  scheduled_planned_visits?: number
+  not_visited_planned_visits?: number
+  eligible_planned_visits?: number
   unplanned_visits: number
   total_visits: number
-  call_rate: number
+  call_rate: number | null
+  draft_reports?: number
   submitted_reports: number
   approved_reports: number
   rejected_reports: number
   late_reports: number
+  leave_days_count?: number
   missing_reports_count: number
   missing_reports: MissingReportItem[]
 }
@@ -158,7 +186,7 @@ export const dailyReportsApi = {
     return res.json()
   },
 
-  async submitReport(payload: { report_date?: string; summary_notes?: string }): Promise<DailyReportItem> {
+  async submitReport(payload: { report_date?: string; summary_notes?: string; save_as_draft?: boolean }): Promise<DailyReportItem> {
     const res = await fetch(`${API_BASE}/daily-reports`, {
       method: 'POST',
       credentials: 'include',
@@ -169,7 +197,7 @@ export const dailyReportsApi = {
     return res.json()
   },
 
-  async resubmitReport(reportId: string, payload: { summary_notes?: string }): Promise<DailyReportItem> {
+  async resubmitReport(reportId: string, payload: { summary_notes?: string; save_as_draft?: boolean }): Promise<DailyReportItem> {
     const res = await fetch(`${API_BASE}/daily-reports/${encodeURIComponent(reportId)}`, {
       method: 'PUT',
       credentials: 'include',
@@ -177,6 +205,14 @@ export const dailyReportsApi = {
       body: JSON.stringify(payload),
     })
     if (!res.ok) throw new Error(await parseError(res, 'Failed to resubmit daily report'))
+    return res.json()
+  },
+
+  async getReportHistory(reportId: string): Promise<{ items: DailyReportHistoryItem[]; total: number }> {
+    const res = await fetch(`${API_BASE}/daily-reports/${encodeURIComponent(reportId)}/history`, {
+      credentials: 'include',
+    })
+    if (!res.ok) throw new Error(await parseError(res, 'Failed to load daily report history'))
     return res.json()
   },
 
@@ -203,7 +239,7 @@ export const dailyReportsApi = {
 
   async adminCorrectReport(
     reportId: string,
-    payload: { correction_reason: string; summary_notes?: string; status?: 'submitted' | 'approved' | 'rejected' },
+    payload: { correction_reason: string; summary_notes?: string; status?: 'draft' | 'submitted' | 'approved' | 'rejected' },
   ): Promise<DailyReportItem> {
     const res = await fetch(`${API_BASE}/daily-reports/${encodeURIComponent(reportId)}/admin-correct`, {
       method: 'POST',

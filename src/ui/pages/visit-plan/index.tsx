@@ -32,6 +32,7 @@ import {
 } from '@/lib/visit-plans/visit-plans-service'
 import { useLiveRefresh } from '@/lib/hooks/use-live-resource'
 import { showErrorToast } from '@/lib/feedback/mutation-feedback'
+import { VacationsAndTargetsPanel } from './components/VacationsAndTargetsPanel'
 import type { VisitPlan } from '@/types/domain'
 import type { UserRole } from '@/lib/auth/types'
 import { PlanCalendar } from './components/PlanCalendar'
@@ -318,6 +319,26 @@ export default function VisitPlanPage({
         >
           <CalendarDays size={15} />
           {lang === 'ar' ? 'التقويم التفاعلي الموحد' : 'Unified Calendar'}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('vacations')}
+          style={{
+            padding: '8px 16px',
+            borderRadius: '20px',
+            border: activeTab === 'vacations' ? '1px solid #7c3aed' : '1px solid var(--border-soft)',
+            background: activeTab === 'vacations' ? 'rgba(124, 58, 237, 0.1)' : 'var(--surface)',
+            color: activeTab === 'vacations' ? '#7c3aed' : 'var(--muted-text)',
+            fontWeight: 600,
+            fontSize: '13px',
+            cursor: 'pointer',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '6px',
+          }}
+        >
+          {lang === 'ar' ? 'الإجازات وأيام العمل' : 'Vacations & Field Days'}
         </button>
       </div>
 
@@ -614,6 +635,14 @@ export default function VisitPlanPage({
             }
           />
         </div>
+      )}
+
+      {/* TAB 3: EMPLOYEE VACATIONS, FIELD DAYS & MONTHLY TARGETS */}
+      {activeTab === 'vacations' && (
+        <VacationsAndTargetsPanel
+          canManage={isManager || role === 'admin'}
+          onNotify={notify}
+        />
       )}
 
       {/* Rejection Modal (Mandatory explanation) */}

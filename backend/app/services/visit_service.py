@@ -43,6 +43,8 @@ from app.schemas.visit import (
     VisitCancelRequest,
     VisitCompleteRequest,
     VisitCreate,
+    VisitNotVisitedRequest,
+    VisitRescheduleRequest,
     VisitUpdate,
 )
 from app.services.audit_service import log_action
@@ -147,6 +149,13 @@ class VisitService:
             "samples_quantity": visit.samples_quantity,
             "cancellation_reason": visit.cancellation_reason,
             "cancelled_at": visit.cancelled_at,
+            "not_visited_reason": visit.not_visited_reason,
+            "not_visited_at": visit.not_visited_at,
+            "original_planned_date": visit.original_planned_date,
+            "rescheduled_to_date": visit.rescheduled_to_date,
+            "rescheduled_at": visit.rescheduled_at,
+            "reschedule_reason": visit.reschedule_reason,
+            "reschedule_history": list(visit.reschedule_history or []),
             "created_at": visit.created_at,
             "updated_at": visit.updated_at,
             "products": products,
@@ -526,13 +535,23 @@ class VisitService:
                 detail="Backdated visits are prohibited. Only current-day visits can be recorded.",
             )
 
+        from app.services import field_planning_service
+        field_planning_service.assert_not_on_leave(db, payload.rep_id, v_date)
+        field_planning_service.check_and_enforce_doctor_visit_cap(
+            db,
+            hcp=hcp,
+            ref_date=v_date,
+            actor=current_user,
+            override_reason=getattr(payload, "cap_override_reason", None),
+        )
+
         dup_visit = (
             db.query(Visit)
             .filter(
                 Visit.rep_id == payload.rep_id,
                 Visit.hcp_id == payload.hcp_id,
                 Visit.visit_date == v_date,
-                Visit.status != "cancelled",
+                Visit.status.notin_(["cancelled", "rescheduled"]),
             )
             .first()
         )
@@ -543,12 +562,14 @@ class VisitService:
             )
 
         is_unplanned = True
+        p_item = None
         if getattr(payload, "plan_item_id", None):
             from app.models.visit_plan import VisitPlan, VisitPlanItem
             p_item = (
                 db.query(VisitPlanItem)
                 .join(VisitPlan, VisitPlan.id == VisitPlanItem.plan_id)
                 .filter(VisitPlanItem.id == payload.plan_item_id)
+                .with_for_update()
                 .first()
             )
             if not p_item:
@@ -560,6 +581,10 @@ class VisitService:
                 )
             if p_item.plan.rep_id != payload.rep_id:
                 raise HTTPException(status_code=403, detail="Visit plan item belongs to a different representative.")
+            if p_item.status == "cancelled":
+                raise HTTPException(status_code=409, detail="Visit plan item is cancelled.")
+            if p_item.visit_id is not None:
+                raise HTTPException(status_code=409, detail="A visit is already linked to this visit plan item.")
             is_unplanned = False
 
         visit = Visit(
@@ -591,6 +616,9 @@ class VisitService:
                 detail="A visit for this doctor on this date has already been recorded.",
             ) from exc
 
+        if p_item is not None:
+            p_item.visit_id = visit.id
+
         # Add products
         for item in payload.products:
             prod = db.query(Product).filter(Product.id == item.product_id, Product.is_active.is_(True)).first()
@@ -621,10 +649,15 @@ class VisitService:
         accessible = _accessible_rep_ids(db, current_user)
         if accessible is not None and visit.rep_id not in accessible:
             raise HTTPException(status_code=403, detail="Access denied")
-        if visit.status == "cancelled":
-            raise HTTPException(status_code=409, detail="Cannot update a cancelled visit")
+        if visit.status in ("cancelled", "rescheduled"):
+            raise HTTPException(status_code=409, detail=f"Cannot update a {visit.status} visit")
 
         if payload.planned_date is not None:
+            if not visit.is_unplanned:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Use the explicit reschedule endpoint to change a planned visit's date.",
+                )
             visit.planned_date = payload.planned_date
         if payload.purpose is not None:
             visit.purpose = payload.purpose
@@ -668,8 +701,20 @@ class VisitService:
             raise HTTPException(status_code=403, detail="Access denied")
         if visit.status == "completed":
             raise HTTPException(status_code=409, detail="Visit is already completed")
-        if visit.status == "cancelled":
-            raise HTTPException(status_code=409, detail="Cannot complete a cancelled visit")
+        if visit.status in ("cancelled", "rescheduled", "not_visited"):
+            raise HTTPException(status_code=409, detail=f"Cannot complete a {visit.status} visit")
+
+        from app.services import field_planning_service
+        if visit.hcp is not None:
+            ref_d = visit.visit_date or payload.actual_date.date()
+            field_planning_service.check_and_enforce_doctor_visit_cap(
+                db,
+                hcp=visit.hcp,
+                ref_date=ref_d,
+                actor=current_user,
+                override_reason=getattr(payload, "cap_override_reason", None),
+                exclude_visit_id=visit.id,
+            )
 
         visit.status = "completed"
         visit.actual_date = payload.actual_date
@@ -735,6 +780,18 @@ class VisitService:
         visit.cancelled_by_id = current_user.id
         visit.updated_at = datetime.now(timezone.utc)
 
+        if getattr(visit, "plan_item_id", None):
+            from app.models.visit_plan import VisitPlanItem
+            p_item = (
+                db.query(VisitPlanItem)
+                .filter(VisitPlanItem.id == visit.plan_item_id)
+                .with_for_update()
+                .first()
+            )
+            if p_item:
+                p_item.status = "cancelled"
+                p_item.visit_id = visit.id
+
         log_action(
             db=db,
             action="visit_cancelled",
@@ -742,6 +799,196 @@ class VisitService:
             target_type="Visit",
             target_id=str(visit_id),
             new_value={"reason": payload.cancellation_reason},
+        )
+        db.flush()
+        return VisitService.get_visit(db, visit_id, current_user)
+
+    @staticmethod
+    def mark_not_visited(
+        db: Session, visit_id: uuid.UUID, payload: VisitNotVisitedRequest, current_user: User
+    ) -> Dict[str, Any]:
+        clean_reason = (payload.reason or "").strip()
+        if not clean_reason:
+            raise HTTPException(status_code=400, detail="A reason is required to mark a visit as Not Visited.")
+
+        visit = db.query(Visit).filter(Visit.id == visit_id).with_for_update().first()
+        if not visit:
+            raise HTTPException(status_code=404, detail="Visit not found")
+        accessible = _accessible_rep_ids(db, current_user)
+        if accessible is not None and visit.rep_id not in accessible:
+            raise HTTPException(status_code=403, detail="Access denied")
+        if visit.is_unplanned:
+            raise HTTPException(status_code=400, detail="Only planned visits can be marked as Not Visited.")
+        if visit.status != "scheduled":
+            raise HTTPException(
+                status_code=409,
+                detail=f"Cannot mark visit as Not Visited when status is '{visit.status}'.",
+            )
+
+        now_utc = datetime.now(timezone.utc)
+        visit.status = "not_visited"
+        visit.not_visited_reason = clean_reason
+        visit.not_visited_at = now_utc
+        visit.not_visited_by_id = current_user.id
+        visit.updated_at = now_utc
+
+        if getattr(visit, "plan_item_id", None):
+            from app.models.visit_plan import VisitPlanItem
+            p_item = (
+                db.query(VisitPlanItem)
+                .filter(VisitPlanItem.id == visit.plan_item_id)
+                .with_for_update()
+                .first()
+            )
+            if p_item:
+                p_item.status = "not_visited"
+                p_item.visit_id = visit.id
+
+        log_action(
+            db=db,
+            action="visit_not_visited",
+            actor_id=current_user.id,
+            target_type="Visit",
+            target_id=str(visit_id),
+            new_value={"reason": clean_reason},
+        )
+        db.flush()
+        return VisitService.get_visit(db, visit_id, current_user)
+
+    @staticmethod
+    def reschedule_visit(
+        db: Session, visit_id: uuid.UUID, payload: VisitRescheduleRequest, current_user: User
+    ) -> Dict[str, Any]:
+        clean_reason = (payload.reason or "").strip()
+        if not clean_reason:
+            raise HTTPException(status_code=400, detail="A reason is required to reschedule a visit.")
+
+        visit = db.query(Visit).filter(Visit.id == visit_id).with_for_update().first()
+        if not visit:
+            raise HTTPException(status_code=404, detail="Visit not found")
+        accessible = _accessible_rep_ids(db, current_user)
+        if accessible is not None and visit.rep_id not in accessible:
+            raise HTTPException(status_code=403, detail="Access denied")
+        if visit.status not in ("scheduled", "not_visited"):
+            raise HTTPException(
+                status_code=409,
+                detail=f"Cannot reschedule a visit with status '{visit.status}'.",
+            )
+
+        from app.services import daily_report_service
+        from zoneinfo import ZoneInfo
+
+        now_local, cfg = daily_report_service.get_local_now(db)
+        try:
+            tz = ZoneInfo(cfg.timezone_name or "Africa/Cairo")
+        except Exception:
+            tz = ZoneInfo("Africa/Cairo")
+
+        p_dt = payload.new_planned_date
+        if p_dt.tzinfo is None:
+            p_dt = p_dt.replace(tzinfo=timezone.utc)
+        new_v_date = p_dt.astimezone(tz).date()
+
+        old_v_date = visit.visit_date
+        if old_v_date is None and visit.planned_date is not None:
+            o_dt = visit.planned_date if visit.planned_date.tzinfo else visit.planned_date.replace(tzinfo=timezone.utc)
+            old_v_date = o_dt.astimezone(tz).date()
+
+        if new_v_date < now_local.date():
+            raise HTTPException(status_code=400, detail="Cannot reschedule a visit to a past date.")
+        holiday = daily_report_service.is_holiday(db, new_v_date)
+        if holiday is not None:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Cannot reschedule a visit onto configured holiday '{holiday.name}' ({new_v_date}).",
+            )
+        if old_v_date == new_v_date:
+            raise HTTPException(status_code=400, detail="New planned date must differ from the current planned date.")
+
+        from app.services import field_planning_service
+        field_planning_service.assert_not_on_leave(db, visit.rep_id, new_v_date)
+
+        # Prevent duplicate active planned/scheduled visits on the target date
+        dup_visit = (
+            db.query(Visit)
+            .filter(
+                Visit.id != visit.id,
+                Visit.rep_id == visit.rep_id,
+                Visit.hcp_id == visit.hcp_id,
+                Visit.visit_date == new_v_date,
+                Visit.status.notin_(["cancelled", "rescheduled"]),
+            )
+            .first()
+        )
+        if dup_visit is not None:
+            raise HTTPException(
+                status_code=409,
+                detail="An active visit for this doctor on the target date already exists.",
+            )
+
+        if getattr(visit, "plan_item_id", None):
+            from app.models.visit_plan import VisitPlanItem
+            p_item = (
+                db.query(VisitPlanItem)
+                .filter(VisitPlanItem.id == visit.plan_item_id)
+                .with_for_update()
+                .first()
+            )
+            if p_item:
+                dup_item = (
+                    db.query(VisitPlanItem)
+                    .filter(
+                        VisitPlanItem.id != p_item.id,
+                        VisitPlanItem.plan_id == p_item.plan_id,
+                        VisitPlanItem.hcp_id == visit.hcp_id,
+                        VisitPlanItem.planned_date == new_v_date,
+                        VisitPlanItem.status.notin_(["cancelled", "rescheduled"]),
+                    )
+                    .first()
+                )
+                if dup_item is not None:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="A planned visit item for this doctor on the target date already exists in the visit plan.",
+                    )
+                p_item.planned_date = new_v_date
+                p_item.status = "planned"
+                p_item.visit_id = visit.id
+
+        now_utc = datetime.now(timezone.utc)
+        if visit.original_planned_date is None:
+            visit.original_planned_date = visit.planned_date
+
+        history = list(visit.reschedule_history or [])
+        history.append({
+            "from_date": str(old_v_date) if old_v_date else None,
+            "to_date": str(new_v_date),
+            "reason": clean_reason,
+            "actor_id": str(current_user.id),
+            "rescheduled_at": now_utc.isoformat(),
+        })
+
+        visit.reschedule_history = history
+        visit.planned_date = payload.new_planned_date
+        visit.visit_date = new_v_date
+        visit.rescheduled_to_date = payload.new_planned_date
+        visit.rescheduled_at = now_utc
+        visit.rescheduled_by_id = current_user.id
+        visit.reschedule_reason = clean_reason
+        visit.not_visited_reason = None
+        visit.not_visited_at = None
+        visit.not_visited_by_id = None
+        visit.status = "scheduled"
+        visit.updated_at = now_utc
+
+        log_action(
+            db=db,
+            action="visit_rescheduled",
+            actor_id=current_user.id,
+            target_type="Visit",
+            target_id=str(visit_id),
+            old_value={"planned_date": str(old_v_date)},
+            new_value={"planned_date": str(new_v_date), "reason": clean_reason},
         )
         db.flush()
         return VisitService.get_visit(db, visit_id, current_user)

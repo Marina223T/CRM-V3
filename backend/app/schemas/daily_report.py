@@ -40,10 +40,12 @@ class BusinessPlanHolidayCreate(BaseModel):
 class DailyReportSubmitRequest(BaseModel):
     report_date: Optional[date] = None
     summary_notes: Optional[str] = Field(None, max_length=2000)
+    save_as_draft: bool = False
 
 
 class DailyReportUpdateRequest(BaseModel):
     summary_notes: Optional[str] = Field(None, max_length=2000)
+    save_as_draft: bool = False
 
 
 class DailyReportRejectRequest(BaseModel):
@@ -53,7 +55,7 @@ class DailyReportRejectRequest(BaseModel):
 class DailyReportAdminCorrectRequest(BaseModel):
     correction_reason: str = Field(..., min_length=1, max_length=1000)
     summary_notes: Optional[str] = Field(None, max_length=2000)
-    status: Optional[str] = Field(None, pattern="^(submitted|approved|rejected)$")
+    status: Optional[str] = Field(None, pattern="^(draft|submitted|approved|rejected)$")
 
 
 class DailyReportResponse(BaseModel):
@@ -62,6 +64,7 @@ class DailyReportResponse(BaseModel):
     rep_name: Optional[str] = None
     report_date: date
     status: str
+    version: int = 1
     is_late: bool
     submitted_at: datetime
     resubmitted_at: Optional[datetime] = None
@@ -92,17 +95,49 @@ class MissingReportItem(BaseModel):
     status: str = "Missing Report"
 
 
+class DailyReportHistoryItem(BaseModel):
+    id: str
+    report_id: str
+    version: int
+    event_type: str
+    status_at_event: str
+    actor_id: Optional[str] = None
+    actor_name: Optional[str] = None
+    summary_notes: Optional[str] = None
+    planned_visits_count: int
+    unplanned_visits_count: int
+    total_visits_count: int
+    rejection_reason: Optional[str] = None
+    correction_reason: Optional[str] = None
+    previous_status: Optional[str] = None
+    previous_reviewed_by_id: Optional[str] = None
+    previous_reviewed_by_name: Optional[str] = None
+    previous_reviewed_at: Optional[datetime] = None
+    details: Optional[dict] = None
+    created_at: datetime
+
+
+class DailyReportHistoryResponse(BaseModel):
+    items: list[DailyReportHistoryItem]
+    total: int
+
+
 class DailyReportSummaryResponse(BaseModel):
     start_date: date
     end_date: date
     working_days_count: int
     planned_visits: int
+    scheduled_planned_visits: int = 0
+    not_visited_planned_visits: int = 0
+    eligible_planned_visits: int = 0
     unplanned_visits: int
     total_visits: int
-    call_rate: float
+    call_rate: Optional[float] = None
+    draft_reports: int = 0
     submitted_reports: int
     approved_reports: int
     rejected_reports: int
     late_reports: int
+    leave_days_count: int = 0
     missing_reports_count: int
     missing_reports: list[MissingReportItem] = Field(default_factory=list)

@@ -26,6 +26,7 @@ import { formatDate } from '@/lib/format'
 import { useLiveResource } from '@/lib/hooks/use-live-resource'
 import { fetchVisitPlans } from '@/lib/visit-plans/visit-plans-service'
 import { visitService } from '@/lib/visits/visit-service'
+import { fieldPlanningApi, type EmployeeLeaveItem } from '@/lib/field-planning/field-planning-service'
 import type { VisitAlarmDetails } from '@/types/domain'
 import type { UserRole } from '@/lib/auth/types'
 
@@ -77,13 +78,15 @@ export function PlanCalendar({
 
   const { data: calData } = useLiveResource(
     async () => {
-      const [plansRes, visitsRes] = await Promise.allSettled([
+      const [plansRes, visitsRes, leavesRes] = await Promise.allSettled([
         fetchVisitPlans(),
         visitService.fetchVisits({ page_size: 200 }),
+        fieldPlanningApi.listLeaves(),
       ])
       return {
         plans: plansRes.status === 'fulfilled' ? plansRes.value : [],
         visits: visitsRes.status === 'fulfilled' ? (visitsRes.value.items || []) : [],
+        leaves: leavesRes.status === 'fulfilled' ? (leavesRes.value.items || []) : ([] as EmployeeLeaveItem[]),
       }
     },
     ['visit-plans', 'visits'],
@@ -146,8 +149,31 @@ export function PlanCalendar({
       }
     }
 
+    for (const lv of calData?.leaves || []) {
+      const start = new Date(`${lv.start_date}T00:00:00Z`)
+      const end = new Date(`${lv.end_date}T00:00:00Z`)
+      if (isNaN(start.getTime()) || isNaN(end.getTime())) continue
+      const cur = new Date(start)
+      while (cur <= end) {
+        const iso = cur.toISOString().slice(0, 10)
+        const empName = lv.user_name || currentUserName || 'Employee'
+        list.push({
+          id: `leave-${lv.id}-${iso}`,
+          title: `${lang === 'ar' ? 'إجازة' : 'Leave'}: ${empName}`,
+          date: iso,
+          type: 'vacation',
+          repName: empName,
+          status: lv.status,
+          detail: lv.reason || (lang === 'ar' ? 'إجازة موظف' : 'Employee Leave'),
+          notes: lv.reason || '',
+          rawItem: lv,
+        })
+        cur.setUTCDate(cur.getUTCDate() + 1)
+      }
+    }
+
     return list
-  }, [calData, currentUserName])
+  }, [calData, currentUserName, lang])
 
   const repOptions = useMemo(() => {
     const names = new Set<string>()

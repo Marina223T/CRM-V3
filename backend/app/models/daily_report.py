@@ -13,7 +13,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import relationship
 
 from app.db.base import Base
@@ -91,7 +91,8 @@ class DailyReport(Base):
         default="submitted",
         server_default="submitted",
         index=True,
-    )  # submitted | approved | rejected
+    )  # draft | submitted | approved | rejected
+    version = Column(Integer, nullable=False, default=1, server_default="1")
     is_late = Column(Boolean, nullable=False, default=False, server_default="false")
     submitted_at = Column(
         DateTime(timezone=True),
@@ -136,11 +137,61 @@ class DailyReport(Base):
     rep = relationship("User", foreign_keys=[rep_id])
     reviewer = relationship("User", foreign_keys=[reviewed_by_id])
     admin_corrector = relationship("User", foreign_keys=[admin_corrected_by_id])
+    history = relationship(
+        "DailyReportHistory",
+        back_populates="report",
+        cascade="all, delete-orphan",
+        order_by="DailyReportHistory.created_at.desc()",
+    )
 
     __table_args__ = (
         UniqueConstraint("rep_id", "report_date", name="uq_daily_report_rep_date"),
         CheckConstraint(
-            "status IN ('submitted', 'approved', 'rejected')",
+            "status IN ('draft', 'submitted', 'approved', 'rejected')",
             name="chk_daily_report_status",
         ),
     )
+
+
+class DailyReportHistory(Base):
+    __tablename__ = "daily_report_history"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    report_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("daily_reports.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    version = Column(Integer, nullable=False, default=1)
+    event_type = Column(String(32), nullable=False)
+    status_at_event = Column(String(32), nullable=False)
+    actor_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    summary_notes = Column(Text, nullable=True)
+    planned_visits_count = Column(Integer, nullable=False, default=0)
+    unplanned_visits_count = Column(Integer, nullable=False, default=0)
+    total_visits_count = Column(Integer, nullable=False, default=0)
+    rejection_reason = Column(Text, nullable=True)
+    correction_reason = Column(Text, nullable=True)
+    previous_status = Column(String(32), nullable=True)
+    previous_reviewed_by_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    previous_reviewed_at = Column(DateTime(timezone=True), nullable=True)
+    details = Column(JSONB, nullable=True)
+    created_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        index=True,
+    )
+
+    report = relationship("DailyReport", back_populates="history")
+    actor = relationship("User", foreign_keys=[actor_id])
+    previous_reviewer = relationship("User", foreign_keys=[previous_reviewed_by_id])

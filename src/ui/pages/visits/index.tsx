@@ -62,6 +62,8 @@ function mapApiVisitToUi(v: ApiVisitRecord, lang: string): VisitRecord {
   let statusLabel = 'Scheduled'
   if (v.status === 'completed') statusLabel = 'Completed'
   else if (v.status === 'cancelled') statusLabel = 'Cancelled'
+  else if (v.status === 'not_visited') statusLabel = 'Not Visited'
+  else if (v.status === 'rescheduled') statusLabel = 'Rescheduled'
 
   const outcomeStr = v.outcome || v.purpose || (v.reaction ? `Reaction: ${v.reaction}` : '')
   const verdict: VisitGpsVerdict =
@@ -74,6 +76,14 @@ function mapApiVisitToUi(v: ApiVisitRecord, lang: string): VisitRecord {
 
   return {
     id: v.visit_code || v.id,
+    apiId: v.id,
+    repId: v.rep_id,
+    isUnplanned: Boolean(v.is_unplanned ?? !v.plan_item_id),
+    rawStatus: v.status,
+    plannedDateIso: v.planned_date,
+    notVisitedReason: v.not_visited_reason || undefined,
+    rescheduleReason: v.reschedule_reason || undefined,
+    originalPlannedDate: v.original_planned_date || undefined,
     clientName: v.hcp_name || v.hco_name || 'HCP',
     clientName_ar: v.hcp_name_ar || v.hcp_name || v.hco_name || 'HCP',
     hcoName: v.hco_name || undefined,
@@ -125,6 +135,7 @@ export default function VisitsPage({
   onClearFilter,
   role = 'admin',
   currentUserName = 'Alex Morgan',
+  currentUserId,
 }: VisitsPageProps) {
   const { t, lang } = useT()
   const [apiVisits, setApiVisits] = useState<ApiVisitRecord[]>([])
@@ -712,8 +723,11 @@ export default function VisitsPage({
         onClose={() => setSelectedVisit(null)}
         visit={selectedVisit}
         currentUserName={currentUserName}
+        currentUserId={currentUserId}
         role={role}
-        onAction={() => loadVisits()}
+        onAction={() => {
+          void loadVisits()
+        }}
       />
     </section>
   )

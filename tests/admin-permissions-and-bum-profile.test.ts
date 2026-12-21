@@ -17,12 +17,12 @@ describe('Admin permission editor and BUM My Profile', () => {
     assert.ok(src.includes('const isDisabled = isSavingEdit || isSelf'))
   })
 
-  it('ProfilePage displays role, businessUnit, region, and persists editable fields via updateOwnProfile', () => {
+  it('ProfilePage displays role and region (without removed businessUnit), and persists editable fields via updateOwnProfile', () => {
     const src = fs.readFileSync(path.resolve('src/ui/pages/profile/index.tsx'), 'utf8')
     assert.ok(src.includes('useAuth()'))
     assert.ok(src.includes('authService.updateOwnProfile'))
     assert.ok(src.includes('await refreshUser()'))
-    assert.ok(src.includes('user?.businessUnit'))
+    assert.ok(!src.includes('user?.businessUnit'))
     assert.ok(src.includes('user?.region'))
     assert.ok(src.includes('Business Unit Manager'))
     assert.ok(src.includes('مدير وحدة الأعمال'))

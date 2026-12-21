@@ -30,6 +30,7 @@ class VisitCreate(BaseModel):
     is_double_visit: bool = False
     joint_rep_id: Optional[uuid.UUID] = None
     plan_item_id: Optional[uuid.UUID] = None
+    cap_override_reason: Optional[str] = Field(None, max_length=500)
 
 
 class VisitUpdate(BaseModel):
@@ -59,10 +60,20 @@ class VisitCompleteRequest(BaseModel):
     location_status: Optional[str] = None
     presentation_image_key: Optional[str] = None
     joint_visit_status: Optional[str] = None  # Accepted / Rejected
+    cap_override_reason: Optional[str] = Field(None, max_length=500)
 
 
 class VisitCancelRequest(BaseModel):
     cancellation_reason: str = Field(..., min_length=1)
+
+
+class VisitNotVisitedRequest(BaseModel):
+    reason: str = Field(..., min_length=1, max_length=1000)
+
+
+class VisitRescheduleRequest(BaseModel):
+    new_planned_date: datetime
+    reason: str = Field(..., min_length=1, max_length=1000)
 
 
 class VisitProductResponse(BaseModel):
@@ -114,6 +125,13 @@ class VisitResponse(BaseModel):
     samples_quantity: Decimal
     cancellation_reason: Optional[str] = None
     cancelled_at: Optional[datetime] = None
+    not_visited_reason: Optional[str] = None
+    not_visited_at: Optional[datetime] = None
+    original_planned_date: Optional[datetime] = None
+    rescheduled_to_date: Optional[datetime] = None
+    rescheduled_at: Optional[datetime] = None
+    reschedule_reason: Optional[str] = None
+    reschedule_history: List[Dict[str, Any]] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
     products: List[VisitProductResponse] = Field(default_factory=list)

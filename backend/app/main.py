@@ -13,6 +13,7 @@ from app.api.v1.inventory import router as inventory_router
 from app.api.v1.visits import router as visits_router
 from app.api.v1.visit_plans import router as visit_plans_router
 from app.api.v1.daily_reports import router as daily_reports_router
+from app.api.v1.field_planning import router as field_planning_router
 from app.api.v1.budgets import router as budgets_router
 from app.api.v1.samples import router as samples_router
 from app.api.v1.sell_out import router as sell_out_router
@@ -117,6 +118,7 @@ app.include_router(inventory_router, prefix="/api/v1")
 app.include_router(visits_router, prefix="/api/v1")
 app.include_router(visit_plans_router, prefix="/api/v1")
 app.include_router(daily_reports_router, prefix="/api/v1")
+app.include_router(field_planning_router, prefix="/api/v1")
 app.include_router(budgets_router, prefix="/api/v1")
 app.include_router(samples_router, prefix="/api/v1")
 app.include_router(sell_out_router, prefix="/api/v1")

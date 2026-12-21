@@ -288,6 +288,13 @@ def test_phase4_daily_report_holidays_unplanned_visits_and_review():
         )
         assert r_v1.status_code == 201, r_v1.text
         assert r_v1.json()["is_unplanned"] is True
+        v1_id = r_v1.json()["id"]
+
+        r_v1_complete = _client_as(rep).post(
+            f"/api/v1/visits/{v1_id}/complete",
+            json={"actual_date": datetime.now(timezone.utc).isoformat()},
+        )
+        assert r_v1_complete.status_code == 200, r_v1_complete.text
 
         r_v_dup = _client_as(rep).post(
             "/api/v1/visits",
@@ -319,8 +326,10 @@ def test_phase4_daily_report_holidays_unplanned_visits_and_review():
         r_app = _client_as(bum).post(f"/api/v1/daily-reports/{dr_id}/approve")
         assert r_app.status_code == 200 and r_app.json()["status"] == "approved"
 
-        # Approved report locked for rep
-        assert _client_as(rep).put(f"/api/v1/daily-reports/{dr_id}", json={"summary_notes": "Hack"}).status_code == 403
+        # Rep reopening an approved report invalidates previous approval and returns it to submitted
+        r_reopen = _client_as(rep).put(f"/api/v1/daily-reports/{dr_id}", json={"summary_notes": "Reopened"})
+        assert r_reopen.status_code == 200 and r_reopen.json()["status"] == "submitted"
+        assert r_reopen.json()["reviewed_by_id"] is None
 
         # Admin controlled correction
         r_corr = _client_as(admin).post(

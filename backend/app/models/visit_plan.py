@@ -65,7 +65,7 @@ class VisitPlanItem(Base):
     planned_time = Column(Time, nullable=True)
     objective = Column(Text, nullable=True)
     notes = Column(Text, nullable=True)
-    status = Column(Text, nullable=False, default="planned", index=True)  # planned|completed|cancelled
+    status = Column(Text, nullable=False, default="planned", index=True)  # planned|completed|cancelled|not_visited|rescheduled
     visit_id = Column(UUID(as_uuid=True), ForeignKey("visits.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(
@@ -80,6 +80,9 @@ class VisitPlanItem(Base):
     hco = relationship("HCO", foreign_keys=[hco_id])
 
     __table_args__ = (
-        CheckConstraint("status IN ('planned', 'completed', 'cancelled')", name="chk_visit_plan_item_status"),
+        CheckConstraint(
+            "status IN ('planned', 'completed', 'cancelled', 'not_visited', 'rescheduled')",
+            name="chk_visit_plan_item_status",
+        ),
         UniqueConstraint("plan_id", "hcp_id", "planned_date", name="uq_visit_plan_item_hcp_date"),
     )

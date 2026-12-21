@@ -72,7 +72,7 @@ export interface VisitRecord {
   is_unplanned?: boolean
   actual_date?: string | null
   next_visit_date?: string | null
-  status: 'scheduled' | 'completed' | 'cancelled' | string
+  status: 'scheduled' | 'completed' | 'cancelled' | 'not_visited' | 'rescheduled' | string
   purpose?: string | null
   reaction?: string | null
   reaction_notes?: string | null
@@ -97,6 +97,19 @@ export interface VisitRecord {
   samples_quantity: number
   cancellation_reason?: string | null
   cancelled_at?: string | null
+  not_visited_reason?: string | null
+  not_visited_at?: string | null
+  original_planned_date?: string | null
+  rescheduled_to_date?: string | null
+  rescheduled_at?: string | null
+  reschedule_reason?: string | null
+  reschedule_history?: Array<{
+    from_date?: string | null
+    to_date: string
+    reason: string
+    actor_id: string
+    rescheduled_at: string
+  }>
   created_at: string
   updated_at: string
   products: VisitProductItem[]
@@ -292,6 +305,20 @@ export const visitService = {
     return apiRequest(`/visits/${visitId}/cancel`, {
       method: 'POST',
       body: JSON.stringify({ cancellation_reason }),
+    })
+  },
+
+  async markNotVisited(visitId: string, reason: string): Promise<VisitRecord> {
+    return apiRequest(`/visits/${visitId}/not-visited`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    })
+  },
+
+  async rescheduleVisit(visitId: string, new_planned_date: string, reason: string): Promise<VisitRecord> {
+    return apiRequest(`/visits/${visitId}/reschedule`, {
+      method: 'POST',
+      body: JSON.stringify({ new_planned_date, reason }),
     })
   },
 

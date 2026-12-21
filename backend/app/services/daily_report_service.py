@@ -9,9 +9,15 @@ from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models.daily_report import BusinessPlanConfig, BusinessPlanHoliday, DailyReport
+from app.models.daily_report import (
+    BusinessPlanConfig,
+    BusinessPlanHoliday,
+    DailyReport,
+    DailyReportHistory,
+)
 from app.models.user import User
 from app.models.visit import Visit
+from app.models.visit_plan import VisitPlan, VisitPlanItem
 from app.schemas.daily_report import (
     BusinessPlanConfigUpdate,
     BusinessPlanHolidayCreate,
@@ -21,6 +27,7 @@ from app.schemas.daily_report import (
     DailyReportUpdateRequest,
 )
 from app.services.audit_service import log_action
+from app.services.notification_service import NotificationService
 from app.services.org_scope import get_scoped_rep_ids, is_rep_in_scope
 
 
@@ -180,6 +187,61 @@ def is_working_day(db: Session, target_date: date, cfg: BusinessPlanConfig | Non
     return True
 
 
+def _record_history(
+    db: Session,
+    *,
+    report: DailyReport,
+    event_type: str,
+    actor_id: Optional[uuid.UUID],
+    previous_status: Optional[str] = None,
+    previous_reviewed_by_id: Optional[uuid.UUID] = None,
+    previous_reviewed_at: Optional[datetime] = None,
+    rejection_reason: Optional[str] = None,
+    correction_reason: Optional[str] = None,
+    details: Optional[dict] = None,
+) -> DailyReportHistory:
+    entry = DailyReportHistory(
+        report_id=report.id,
+        version=report.version or 1,
+        event_type=event_type,
+        status_at_event=report.status,
+        actor_id=actor_id,
+        summary_notes=report.summary_notes,
+        planned_visits_count=report.planned_visits_count,
+        unplanned_visits_count=report.unplanned_visits_count,
+        total_visits_count=report.total_visits_count,
+        rejection_reason=rejection_reason,
+        correction_reason=correction_reason,
+        previous_status=previous_status,
+        previous_reviewed_by_id=previous_reviewed_by_id,
+        previous_reviewed_at=previous_reviewed_at,
+        details=details,
+    )
+    db.add(entry)
+    return entry
+
+
+def _notify_managers_on_submission(db: Session, rep: User, report: DailyReport, is_resubmit: bool) -> None:
+    recipients: list[uuid.UUID] = []
+    if rep.manager_id:
+        recipients.append(rep.manager_id)
+    else:
+        recipients.extend(NotificationService.get_active_admin_ids(db))
+    if not recipients:
+        return
+    action_word = "resubmitted" if is_resubmit else "submitted"
+    NotificationService.notify_users(
+        db=db,
+        user_ids=recipients,
+        category="visit_plans",
+        title=f"Daily Report {action_word.title()}",
+        message=f"{rep.full_name} {action_word} Daily Report for {report.report_date} (v{report.version}).",
+        entity_type="DailyReport",
+        entity_id=str(report.id),
+        event_key=f"daily_report:{action_word}:{report.id}:v{report.version}",
+    )
+
+
 def _count_visits_for_rep_date(db: Session, rep_id: uuid.UUID, report_date: date, tz_name: str) -> tuple[int, int, int]:
     try:
         tz = ZoneInfo(tz_name or "Africa/Cairo")
@@ -189,7 +251,7 @@ def _count_visits_for_rep_date(db: Session, rep_id: uuid.UUID, report_date: date
     visits = db.execute(
         select(Visit).where(
             Visit.rep_id == rep_id,
-            Visit.status != "cancelled",
+            Visit.status == "completed",
         )
     ).scalars().all()
 
@@ -251,23 +313,72 @@ def submit_daily_report(db: Session, payload: DailyReportSubmitRequest, current_
         .where(DailyReport.rep_id == current_user.id, DailyReport.report_date == target_date)
         .with_for_update()
     ).scalar_one_or_none()
-    if existing is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Daily Report for {target_date} has already been submitted.",
-        )
 
     planned, unplanned, total = _count_visits_for_rep_date(db, current_user.id, target_date, cfg.timezone_name)
-    is_late = _is_submission_late(now_local, target_date, cfg.daily_report_deadline_time)
     now_utc = _utc_now()
+    clean_notes = payload.summary_notes.strip() if payload.summary_notes else None
 
+    if existing is not None:
+        if existing.status != "draft":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Daily Report for {target_date} has already been submitted.",
+            )
+        old_status = existing.status
+        existing.summary_notes = clean_notes if payload.summary_notes is not None else existing.summary_notes
+        existing.planned_visits_count = planned
+        existing.unplanned_visits_count = unplanned
+        existing.total_visits_count = total
+        existing.version = (existing.version or 1) + 1
+        existing.updated_at = now_utc
+        if payload.save_as_draft:
+            existing.status = "draft"
+            event_type = "draft_saved"
+            audit_action = "DAILY_REPORT_DRAFT_SAVED"
+        else:
+            existing.status = "submitted"
+            existing.submitted_at = now_utc
+            existing.is_late = _is_submission_late(now_local, target_date, cfg.daily_report_deadline_time)
+            event_type = "submitted"
+            audit_action = "DAILY_REPORT_SUBMITTED"
+        db.flush()
+        _record_history(
+            db,
+            report=existing,
+            event_type=event_type,
+            actor_id=current_user.id,
+            previous_status=old_status,
+            details={"report_date": str(target_date), "is_late": existing.is_late},
+        )
+        log_action(
+            db=db,
+            action=audit_action,
+            actor_id=current_user.id,
+            target_type="DailyReport",
+            target_id=str(existing.id),
+            old_value={"status": old_status},
+            new_value={
+                "status": existing.status,
+                "version": existing.version,
+                "report_date": str(target_date),
+                "is_late": existing.is_late,
+                "total_visits_count": total,
+            },
+        )
+        if not payload.save_as_draft:
+            _notify_managers_on_submission(db, current_user, existing, is_resubmit=False)
+        return existing
+
+    is_late = False if payload.save_as_draft else _is_submission_late(now_local, target_date, cfg.daily_report_deadline_time)
+    initial_status = "draft" if payload.save_as_draft else "submitted"
     report = DailyReport(
         rep_id=current_user.id,
         report_date=target_date,
-        status="submitted",
+        status=initial_status,
+        version=1,
         is_late=is_late,
         submitted_at=now_utc,
-        summary_notes=payload.summary_notes.strip() if payload.summary_notes else None,
+        summary_notes=clean_notes,
         planned_visits_count=planned,
         unplanned_visits_count=unplanned,
         total_visits_count=total,
@@ -275,18 +386,29 @@ def submit_daily_report(db: Session, payload: DailyReportSubmitRequest, current_
     db.add(report)
     db.flush()
 
+    _record_history(
+        db,
+        report=report,
+        event_type="draft_saved" if payload.save_as_draft else "submitted",
+        actor_id=current_user.id,
+        details={"report_date": str(target_date), "is_late": is_late},
+    )
     log_action(
         db=db,
-        action="DAILY_REPORT_SUBMITTED",
+        action="DAILY_REPORT_DRAFT_SAVED" if payload.save_as_draft else "DAILY_REPORT_SUBMITTED",
         actor_id=current_user.id,
         target_type="DailyReport",
         target_id=str(report.id),
         new_value={
+            "status": initial_status,
+            "version": 1,
             "report_date": str(target_date),
             "is_late": is_late,
             "total_visits_count": total,
         },
     )
+    if not payload.save_as_draft:
+        _notify_managers_on_submission(db, current_user, report, is_resubmit=False)
     return report
 
 
@@ -299,43 +421,104 @@ def update_and_resubmit_daily_report(
     report = db.execute(select(DailyReport).where(DailyReport.id == report_id).with_for_update()).scalar_one_or_none()
     if not report:
         raise HTTPException(status_code=404, detail="Daily Report not found.")
-    if report.rep_id != current_user.id:
+    if report.rep_id != current_user.id or current_user.role != "rep":
         raise HTTPException(status_code=403, detail="You can only edit your own Daily Reports.")
-    if report.status == "approved":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Approved Daily Reports are locked and cannot be edited.",
-        )
 
-    cfg = get_or_create_business_plan_config(db)
+    old_status = report.status
+    if payload.save_as_draft and old_status != "draft":
+        raise HTTPException(status_code=400, detail="Submitted reports cannot be reverted to draft.")
+
+    now_local, cfg = get_local_now(db)
     planned, unplanned, total = _count_visits_for_rep_date(db, report.rep_id, report.report_date, cfg.timezone_name)
+    now_utc = _utc_now()
+
+    old_notes = report.summary_notes
+    old_planned = report.planned_visits_count
+    old_unplanned = report.unplanned_visits_count
+    old_total = report.total_visits_count
+    old_reviewed_by_id = report.reviewed_by_id
+    old_reviewed_at = report.reviewed_at
+    old_rejection_reason = report.rejection_reason
+    old_version = report.version or 1
+
     old_val = {
-        "status": report.status,
-        "summary_notes": report.summary_notes,
-        "total_visits_count": report.total_visits_count,
+        "status": old_status,
+        "version": old_version,
+        "summary_notes": old_notes,
+        "planned_visits_count": old_planned,
+        "unplanned_visits_count": old_unplanned,
+        "total_visits_count": old_total,
+        "reviewed_by_id": str(old_reviewed_by_id) if old_reviewed_by_id else None,
+        "rejection_reason": old_rejection_reason,
     }
+
     report.summary_notes = payload.summary_notes.strip() if payload.summary_notes is not None else report.summary_notes
     report.planned_visits_count = planned
     report.unplanned_visits_count = unplanned
     report.total_visits_count = total
-    report.status = "submitted"
-    report.resubmitted_at = _utc_now()
-    report.updated_at = _utc_now()
+    report.version = old_version + 1
+    report.updated_at = now_utc
+
+    if old_status == "draft" and payload.save_as_draft:
+        report.status = "draft"
+        event_type = "draft_saved"
+        audit_action = "DAILY_REPORT_DRAFT_SAVED"
+        is_resubmit = False
+    elif old_status == "draft":
+        report.status = "submitted"
+        report.submitted_at = now_utc
+        report.is_late = _is_submission_late(now_local, report.report_date, cfg.daily_report_deadline_time)
+        event_type = "submitted"
+        audit_action = "DAILY_REPORT_SUBMITTED"
+        is_resubmit = False
+    else:
+        # Editing a submitted, approved, or rejected report creates a new submission
+        # and invalidates any previous approval/rejection on the active report state.
+        report.status = "submitted"
+        report.reviewed_by_id = None
+        report.reviewed_at = None
+        report.rejection_reason = None
+        report.resubmitted_at = now_utc
+        event_type = "resubmitted"
+        audit_action = "DAILY_REPORT_RESUBMITTED"
+        is_resubmit = True
+
     db.flush()
+
+    _record_history(
+        db,
+        report=report,
+        event_type=event_type,
+        actor_id=current_user.id,
+        previous_status=old_status,
+        previous_reviewed_by_id=old_reviewed_by_id,
+        previous_reviewed_at=old_reviewed_at,
+        rejection_reason=old_rejection_reason,
+        details={
+            "previous_version": old_version,
+            "previous_summary_notes": old_notes,
+            "previous_total_visits_count": old_total,
+            "invalidated_approval": old_status == "approved",
+            "cleared_rejection": old_status == "rejected",
+        },
+    )
 
     log_action(
         db=db,
-        action="DAILY_REPORT_RESUBMITTED",
+        action=audit_action,
         actor_id=current_user.id,
         target_type="DailyReport",
         target_id=str(report.id),
         old_value=old_val,
         new_value={
             "status": report.status,
+            "version": report.version,
             "summary_notes": report.summary_notes,
             "total_visits_count": report.total_visits_count,
         },
     )
+    if report.status == "submitted":
+        _notify_managers_on_submission(db, current_user, report, is_resubmit=is_resubmit)
     return report
 
 
@@ -353,6 +536,8 @@ def approve_daily_report(db: Session, report_id: uuid.UUID, actor: User) -> Dail
     if not report:
         raise HTTPException(status_code=404, detail="Daily Report not found.")
     _ensure_can_review(db, actor, report.rep_id)
+    if report.status == "draft":
+        raise HTTPException(status_code=400, detail="Draft Daily Reports cannot be approved before submission.")
     if report.status == "approved":
         raise HTTPException(status_code=400, detail="Daily Report is already approved.")
 
@@ -369,6 +554,13 @@ def approve_daily_report(db: Session, report_id: uuid.UUID, actor: User) -> Dail
     report.updated_at = _utc_now()
     db.flush()
 
+    _record_history(
+        db,
+        report=report,
+        event_type="approved",
+        actor_id=actor.id,
+        previous_status=old_status,
+    )
     log_action(
         db=db,
         action="DAILY_REPORT_APPROVED",
@@ -376,7 +568,7 @@ def approve_daily_report(db: Session, report_id: uuid.UUID, actor: User) -> Dail
         target_type="DailyReport",
         target_id=str(report.id),
         old_value={"status": old_status},
-        new_value={"status": "approved", "total_visits_count": total},
+        new_value={"status": "approved", "version": report.version, "total_visits_count": total},
     )
     return report
 
@@ -390,6 +582,8 @@ def reject_daily_report(db: Session, report_id: uuid.UUID, payload: DailyReportR
     if not report:
         raise HTTPException(status_code=404, detail="Daily Report not found.")
     _ensure_can_review(db, actor, report.rep_id)
+    if report.status == "draft":
+        raise HTTPException(status_code=400, detail="Draft Daily Reports cannot be rejected before submission.")
     if report.status == "approved":
         raise HTTPException(
             status_code=400,
@@ -404,6 +598,14 @@ def reject_daily_report(db: Session, report_id: uuid.UUID, payload: DailyReportR
     report.updated_at = _utc_now()
     db.flush()
 
+    _record_history(
+        db,
+        report=report,
+        event_type="rejected",
+        actor_id=actor.id,
+        previous_status=old_status,
+        rejection_reason=clean_reason,
+    )
     log_action(
         db=db,
         action="DAILY_REPORT_REJECTED",
@@ -411,7 +613,7 @@ def reject_daily_report(db: Session, report_id: uuid.UUID, payload: DailyReportR
         target_type="DailyReport",
         target_id=str(report.id),
         old_value={"status": old_status},
-        new_value={"status": "rejected", "rejection_reason": clean_reason},
+        new_value={"status": "rejected", "version": report.version, "rejection_reason": clean_reason},
     )
     return report
 
@@ -451,9 +653,18 @@ def admin_correct_daily_report(
     report.admin_corrected_by_id = actor.id
     report.admin_corrected_at = _utc_now()
     report.admin_correction_reason = clean_reason
+    report.version = (report.version or 1) + 1
     report.updated_at = _utc_now()
     db.flush()
 
+    _record_history(
+        db,
+        report=report,
+        event_type="admin_corrected",
+        actor_id=actor.id,
+        previous_status=old_val["status"],
+        correction_reason=clean_reason,
+    )
     log_action(
         db=db,
         action="DAILY_REPORT_ADMIN_CORRECTED",
@@ -500,6 +711,36 @@ def list_daily_reports(
         stmt = stmt.where(DailyReport.report_date <= end_date)
 
     return list(db.execute(stmt.order_by(DailyReport.report_date.desc(), DailyReport.submitted_at.desc())).scalars().all())
+
+
+def get_daily_report_history(
+    db: Session,
+    report_id: uuid.UUID,
+    current_user: User,
+) -> list[DailyReportHistory]:
+    if current_user.role == "marketing_manager":
+        raise HTTPException(status_code=403, detail="Marketing Managers do not have access to Daily Reports.")
+
+    report = db.execute(select(DailyReport).where(DailyReport.id == report_id)).scalar_one_or_none()
+    if not report:
+        raise HTTPException(status_code=404, detail="Daily Report not found.")
+
+    if current_user.role == "rep":
+        if report.rep_id != current_user.id:
+            raise HTTPException(status_code=403, detail="You can only view history for your own Daily Reports.")
+    elif current_user.role != "admin":
+        if not is_rep_in_scope(db, current_user, report.rep_id, include_inactive=True):
+            raise HTTPException(status_code=403, detail="Daily Report belongs to a representative outside your scope.")
+
+    return list(
+        db.execute(
+            select(DailyReportHistory)
+            .where(DailyReportHistory.report_id == report_id)
+            .order_by(DailyReportHistory.created_at.desc(), DailyReportHistory.version.desc())
+        )
+        .scalars()
+        .all()
+    )
 
 
 def get_daily_report_summary(
@@ -549,19 +790,27 @@ def get_daily_report_summary(
         cur += timedelta(days=1)
 
     reports = list_daily_reports(db, current_user, rep_id=rep_id, start_date=eff_start, end_date=eff_end)
-    report_keys = {(r.rep_id, r.report_date) for r in reports}
+    submitted_report_keys = {(r.rep_id, r.report_date) for r in reports if r.status != "draft"}
 
-    # Count visits directly from Visit table for accurate live Call Rate
+    # Count visits directly from Visit & approved VisitPlanItem tables for accurate live KPIs
     try:
         tz = ZoneInfo(cfg.timezone_name or "Africa/Cairo")
     except Exception:
         tz = ZoneInfo("Africa/Cairo")
 
-    planned_visits = 0
-    unplanned_visits = 0
+    planned_visits = 0             # completed, non-cancelled planned visits
+    scheduled_visit_rows = 0       # scheduled, non-cancelled planned visits
+    not_visited_visit_rows = 0     # not_visited planned visits
+    unplanned_visits = 0           # completed, non-cancelled unplanned visits
+    unlinked_plan_items = 0        # approved VisitPlanItem(planned) with no Visit
+    unlinked_not_visited_items = 0 # approved VisitPlanItem(not_visited) with no Visit
+
     if target_rep_ids:
         v_rows = db.execute(
-            select(Visit).where(Visit.rep_id.in_(target_rep_ids), Visit.status != "cancelled")
+            select(Visit).where(
+                Visit.rep_id.in_(target_rep_ids),
+                Visit.status.notin_(["cancelled", "rescheduled"]),
+            )
         ).scalars().all()
         for v in v_rows:
             v_date = v.visit_date
@@ -570,16 +819,44 @@ def get_daily_report_summary(
                 v_date = dt.astimezone(tz).date()
             if v_date is not None and eff_start <= v_date <= eff_end:
                 if v.is_unplanned:
-                    unplanned_visits += 1
+                    if v.status == "completed":
+                        unplanned_visits += 1
                 else:
-                    planned_visits += 1
+                    if v.status == "completed":
+                        planned_visits += 1
+                    elif v.status == "scheduled":
+                        scheduled_visit_rows += 1
+                    elif v.status == "not_visited":
+                        not_visited_visit_rows += 1
 
+        linked_plan_item_ids = select(Visit.plan_item_id).where(Visit.plan_item_id.isnot(None))
+        unlinked_items = db.execute(
+            select(VisitPlanItem.status)
+            .join(VisitPlan, VisitPlan.id == VisitPlanItem.plan_id)
+            .where(
+                VisitPlan.rep_id.in_(target_rep_ids),
+                VisitPlan.status == "approved",
+                VisitPlanItem.status.in_(["planned", "not_visited"]),
+                VisitPlanItem.visit_id.is_(None),
+                VisitPlanItem.id.notin_(linked_plan_item_ids),
+                VisitPlanItem.planned_date >= eff_start,
+                VisitPlanItem.planned_date <= eff_end,
+            )
+        ).scalars().all()
+        for st in unlinked_items:
+            if st == "planned":
+                unlinked_plan_items += 1
+            elif st == "not_visited":
+                unlinked_not_visited_items += 1
+
+    scheduled_planned_visits = scheduled_visit_rows + unlinked_plan_items
+    not_visited_planned_visits = not_visited_visit_rows + unlinked_not_visited_items
+    eligible_planned_visits = planned_visits + scheduled_planned_visits + not_visited_planned_visits
     total_visits = planned_visits + unplanned_visits
-    rep_count = max(1, len(target_rep_ids)) if target_rep_ids else 0
-    denom = len(working_dates) * rep_count
-    call_rate = round(total_visits / denom, 2) if denom > 0 else 0.0
+    call_rate = round((planned_visits / eligible_planned_visits) * 100, 1) if eligible_planned_visits > 0 else None
 
-    # Missing reports: working days up to yesterday (or today if past deadline)
+    # Missing reports: working days up to yesterday (or today if past deadline),
+    # never counting days before the Rep account was created.
     passed_deadline_today = _is_submission_late(now_local, today_local, cfg.daily_report_deadline_time)
     rep_users = (
         {
@@ -590,6 +867,46 @@ def get_daily_report_summary(
         else {}
     )
 
+    rep_created_dates = {
+        rid: (
+            (ru.created_at if ru.created_at.tzinfo else ru.created_at.replace(tzinfo=timezone.utc))
+            .astimezone(tz)
+            .date()
+        )
+        for rid, ru in rep_users.items()
+    }
+
+    from app.models.field_planning import EmployeeLeave
+
+    active_leaves = (
+        db.execute(
+            select(EmployeeLeave).where(
+                EmployeeLeave.user_id.in_(target_rep_ids),
+                EmployeeLeave.status == "active",
+                EmployeeLeave.start_date <= eff_end,
+                EmployeeLeave.end_date >= eff_start,
+            )
+        )
+        .scalars()
+        .all()
+        if target_rep_ids
+        else []
+    )
+    leave_keys: set[tuple[uuid.UUID, date]] = set()
+    for lv in active_leaves:
+        cur_d = max(eff_start, lv.start_date)
+        end_d = min(eff_end, lv.end_date)
+        while cur_d <= end_d:
+            leave_keys.add((lv.user_id, cur_d))
+            cur_d += timedelta(days=1)
+
+    leave_days_count = sum(
+        1
+        for wd in working_dates
+        for rid in rep_users
+        if wd >= rep_created_dates[rid] and (rid, wd) in leave_keys
+    )
+
     missing: list[dict] = []
     for wd in working_dates:
         if wd > today_local:
@@ -597,7 +914,11 @@ def get_daily_report_summary(
         if wd == today_local and not passed_deadline_today:
             continue
         for rid, ru in rep_users.items():
-            if (rid, wd) not in report_keys:
+            if wd < rep_created_dates[rid]:
+                continue
+            if (rid, wd) in leave_keys:
+                continue
+            if (rid, wd) not in submitted_report_keys:
                 missing.append({
                     "rep_id": str(rid),
                     "rep_name": ru.full_name,
@@ -610,13 +931,18 @@ def get_daily_report_summary(
         "end_date": eff_end,
         "working_days_count": len(working_dates),
         "planned_visits": planned_visits,
+        "scheduled_planned_visits": scheduled_planned_visits,
+        "not_visited_planned_visits": not_visited_planned_visits,
+        "eligible_planned_visits": eligible_planned_visits,
         "unplanned_visits": unplanned_visits,
         "total_visits": total_visits,
         "call_rate": call_rate,
+        "draft_reports": sum(1 for r in reports if r.status == "draft"),
         "submitted_reports": sum(1 for r in reports if r.status == "submitted"),
         "approved_reports": sum(1 for r in reports if r.status == "approved"),
         "rejected_reports": sum(1 for r in reports if r.status == "rejected"),
-        "late_reports": sum(1 for r in reports if r.is_late),
+        "late_reports": sum(1 for r in reports if r.status != "draft" and r.is_late),
+        "leave_days_count": leave_days_count,
         "missing_reports_count": len(missing),
         "missing_reports": missing,
     }

@@ -32,6 +32,8 @@ const STATUS_AR: Record<string, string> = {
   'partially-paid': 'مدفوع جزئياً',
   paid: 'مدفوع',
   voided: 'ملغي',
+  'not-visited': 'لم تتم الزيارة',
+  rescheduled: 'معاد جدولتها',
   'pending-clearance': 'قيد التحصيل',
 }
 

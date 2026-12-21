@@ -8,7 +8,7 @@ import {
   Clock,
   Edit3,
   FileCheck2,
-  Lock,
+  History,
   Plus,
   RefreshCw,
   Send,
@@ -22,6 +22,7 @@ import { StandardModal } from '@/ui/design-system/components/Modal'
 import {
   dailyReportsApi,
   type BusinessPlanConfig,
+  type DailyReportHistoryItem,
   type DailyReportItem,
   type DailyReportSummary,
 } from '@/lib/daily-reports/daily-reports-service'
@@ -36,13 +37,29 @@ export interface DailyReportPageProps {
 }
 
 function statusBadge(status: string, isAr: boolean) {
+  if (status === 'draft') {
+    return { bg: 'rgba(100, 116, 139, 0.14)', fg: '#475569', label: isAr ? 'مسودة' : 'Draft' }
+  }
   if (status === 'approved') {
     return { bg: 'rgba(22, 163, 74, 0.12)', fg: '#15803d', label: isAr ? 'معتمد' : 'Approved' }
   }
   if (status === 'rejected') {
     return { bg: 'rgba(220, 38, 38, 0.12)', fg: '#b91c1c', label: isAr ? 'مرفوض' : 'Rejected' }
   }
-  return { bg: 'rgba(37, 99, 235, 0.12)', fg: '#1d4ed8', label: isAr ? 'مرسل' : 'Submitted' }
+  return { bg: 'rgba(37, 99, 235, 0.12)', fg: '#1d4ed8', label: isAr ? 'مرسل للمراجعة' : 'Pending Review' }
+}
+
+function getCairoDateStr(tzName = 'Africa/Cairo'): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: tzName,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date())
+  } catch {
+    return new Date().toISOString().slice(0, 10)
+  }
 }
 
 export default function DailyReportPage({ onNewVisit, onAddDoctor }: DailyReportPageProps) {
@@ -62,7 +79,7 @@ export default function DailyReportPage({ onNewVisit, onAddDoctor }: DailyReport
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
-  const [reportDate, setReportDate] = useState(() => new Date().toISOString().slice(0, 10))
+  const [reportDate, setReportDate] = useState(() => getCairoDateStr())
   const [summaryNotes, setSummaryNotes] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
@@ -75,7 +92,10 @@ export default function DailyReportPage({ onNewVisit, onAddDoctor }: DailyReport
   const [correctTarget, setCorrectTarget] = useState<DailyReportItem | null>(null)
   const [correctReason, setCorrectReason] = useState('')
   const [correctNotes, setCorrectNotes] = useState('')
-  const [correctStatus, setCorrectStatus] = useState<'submitted' | 'approved' | 'rejected'>('approved')
+  const [correctStatus, setCorrectStatus] = useState<'draft' | 'submitted' | 'approved' | 'rejected'>('approved')
+  const [historyTarget, setHistoryTarget] = useState<DailyReportItem | null>(null)
+  const [historyItems, setHistoryItems] = useState<DailyReportHistoryItem[]>([])
+  const [historyLoading, setHistoryLoading] = useState(false)
   const [actionBusy, setActionBusy] = useState(false)
 
   const loadData = useCallback(async () => {
@@ -93,7 +113,7 @@ export default function DailyReportPage({ onNewVisit, onAddDoctor }: DailyReport
 
       if (isRep && user?.id) {
         const vRes = await visitService.fetchVisits({ rep_id: user.id, page_size: 50 }).catch(() => ({ items: [] as VisitRecord[] }))
-        const todayStr = new Date().toISOString().slice(0, 10)
+        const todayStr = getCairoDateStr(bp.timezone_name || 'Africa/Cairo')
         setTodayVisits(
           (vRes.items || []).filter(
             (v: VisitRecord) => v.status !== 'cancelled' && (v.visit_date === todayStr || v.planned_date.slice(0, 10) === todayStr),
@@ -113,11 +133,10 @@ export default function DailyReportPage({ onNewVisit, onAddDoctor }: DailyReport
 
   useLiveRefresh(['visits', 'clients'], loadData)
 
-  const todayStr = new Date().toISOString().slice(0, 10)
+  const todayStr = getCairoDateStr(plan?.timezone_name || 'Africa/Cairo')
   const todayHoliday = (plan?.holidays || []).find((h) => h.holiday_date === todayStr)
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
+  const submitWithMode = async (saveAsDraft: boolean) => {
     setSubmitting(true)
     setError(null)
     setNotice(null)
@@ -125,18 +144,42 @@ export default function DailyReportPage({ onNewVisit, onAddDoctor }: DailyReport
       const created = await dailyReportsApi.submitReport({
         report_date: reportDate,
         summary_notes: summaryNotes.trim() || undefined,
+        save_as_draft: saveAsDraft,
       })
       setSummaryNotes('')
-      setNotice(
-        created.is_late
-          ? isAr ? 'تم إرسال التقرير اليومي (تأخير عن الموعد)' : 'Daily Report submitted (marked as Late Submission).'
-          : isAr ? 'تم إرسال التقرير اليومي بنجاح' : 'Daily Report submitted successfully.',
-      )
+      if (saveAsDraft) {
+        setNotice(isAr ? 'تم حفظ المسودة بنجاح' : 'Draft saved.')
+      } else {
+        setNotice(
+          created.is_late
+            ? isAr ? 'تم إرسال التقرير اليومي (تأخير عن الموعد)' : 'Daily Report submitted (marked as Late Submission).'
+            : isAr ? 'تم إرسال التقرير اليومي بنجاح' : 'Daily Report submitted successfully.',
+        )
+      }
       await loadData()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to submit Daily Report')
     } finally {
       setSubmitting(false)
+    }
+  }
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    await submitWithMode(false)
+  }
+
+  const openHistory = async (item: DailyReportItem) => {
+    setHistoryTarget(item)
+    setHistoryItems([])
+    setHistoryLoading(true)
+    try {
+      const res = await dailyReportsApi.getReportHistory(item.id)
+      setHistoryItems(res.items || [])
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load report history')
+    } finally {
+      setHistoryLoading(false)
     }
   }
 
@@ -269,23 +312,42 @@ export default function DailyReportPage({ onNewVisit, onAddDoctor }: DailyReport
       )}
 
       {summary && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '12px', marginBottom: '20px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '12px', marginBottom: '20px' }}>
           <div style={{ padding: '14px', borderRadius: '10px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--surface-card, #fff)' }}>
-            <div style={{ fontSize: '12px', color: 'var(--text-muted, #64748b)' }}>{isAr ? 'معدل الزيارات (Call Rate)' : 'Call Rate'}</div>
-            <div style={{ fontSize: '22px', fontWeight: 700, marginTop: '4px' }}>{summary.call_rate}</div>
+            <div style={{ fontSize: '12px', color: 'var(--text-muted, #64748b)' }}>{isAr ? 'نسبة تنفيذ الزيارات (Call Rate)' : 'Call Rate'}</div>
+            <div style={{ fontSize: '22px', fontWeight: 700, marginTop: '4px' }}>
+              {summary.call_rate !== null && summary.call_rate !== undefined ? `${summary.call_rate}%` : 'N/A'}
+            </div>
+            <div style={{ fontSize: '11px', color: 'var(--text-muted, #64748b)', marginTop: '2px' }}>
+              {summary.planned_visits} / {summary.eligible_planned_visits ?? summary.planned_visits} {isAr ? 'زيارات مخططة' : 'planned completed'}
+            </div>
           </div>
           <div style={{ padding: '14px', borderRadius: '10px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--surface-card, #fff)' }}>
-            <div style={{ fontSize: '12px', color: 'var(--text-muted, #64748b)' }}>{isAr ? 'زيارات مخططة' : 'Planned Visits'}</div>
+            <div style={{ fontSize: '12px', color: 'var(--text-muted, #64748b)' }}>{isAr ? 'زيارات مخططة مكتملة' : 'Planned Visits'}</div>
             <div style={{ fontSize: '22px', fontWeight: 700, marginTop: '4px' }}>{summary.planned_visits}</div>
           </div>
           <div style={{ padding: '14px', borderRadius: '10px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--surface-card, #fff)' }}>
-            <div style={{ fontSize: '12px', color: 'var(--text-muted, #64748b)' }}>{isAr ? 'زيارات غير مخططة' : 'Unplanned Visits'}</div>
+            <div style={{ fontSize: '12px', color: 'var(--text-muted, #64748b)' }}>{isAr ? 'زيارات مجدولة' : 'Scheduled Visits'}</div>
+            <div style={{ fontSize: '22px', fontWeight: 700, marginTop: '4px' }}>{summary.scheduled_planned_visits ?? 0}</div>
+          </div>
+          <div style={{ padding: '14px', borderRadius: '10px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--surface-card, #fff)' }}>
+            <div style={{ fontSize: '12px', color: 'var(--text-muted, #64748b)' }}>{isAr ? 'لم تتم الزيارة (مخططة)' : 'Not Visited (Planned)'}</div>
+            <div style={{ fontSize: '22px', fontWeight: 700, marginTop: '4px' }}>{summary.not_visited_planned_visits ?? 0}</div>
+          </div>
+          <div style={{ padding: '14px', borderRadius: '10px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--surface-card, #fff)' }}>
+            <div style={{ fontSize: '12px', color: 'var(--text-muted, #64748b)' }}>{isAr ? 'زيارات غير مخططة مكتملة' : 'Unplanned Visits'}</div>
             <div style={{ fontSize: '22px', fontWeight: 700, marginTop: '4px' }}>{summary.unplanned_visits}</div>
           </div>
           <div style={{ padding: '14px', borderRadius: '10px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--surface-card, #fff)' }}>
             <div style={{ fontSize: '12px', color: 'var(--text-muted, #64748b)' }}>{isAr ? 'تقارير متأخرة' : 'Late Reports'}</div>
             <div style={{ fontSize: '22px', fontWeight: 700, marginTop: '4px' }}>{summary.late_reports}</div>
           </div>
+          {(summary.leave_days_count ?? 0) > 0 && (
+            <div style={{ padding: '14px', borderRadius: '10px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--surface-card, #fff)' }}>
+              <div style={{ fontSize: '12px', color: 'var(--text-muted, #64748b)' }}>{isAr ? 'أيام الإجازة' : 'Leave Days'}</div>
+              <div style={{ fontSize: '22px', fontWeight: 700, marginTop: '4px', color: '#7c3aed' }}>{summary.leave_days_count}</div>
+            </div>
+          )}
           <div style={{ padding: '14px', borderRadius: '10px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--surface-card, #fff)' }}>
             <div style={{ fontSize: '12px', color: 'var(--text-muted, #64748b)' }}>{isAr ? 'تقارير مفقودة' : 'Missing Reports'}</div>
             <div style={{ fontSize: '22px', fontWeight: 700, marginTop: '4px', color: summary.missing_reports_count > 0 ? '#b91c1c' : 'inherit' }}>
@@ -316,7 +378,7 @@ export default function DailyReportPage({ onNewVisit, onAddDoctor }: DailyReport
               />
             </label>
             <label style={{ display: 'grid', gap: '4px', fontSize: '13px', fontWeight: 600 }}>
-              {isAr ? 'ملخص اليوم والملاحظات (مطلوب حتى لو عدد الزيارات صفر)' : 'End-of-Day Summary Notes (zero-visit reports allowed on working days)'}
+              {isAr ? 'ملخص اليوم والملاحظات (اختياري — يُسمح بتقرير صفر زيارات في أيام العمل)' : 'End-of-Day Summary Notes (optional — zero-visit reports allowed on working days)'}
               <textarea
                 rows={3}
                 value={summaryNotes}
@@ -325,10 +387,15 @@ export default function DailyReportPage({ onNewVisit, onAddDoctor }: DailyReport
                 style={{ padding: '9px 10px', borderRadius: '8px', border: '1px solid var(--border-subtle, #cbd5e1)' }}
               />
             </label>
-            <Button type="submit" variant="primary" disabled={submitting}>
-              <Plus style={{ width: '14px', height: '14px' }} />
-              {submitting ? (isAr ? 'جاري الإرسال...' : 'Submitting...') : isAr ? 'إرسال التقرير' : 'Submit Daily Report'}
-            </Button>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <Button type="button" variant="secondary" disabled={submitting} onClick={() => void submitWithMode(true)}>
+                {isAr ? 'حفظ كمسودة' : 'Save Draft'}
+              </Button>
+              <Button type="submit" variant="primary" disabled={submitting}>
+                <Plus style={{ width: '14px', height: '14px' }} />
+                {submitting ? (isAr ? 'جاري الإرسال...' : 'Submitting...') : isAr ? 'إرسال التقرير' : 'Submit Daily Report'}
+              </Button>
+            </div>
           </form>
 
           <div style={{ padding: '18px', borderRadius: '12px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--surface-card, #fff)', display: 'grid', gap: '10px', alignContent: 'start' }}>
@@ -443,11 +510,6 @@ export default function DailyReportPage({ onNewVisit, onAddDoctor }: DailyReport
                         {isAr ? 'تسليم متأخر' : 'Late Submission'}
                       </span>
                     )}
-                    {r.status === 'approved' && isRep && (
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '12px', color: '#15803d' }}>
-                        <Lock size={12} /> {isAr ? 'مقفل' : 'Locked'}
-                      </span>
-                    )}
                   </div>
                   <div style={{ fontSize: '13px', color: 'var(--text-muted, #64748b)' }}>
                     {isAr ? 'الزيارات:' : 'Visits:'} <strong>{r.total_visits_count}</strong> ({isAr ? 'مخططة' : 'Planned'}: {r.planned_visits_count}, {isAr ? 'غير مخططة' : 'Unplanned'}: {r.unplanned_visits_count})
@@ -466,19 +528,26 @@ export default function DailyReportPage({ onNewVisit, onAddDoctor }: DailyReport
                 </div>
 
                 <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                  {isRep && r.status === 'rejected' && (
+                  {isRep && r.rep_id === user?.id && (
                     <Button
-                      variant="primary"
+                      variant={r.status === 'rejected' || r.status === 'draft' ? 'primary' : 'secondary'}
                       onClick={() => {
                         setResubmitTarget(r)
                         setResubmitNotes(r.summary_notes || '')
                       }}
                     >
-                      <Edit3 size={14} /> {isAr ? 'تعديل وإعادة إرسال' : 'Edit & Resubmit'}
+                      <Edit3 size={14} />{' '}
+                      {r.status === 'draft'
+                        ? (isAr ? 'تعديل وإرسال' : 'Edit & Submit')
+                        : (isAr ? 'تعديل وإعادة إرسال' : 'Edit & Resubmit')}
                     </Button>
                   )}
 
-                  {(isManager || isAdmin) && r.status !== 'approved' && (
+                  <Button variant="text" onClick={() => void openHistory(r)}>
+                    <History size={14} /> {isAr ? 'السجل' : 'History'}{r.version && r.version > 1 ? ` (v${r.version})` : ''}
+                  </Button>
+
+                  {(isManager || isAdmin) && (r.status === 'submitted' || r.status === 'rejected') && (
                     <>
                       <Button variant="primary" disabled={actionBusy} onClick={() => void handleApprove(r)}>
                         <CheckCircle2 size={14} /> {isAr ? 'اعتماد' : 'Approve'}
@@ -517,8 +586,15 @@ export default function DailyReportPage({ onNewVisit, onAddDoctor }: DailyReport
       </div>
 
       {/* Resubmit Modal */}
-      <StandardModal isOpen={Boolean(resubmitTarget)} onClose={() => setResubmitTarget(null)} title={isAr ? 'إعادة إرسال التقرير اليومي' : 'Edit & Resubmit Daily Report'}>
+      <StandardModal isOpen={Boolean(resubmitTarget)} onClose={() => setResubmitTarget(null)} title={isAr ? 'تعديل وإعادة إرسال التقرير اليومي' : 'Edit & Resubmit Daily Report'}>
         <div style={{ display: 'grid', gap: '12px' }}>
+          {resubmitTarget?.status === 'approved' && (
+            <div style={{ padding: '10px 12px', borderRadius: '8px', background: 'rgba(217,119,6,0.1)', border: '1px solid rgba(217,119,6,0.3)', color: '#b45309', fontSize: '12px' }}>
+              {isAr
+                ? 'تعديل تقرير معتمد سيلغي الاعتماد السابق ويعيده إلى حالة قيد المراجعة.'
+                : 'Editing an approved report will invalidate the previous approval and return it to Pending Review.'}
+            </div>
+          )}
           <textarea
             rows={4}
             value={resubmitNotes}
@@ -527,8 +603,56 @@ export default function DailyReportPage({ onNewVisit, onAddDoctor }: DailyReport
           />
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
             <Button variant="secondary" onClick={() => setResubmitTarget(null)} disabled={actionBusy}>{isAr ? 'إلغاء' : 'Cancel'}</Button>
-            <Button variant="primary" onClick={() => void handleResubmit()} disabled={actionBusy}>{isAr ? 'إعادة إرسال' : 'Resubmit'}</Button>
+            <Button variant="primary" onClick={() => void handleResubmit()} disabled={actionBusy}>{isAr ? 'إرسال للمراجعة' : 'Submit for Review'}</Button>
           </div>
+        </div>
+      </StandardModal>
+
+      {/* History Modal */}
+      <StandardModal
+        isOpen={Boolean(historyTarget)}
+        onClose={() => setHistoryTarget(null)}
+        title={isAr ? 'سجل التعديلات والمراجعة' : `Report History (${historyTarget?.report_date || ''})`}
+      >
+        <div style={{ display: 'grid', gap: '10px', maxHeight: '420px', overflowY: 'auto' }}>
+          {historyLoading ? (
+            <div style={{ fontSize: '13px', color: 'var(--text-muted, #64748b)' }}>{isAr ? 'جاري التحميل...' : 'Loading history...'}</div>
+          ) : historyItems.length === 0 ? (
+            <div style={{ fontSize: '13px', color: 'var(--text-muted, #64748b)' }}>{isAr ? 'لا يوجد سجل تغييرات بعد.' : 'No history entries recorded yet.'}</div>
+          ) : (
+            historyItems.map((h) => (
+              <div
+                key={h.id}
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: '8px',
+                  border: '1px solid var(--border-subtle, #e2e8f0)',
+                  background: 'var(--surface-card, #fff)',
+                  display: 'grid',
+                  gap: '4px',
+                  fontSize: '12px',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                  <strong>v{h.version} · {h.event_type} ({h.status_at_event})</strong>
+                  <span style={{ color: 'var(--text-muted, #64748b)' }}>{new Date(h.created_at).toLocaleString()}</span>
+                </div>
+                {h.actor_name && <div>{isAr ? 'بواسطة:' : 'By:'} {h.actor_name}</div>}
+                <div>{isAr ? 'الزيارات:' : 'Visits:'} {h.total_visits_count} ({isAr ? 'مخططة' : 'Planned'}: {h.planned_visits_count}, {isAr ? 'غير مخططة' : 'Unplanned'}: {h.unplanned_visits_count})</div>
+                {h.summary_notes && <div>{h.summary_notes}</div>}
+                {h.rejection_reason && (
+                  <div style={{ color: '#b91c1c' }}>
+                    {isAr ? 'سبب الرفض المسجل:' : 'Historical rejection reason:'} {h.rejection_reason}
+                  </div>
+                )}
+                {h.correction_reason && (
+                  <div style={{ color: '#6d28d9' }}>
+                    {isAr ? 'سبب التصحيح:' : 'Correction reason:'} {h.correction_reason}
+                  </div>
+                )}
+              </div>
+            ))
+          )}
         </div>
       </StandardModal>
 

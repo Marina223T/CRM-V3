@@ -1,9 +1,11 @@
 'use client'
 
-import { useState } from 'react'
-import { Target, ShieldAlert, CheckCircle2, AlertCircle, RefreshCw } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import { Target, ShieldAlert, CheckCircle2, AlertCircle, Save, Trash2 } from 'lucide-react'
 import { Button } from '@/ui/design-system/components/Button'
 import { useT } from '@/lib/i18n'
+import { fieldPlanningApi, type VisitRateConfig } from '@/lib/field-planning/field-planning-service'
+
 export type CustomerClass = 'A' | 'B' | 'C'
 
 export interface VisitFrequencyRule {
@@ -14,114 +16,181 @@ export interface VisitFrequencyRule {
 
 export type VisitFrequencyPolicy = Record<CustomerClass, VisitFrequencyRule>
 
-const DEFAULT_VISIT_FREQUENCY_POLICY: VisitFrequencyPolicy = {
-  A: { customerClass: 'A', targetVisits: 3, periodMonths: 1 },
-  B: { customerClass: 'B', targetVisits: 2, periodMonths: 1 },
-  C: { customerClass: 'C', targetVisits: 1, periodMonths: 1 },
-}
-
 export interface VisitFrequencySectionProps {
   role?: 'admin' | 'rep'
   currentUserName?: string
   onAction?: (msg: string) => void
 }
 
+const CLASS_META: Array<{ key: CustomerClass; backendClass: string; color: string; labelEn: string; labelAr: string }> = [
+  { key: 'A', backendClass: 'Class A', color: '#2563eb', labelEn: 'Class A (High Priority)', labelAr: 'تصنيف A (أولوية قصوى)' },
+  { key: 'B', backendClass: 'Class B', color: '#d97706', labelEn: 'Class B (Medium Priority)', labelAr: 'تصنيف B (أولوية متوسطة)' },
+  { key: 'C', backendClass: 'Class C', color: '#059669', labelEn: 'Class C (Standard)', labelAr: 'تصنيف C (عادي)' },
+]
+
 export function VisitFrequencySection({
   role = 'admin',
   onAction,
 }: VisitFrequencySectionProps) {
-  const { t, lang } = useT()
-  const [activePolicy, setActivePolicy] = useState<VisitFrequencyPolicy>(DEFAULT_VISIT_FREQUENCY_POLICY)
+  const { lang } = useT()
+  const isAr = lang === 'ar'
+  const canEdit = role === 'admin'
 
-  // Local form state initialized from active policy
-  const [classAVisits, setClassAVisits] = useState(String(activePolicy.A.targetVisits))
-  const [classAPeriod, setClassAPeriod] = useState(String(activePolicy.A.periodMonths))
+  const [loading, setLoading] = useState(true)
+  const [savingCaps, setSavingCaps] = useState(false)
+  const [savingRate, setSavingRate] = useState(false)
 
-  const [classBVisits, setClassBVisits] = useState(String(activePolicy.B.targetVisits))
-  const [classBPeriod, setClassBPeriod] = useState(String(activePolicy.B.periodMonths))
+  const [capInputs, setCapInputs] = useState<Record<CustomerClass, { visits: string; period: string }>>({
+    A: { visits: '', period: '1' },
+    B: { visits: '', period: '1' },
+    C: { visits: '', period: '1' },
+  })
+  const [savedCaps, setSavedCaps] = useState<Partial<Record<CustomerClass, { targetVisits: number; periodMonths: number }>>>({})
 
-  const [classCVisits, setClassCVisits] = useState(String(activePolicy.C.targetVisits))
-  const [classCPeriod, setClassCPeriod] = useState(String(activePolicy.C.periodMonths))
+  const [rateConfig, setRateConfig] = useState<VisitRateConfig>({ company_daily_rate: null, overrides: [] })
+  const [companyRateInput, setCompanyRateInput] = useState('')
+  const [overrideUserId, setOverrideUserId] = useState('')
+  const [overrideRateInput, setOverrideRateInput] = useState('')
+  const [repUsers, setRepUsers] = useState<Array<{ id: string; full_name: string }>>([])
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [successMsg, setSuccessMsg] = useState<string | null>(null)
 
-  // Permission check: only authorized administrators may change business configuration
-  const canEdit = role === 'admin'
+  const loadAll = useCallback(async () => {
+    setLoading(true)
+    setErrorMsg(null)
+    try {
+      const now = new Date()
+      const [caps, rates, fdRes] = await Promise.all([
+        fieldPlanningApi.getDoctorCaps(),
+        fieldPlanningApi.getVisitRates(),
+        canEdit ? fieldPlanningApi.getFieldDays(now.getFullYear(), now.getMonth() + 1).catch(() => ({ items: [] })) : Promise.resolve({ items: [] }),
+      ])
 
-  const handleSave = () => {
+      const nextInputs: Record<CustomerClass, { visits: string; period: string }> = {
+        A: { visits: '', period: '1' },
+        B: { visits: '', period: '1' },
+        C: { visits: '', period: '1' },
+      }
+      const nextSaved: Partial<Record<CustomerClass, { targetVisits: number; periodMonths: number }>> = {}
+      for (const c of caps) {
+        const match = CLASS_META.find((m) => m.backendClass.toUpperCase() === c.customer_class.toUpperCase() || m.key === c.customer_class.toUpperCase())
+        if (match) {
+          nextInputs[match.key] = { visits: String(c.target_visits), period: String(c.period_months) }
+          nextSaved[match.key] = { targetVisits: c.target_visits, periodMonths: c.period_months }
+        }
+      }
+      setCapInputs(nextInputs)
+      setSavedCaps(nextSaved)
+      setRateConfig(rates)
+      setCompanyRateInput(rates.company_daily_rate !== null && rates.company_daily_rate !== undefined ? String(rates.company_daily_rate) : '')
+      setRepUsers((fdRes.items || []).map((r) => ({ id: r.user_id, full_name: r.user_name })))
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to load settings')
+    } finally {
+      setLoading(false)
+    }
+  }, [canEdit])
+
+  useEffect(() => {
+    void Promise.resolve().then(() => loadAll())
+  }, [loadAll])
+
+  const handleSaveCaps = async () => {
     setErrorMsg(null)
     setSuccessMsg(null)
+    if (!canEdit) return
 
-    if (!canEdit) {
-      setErrorMsg(
-        lang === 'ar'
-          ? 'غير مصرح: المشرفون المعتمدون فقط يمكنهم تعديل سياسة تكرار الزيارات.'
-          : 'Unauthorized: Only authorized administrators can update visit frequency policies.'
-      )
-      return
-    }
-
-    const aV = Number(classAVisits)
-    const aP = Number(classAPeriod)
-    const bV = Number(classBVisits)
-    const bP = Number(classBPeriod)
-    const cV = Number(classCVisits)
-    const cP = Number(classCPeriod)
-
-    // Validation: positive whole numbers
-    if (!Number.isInteger(aV) || aV <= 0 || !Number.isInteger(bV) || bV <= 0 || !Number.isInteger(cV) || cV <= 0) {
-      setErrorMsg(
-        lang === 'ar'
-          ? 'مستهدفات الزيارات يجب أن تكون أعداداً صحيحة موجبة (أكبر من صفر).'
-          : 'Visit targets must be positive whole numbers greater than zero.'
-      )
-      return
-    }
-
-    if (!Number.isInteger(aP) || aP <= 0 || !Number.isInteger(bP) || bP <= 0 || !Number.isInteger(cP) || cP <= 0) {
-      setErrorMsg(
-        lang === 'ar'
-          ? 'فترات الاستهداف يجب أن تكون أشهراً صحيحة وموجبة.'
-          : 'Target periods must be valid positive numbers of calendar months.'
-      )
-      return
-    }
-
-    try {
-      const newPolicy: VisitFrequencyPolicy = {
-        A: { customerClass: 'A', targetVisits: aV, periodMonths: aP },
-        B: { customerClass: 'B', targetVisits: bV, periodMonths: bP },
-        C: { customerClass: 'C', targetVisits: cV, periodMonths: cP },
+    const policies: Array<{ customer_class: string; target_visits: number; period_months: number }> = []
+    for (const meta of CLASS_META) {
+      const rawVisits = capInputs[meta.key].visits.trim()
+      const rawPeriod = capInputs[meta.key].period.trim()
+      if (!rawVisits) continue
+      const tv = Number(rawVisits)
+      const pm = Number(rawPeriod)
+      if (!Number.isInteger(tv) || tv <= 0 || !Number.isInteger(pm) || pm <= 0) {
+        setErrorMsg(
+          isAr
+            ? `يجب أن يكون عدد الزيارات وفترة الأشهر أعداداً صحيحة موجبة لتصنيف ${meta.key}.`
+            : `Target visits and period months must be positive whole numbers for Class ${meta.key}.`,
+        )
+        return
       }
+      policies.push({ customer_class: meta.backendClass, target_visits: tv, period_months: pm })
+    }
 
-      setActivePolicy(newPolicy)
-      const msg = lang === 'ar' ? 'تم حفظ وتفعيل سياسة تكرار الزيارات بنجاح' : 'Visit frequency policy updated successfully'
+    setSavingCaps(true)
+    try {
+      await fieldPlanningApi.updateDoctorCaps(policies)
+      const msg = isAr ? 'تم حفظ سياسة حدود زيارات الأطباء في قاعدة البيانات' : 'Doctor visit cap policies saved'
       setSuccessMsg(msg)
       onAction?.(msg)
+      await loadAll()
     } catch (err) {
-      setErrorMsg((err as Error).message)
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save doctor visit caps')
+    } finally {
+      setSavingCaps(false)
     }
   }
 
-  const handleResetDefaults = () => {
-    if (!canEdit) return
-    const confirmed = window.confirm(
-      lang === 'ar'
-        ? 'هل أنت متأكد من استعادة الإعدادات الافتراضية للنظام؟'
-        : 'Are you sure you want to reset visit targets to default business rules?'
-    )
-    if (!confirmed) return
-
-    setActivePolicy(DEFAULT_VISIT_FREQUENCY_POLICY)
-    setClassAVisits(String(DEFAULT_VISIT_FREQUENCY_POLICY.A.targetVisits))
-    setClassAPeriod(String(DEFAULT_VISIT_FREQUENCY_POLICY.A.periodMonths))
-    setClassBVisits(String(DEFAULT_VISIT_FREQUENCY_POLICY.B.targetVisits))
-    setClassBPeriod(String(DEFAULT_VISIT_FREQUENCY_POLICY.B.periodMonths))
-    setClassCVisits(String(DEFAULT_VISIT_FREQUENCY_POLICY.C.targetVisits))
-    setClassCPeriod(String(DEFAULT_VISIT_FREQUENCY_POLICY.C.periodMonths))
+  const handleSaveCompanyRate = async () => {
     setErrorMsg(null)
-    setSuccessMsg(lang === 'ar' ? 'تمت استعادة الإعدادات الافتراضية بنجاح' : 'Reset to default policy successfully')
+    setSuccessMsg(null)
+    const val = Number(companyRateInput)
+    if (!Number.isInteger(val) || val < 0) {
+      setErrorMsg(isAr ? 'معدل الزيارات اليومي يجب أن يكون عدداً صحيحاً غير سالب.' : 'Daily visit rate must be a non-negative integer.')
+      return
+    }
+    setSavingRate(true)
+    try {
+      const updated = await fieldPlanningApi.updateCompanyVisitRate(val)
+      setRateConfig(updated)
+      const msg = isAr ? 'تم حفظ المعدل اليومي الافتراضي للشركة' : 'Company daily visit rate saved'
+      setSuccessMsg(msg)
+      onAction?.(msg)
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save daily visit rate')
+    } finally {
+      setSavingRate(false)
+    }
+  }
+
+  const handleAddUserOverride = async () => {
+    if (!overrideUserId) return
+    setErrorMsg(null)
+    setSuccessMsg(null)
+    const val = Number(overrideRateInput)
+    if (!Number.isInteger(val) || val < 0) {
+      setErrorMsg(isAr ? 'معدل الزيارات اليومي للمندوب يجب أن يكون عدداً صحيحاً غير سالب.' : 'User daily visit rate must be a non-negative integer.')
+      return
+    }
+    setSavingRate(true)
+    try {
+      const updated = await fieldPlanningApi.updateUserVisitRate(overrideUserId, val)
+      setRateConfig(updated)
+      setOverrideUserId('')
+      setOverrideRateInput('')
+      const msg = isAr ? 'تم حفظ المعدل المخصص للمندوب' : 'Per-user daily visit rate override saved'
+      setSuccessMsg(msg)
+      onAction?.(msg)
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save user rate override')
+    } finally {
+      setSavingRate(false)
+    }
+  }
+
+  const handleDeleteUserOverride = async (uid: string) => {
+    setSavingRate(true)
+    setErrorMsg(null)
+    try {
+      const updated = await fieldPlanningApi.deleteUserVisitRate(uid)
+      setRateConfig(updated)
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to remove override')
+    } finally {
+      setSavingRate(false)
+    }
   }
 
   const periodOptions = [
@@ -144,287 +213,198 @@ export function VisitFrequencySection({
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', maxWidth: '800px' }}>
-      {/* Intro Header */}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', maxWidth: '860px' }}>
       <div>
         <h3 style={{ fontSize: '18px', fontWeight: 700, margin: '0 0 6px', color: 'var(--heading-text)' }}>
-          {lang === 'ar' ? 'سياسة تكرار وأهداف الزيارات' : 'Visit Frequency & Monthly Targets'}
+          {isAr ? 'حدود زيارات الأطباء ومعدل الزيارات اليومي' : 'Doctor Visit Caps & Daily Visit Rate'}
         </h3>
         <p style={{ fontSize: '13px', color: 'var(--muted-text)', margin: 0, lineHeight: 1.5 }}>
-          {lang === 'ar'
-            ? 'تحديد عدد الزيارات المطلوبة لكل تصنيف من العملاء وفترة الاستهداف. يتم تطبيق هذه السياسة كمرجع موحد في لوحة التحكم وتخطيط الزيارات.'
-            : 'Configure required visit targets by customer classification and target period. This serves as the single source of truth for Dashboard coverage and Visit Plan validation.'}
+          {isAr
+            ? 'يتم حفظ جميع الإعدادات في قاعدة البيانات وتطبيقها مباشرة عند تسجيل أو إتمام الزيارات وحساب المستهدف الشهري.'
+            : 'All policies are persisted in the backend database and enforced on visit creation/completion and monthly target calculations.'}
         </p>
       </div>
 
-      {/* Permission Warning if not Admin */}
       {!canEdit && (
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '10px',
-            padding: '12px 16px',
-            borderRadius: '10px',
-            background: 'rgba(239, 68, 68, 0.08)',
-            border: '1px solid rgba(239, 68, 68, 0.25)',
-            color: 'var(--rose-text, #ef4444)',
-            fontSize: '13px',
-          }}
-        >
-          <ShieldAlert size={18} />
-          <span>
-            {lang === 'ar'
-              ? 'تعديل سياسة تكرار الزيارات مقصور على المشرفين المصرح لهم فقط.'
-              : 'Modifying visit frequency policies is restricted to authorized administrators.'}
-          </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '12px 14px', borderRadius: '10px', background: 'rgba(217, 119, 6, 0.08)', border: '1px solid rgba(217, 119, 6, 0.2)', color: '#b45309', fontSize: '13px' }}>
+          <ShieldAlert size={16} />
+          <span>{isAr ? 'وضع القراءة فقط: المشرفون فقط يمكنهم تعديل هذه السياسات.' : 'Read-only: Only Administrators can modify these policies.'}</span>
         </div>
       )}
 
-      {/* Error / Success Feedback */}
       {errorMsg && (
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            padding: '10px 14px',
-            borderRadius: '8px',
-            background: 'rgba(239, 68, 68, 0.1)',
-            color: 'var(--rose-text, #ef4444)',
-            fontSize: '13px',
-          }}
-        >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '12px 14px', borderRadius: '10px', background: 'rgba(220, 38, 38, 0.08)', border: '1px solid rgba(220, 38, 38, 0.25)', color: '#dc2626', fontSize: '13px' }}>
           <AlertCircle size={16} />
           <span>{errorMsg}</span>
         </div>
       )}
 
       {successMsg && (
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            padding: '10px 14px',
-            borderRadius: '8px',
-            background: 'rgba(16, 185, 129, 0.1)',
-            color: 'var(--green-text, #16a34a)',
-            fontSize: '13px',
-          }}
-        >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '12px 14px', borderRadius: '10px', background: 'rgba(22, 163, 74, 0.08)', border: '1px solid rgba(22, 163, 74, 0.25)', color: '#16a34a', fontSize: '13px' }}>
           <CheckCircle2 size={16} />
           <span>{successMsg}</span>
         </div>
       )}
 
-      {/* Active Configuration Cards */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px' }}>
-        {/* Class A */}
-        <div
-          style={{
-            padding: '16px',
-            borderRadius: '12px',
-            border: '1.5px solid rgba(37, 99, 235, 0.25)',
-            background: 'var(--surface)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '12px',
-          }}
-        >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <strong style={{ fontSize: '15px', color: 'var(--ocean)' }}>
-              {lang === 'ar' ? 'تصنيف A (أعلى أولوية)' : 'Class A (Highest Priority)'}
+      {loading ? (
+        <div style={{ fontSize: '13px', color: 'var(--muted-text)' }}>{isAr ? 'جاري التحميل...' : 'Loading...'}</div>
+      ) : (
+        <>
+          {/* Section 1: Daily Visit Rate Setting */}
+          <div style={{ padding: '16px', borderRadius: '12px', border: '1px solid var(--border-soft)', background: 'var(--surface)', display: 'grid', gap: '14px' }}>
+            <strong style={{ fontSize: '15px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <Target size={16} />
+              {isAr ? 'معدل الزيارات اليومي (للمستهدف الشهري)' : 'Daily Visit Rate (Monthly Target)'}
             </strong>
-            <span
-              style={{
-                fontSize: '11px',
-                padding: '2px 8px',
-                borderRadius: '8px',
-                background: 'rgba(37, 99, 235, 0.1)',
-                color: 'var(--ocean)',
-                fontWeight: 700,
-              }}
-            >
-              Active: {activePolicy.A.targetVisits} / {activePolicy.A.periodMonths}m
-            </span>
+            <div style={{ display: 'flex', gap: '10px', alignItems: 'flex-end', flexWrap: 'wrap' }}>
+              <div style={{ flex: '1 1 200px' }}>
+                <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--muted-text)', display: 'block', marginBottom: '4px' }}>
+                  {isAr ? 'المعدل الافتراضي للشركة (زيارة / يوم عمل)' : 'Company Default Daily Rate (visits / field day)'}
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  disabled={!canEdit}
+                  style={inputStyle}
+                  placeholder={isAr ? 'أدخل المعدل...' : 'Enter rate...'}
+                  value={companyRateInput}
+                  onChange={(e) => setCompanyRateInput(e.target.value)}
+                />
+              </div>
+              {canEdit && (
+                <Button variant="primary" onClick={() => void handleSaveCompanyRate()} disabled={savingRate || !companyRateInput.trim()}>
+                  <Save size={14} /> {isAr ? 'حفظ المعدل' : 'Save Rate'}
+                </Button>
+              )}
+            </div>
+
+            {canEdit && (
+              <div style={{ display: 'grid', gap: '8px', borderTop: '1px solid var(--border-soft)', paddingTop: '12px' }}>
+                <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--muted-text)' }}>
+                  {isAr ? 'استثناءات مخصصة لمندوب محدد (اختياري)' : 'Per-User Daily Rate Overrides (Optional)'}
+                </div>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                  <select
+                    style={{ ...inputStyle, flex: '1 1 220px' }}
+                    value={overrideUserId}
+                    onChange={(e) => setOverrideUserId(e.target.value)}
+                  >
+                    <option value="">{isAr ? 'اختر مندوباً...' : 'Select Rep...'}</option>
+                    {repUsers.map((u) => (
+                      <option key={u.id} value={u.id}>{u.full_name}</option>
+                    ))}
+                  </select>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    style={{ ...inputStyle, width: '130px' }}
+                    placeholder={isAr ? 'المعدل' : 'Rate'}
+                    value={overrideRateInput}
+                    onChange={(e) => setOverrideRateInput(e.target.value)}
+                  />
+                  <Button variant="secondary" onClick={() => void handleAddUserOverride()} disabled={savingRate || !overrideUserId || !overrideRateInput.trim()}>
+                    {isAr ? 'إضافة استثناء' : 'Set Override'}
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {rateConfig.overrides.length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                {rateConfig.overrides.map((ov) => (
+                  <span key={ov.user_id} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '4px 10px', borderRadius: '999px', fontSize: '12px', background: 'rgba(37,99,235,0.08)', color: '#1d4ed8' }}>
+                    <span>{ov.user_name || ov.user_id}: <strong>{ov.daily_rate}</strong>/{isAr ? 'يوم' : 'day'}</span>
+                    {canEdit && (
+                      <button type="button" onClick={() => void handleDeleteUserOverride(ov.user_id)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#dc2626', display: 'inline-flex' }} aria-label="Remove override">
+                        <Trash2 size={12} />
+                      </button>
+                    )}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
 
-          <div>
-            <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--muted-text)', display: 'block', marginBottom: '4px' }}>
-              {lang === 'ar' ? 'عدد الزيارات المستهدفة *' : 'Target Visits *'}
-            </label>
-            <input
-              type="number"
-              min="1"
-              step="1"
-              disabled={!canEdit}
-              style={inputStyle}
-              value={classAVisits}
-              onChange={(e) => setClassAVisits(e.target.value)}
-            />
+          {/* Section 2: Doctor Visit Cap Policies */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: '16px' }}>
+            {CLASS_META.map((meta) => {
+              const saved = savedCaps[meta.key]
+              return (
+                <div
+                  key={meta.key}
+                  style={{
+                    padding: '16px',
+                    borderRadius: '12px',
+                    border: `1.5px solid ${meta.color}40`,
+                    background: 'var(--surface)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '12px',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <strong style={{ fontSize: '15px', color: meta.color }}>
+                      {isAr ? meta.labelAr : meta.labelEn}
+                    </strong>
+                    {saved && (
+                      <span style={{ fontSize: '11px', padding: '2px 8px', borderRadius: '8px', background: `${meta.color}18`, color: meta.color, fontWeight: 700 }}>
+                        {saved.targetVisits} / {saved.periodMonths}m
+                      </span>
+                    )}
+                  </div>
+
+                  <div>
+                    <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--muted-text)', display: 'block', marginBottom: '4px' }}>
+                      {isAr ? 'الحد الأقصى للزيارات' : 'Max Visits Cap'}
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      step="1"
+                      disabled={!canEdit}
+                      style={inputStyle}
+                      placeholder={isAr ? 'غير محدد' : 'Not set'}
+                      value={capInputs[meta.key].visits}
+                      onChange={(e) =>
+                        setCapInputs((prev) => ({ ...prev, [meta.key]: { ...prev[meta.key], visits: e.target.value } }))
+                      }
+                    />
+                  </div>
+
+                  <div>
+                    <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--muted-text)', display: 'block', marginBottom: '4px' }}>
+                      {isAr ? 'الفترة (بالأشهر)' : 'Period (Months)'}
+                    </label>
+                    <select
+                      disabled={!canEdit}
+                      style={inputStyle}
+                      value={capInputs[meta.key].period}
+                      onChange={(e) =>
+                        setCapInputs((prev) => ({ ...prev, [meta.key]: { ...prev[meta.key], period: e.target.value } }))
+                      }
+                    >
+                      {periodOptions.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {isAr ? opt.labelAr : opt.labelEn}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )
+            })}
           </div>
 
-          <div>
-            <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--muted-text)', display: 'block', marginBottom: '4px' }}>
-              {lang === 'ar' ? 'فترة الاستهداف *' : 'Target Period *'}
-            </label>
-            <select
-              disabled={!canEdit}
-              style={inputStyle}
-              value={classAPeriod}
-              onChange={(e) => setClassAPeriod(e.target.value)}
-            >
-              {periodOptions.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {lang === 'ar' ? opt.labelAr : opt.labelEn}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-
-        {/* Class B */}
-        <div
-          style={{
-            padding: '16px',
-            borderRadius: '12px',
-            border: '1.5px solid rgba(245, 158, 11, 0.25)',
-            background: 'var(--surface)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '12px',
-          }}
-        >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <strong style={{ fontSize: '15px', color: '#d97706' }}>
-              {lang === 'ar' ? 'تصنيف B (أولوية متوسطة)' : 'Class B (Medium Priority)'}
-            </strong>
-            <span
-              style={{
-                fontSize: '11px',
-                padding: '2px 8px',
-                borderRadius: '8px',
-                background: 'rgba(245, 158, 11, 0.1)',
-                color: '#d97706',
-                fontWeight: 700,
-              }}
-            >
-              Active: {activePolicy.B.targetVisits} / {activePolicy.B.periodMonths}m
-            </span>
-          </div>
-
-          <div>
-            <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--muted-text)', display: 'block', marginBottom: '4px' }}>
-              {lang === 'ar' ? 'عدد الزيارات المستهدفة *' : 'Target Visits *'}
-            </label>
-            <input
-              type="number"
-              min="1"
-              step="1"
-              disabled={!canEdit}
-              style={inputStyle}
-              value={classBVisits}
-              onChange={(e) => setClassBVisits(e.target.value)}
-            />
-          </div>
-
-          <div>
-            <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--muted-text)', display: 'block', marginBottom: '4px' }}>
-              {lang === 'ar' ? 'فترة الاستهداف *' : 'Target Period *'}
-            </label>
-            <select
-              disabled={!canEdit}
-              style={inputStyle}
-              value={classBPeriod}
-              onChange={(e) => setClassBPeriod(e.target.value)}
-            >
-              {periodOptions.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {lang === 'ar' ? opt.labelAr : opt.labelEn}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-
-        {/* Class C */}
-        <div
-          style={{
-            padding: '16px',
-            borderRadius: '12px',
-            border: '1.5px solid rgba(16, 185, 129, 0.25)',
-            background: 'var(--surface)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '12px',
-          }}
-        >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <strong style={{ fontSize: '15px', color: '#059669' }}>
-              {lang === 'ar' ? 'تصنيف C (عادي)' : 'Class C (Standard)'}
-            </strong>
-            <span
-              style={{
-                fontSize: '11px',
-                padding: '2px 8px',
-                borderRadius: '8px',
-                background: 'rgba(16, 185, 129, 0.1)',
-                color: '#059669',
-                fontWeight: 700,
-              }}
-            >
-              Active: {activePolicy.C.targetVisits} / {activePolicy.C.periodMonths}m
-            </span>
-          </div>
-
-          <div>
-            <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--muted-text)', display: 'block', marginBottom: '4px' }}>
-              {lang === 'ar' ? 'عدد الزيارات المستهدفة *' : 'Target Visits *'}
-            </label>
-            <input
-              type="number"
-              min="1"
-              step="1"
-              disabled={!canEdit}
-              style={inputStyle}
-              value={classCVisits}
-              onChange={(e) => setClassCVisits(e.target.value)}
-            />
-          </div>
-
-          <div>
-            <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--muted-text)', display: 'block', marginBottom: '4px' }}>
-              {lang === 'ar' ? 'فترة الاستهداف *' : 'Target Period *'}
-            </label>
-            <select
-              disabled={!canEdit}
-              style={inputStyle}
-              value={classCPeriod}
-              onChange={(e) => setClassCPeriod(e.target.value)}
-            >
-              {periodOptions.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {lang === 'ar' ? opt.labelAr : opt.labelEn}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-      </div>
-
-      {/* Actions */}
-      {canEdit && (
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '10px' }}>
-          <Button variant="secondary" onClick={handleResetDefaults} style={{ fontSize: '12px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <RefreshCw size={13} />
-            {lang === 'ar' ? 'استعادة الإعدادات الافتراضية' : 'Reset to Defaults'}
-          </Button>
-
-          <Button variant="primary" onClick={handleSave}>
-            {lang === 'ar' ? 'حفظ وتفعيل السياسة' : 'Save & Apply Policy'}
-          </Button>
-        </div>
+          {canEdit && (
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <Button variant="primary" onClick={() => void handleSaveCaps()} disabled={savingCaps}>
+                <Save size={14} /> {isAr ? 'حفظ حدود الزيارات' : 'Save Visit Cap Policies'}
+              </Button>
+            </div>
+          )}
+        </>
       )}
     </div>
   )

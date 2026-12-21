@@ -115,6 +115,27 @@ class Visit(Base):
         nullable=True,
     )
 
+    # Not Visited tracking (planned visits only)
+    not_visited_reason = Column(Text, nullable=True)
+    not_visited_at = Column(DateTime(timezone=True), nullable=True)
+    not_visited_by_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+    # Reschedule tracking
+    original_planned_date = Column(DateTime(timezone=True), nullable=True)
+    rescheduled_to_date = Column(DateTime(timezone=True), nullable=True)
+    rescheduled_at = Column(DateTime(timezone=True), nullable=True)
+    rescheduled_by_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    reschedule_reason = Column(Text, nullable=True)
+    reschedule_history = Column(JSONB, nullable=False, default=list, server_default="[]")
+
     created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(
         DateTime(timezone=True),
@@ -134,7 +155,7 @@ class Visit(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "status IN ('scheduled', 'completed', 'cancelled')",
+            "status IN ('scheduled', 'completed', 'cancelled', 'not_visited', 'rescheduled')",
             name="chk_visits_status_valid",
         ),
         CheckConstraint("samples_quantity >= 0", name="chk_visits_samples_non_negative"),

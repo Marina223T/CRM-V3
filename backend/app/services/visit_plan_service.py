@@ -89,6 +89,8 @@ class VisitPlanService:
     ) -> Tuple[HCP, Optional[HCO]]:
         if planned_date < plan.period_start or planned_date > plan.period_end:
             raise HTTPException(status_code=422, detail="Item planned_date must fall within the plan period.")
+        from app.services import field_planning_service
+        field_planning_service.assert_not_on_leave(db, plan.rep_id, planned_date)
         hcp = db.query(HCP).filter(HCP.id == hcp_id).first()
         if not hcp:
             raise HTTPException(status_code=404, detail="HCP not found.")
