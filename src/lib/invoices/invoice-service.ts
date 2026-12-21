@@ -51,6 +51,8 @@ export interface InvoiceRecord {
   hco_name?: string | null
   distributor_warehouse_id?: string | null
   warehouse_name?: string | null
+  source_warehouse_id?: string | null
+  source_warehouse_name?: string | null
   customer_name?: string | null
   previous_account_balance?: string | null
   current_account_balance?: string | null
@@ -293,6 +295,7 @@ export const invoiceApi = {
       previous_account_balance: number | string | null
       current_account_balance: number | string | null
       notes: string | null
+      source_warehouse_id: string | null
     }>
   ) =>
     request<InvoiceRecord>(`/invoices/${id}`, {
@@ -300,9 +303,10 @@ export const invoiceApi = {
       body: JSON.stringify(payload),
     }),
 
-  issueInvoice: (id: string) =>
+  issueInvoice: (id: string, source_warehouse_id?: string | null) =>
     request<InvoiceRecord>(`/invoices/${id}/issue`, {
       method: 'POST',
+      ...(source_warehouse_id ? { body: JSON.stringify({ source_warehouse_id }) } : {}),
     }),
 
   voidInvoice: (id: string, reason: string) =>

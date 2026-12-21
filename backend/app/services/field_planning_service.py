@@ -78,16 +78,36 @@ def _visible_user_ids(db: Session, actor: User) -> set[uuid.UUID]:
 
 # ─── A. Per-Employee Leave ────────────────────────────────────────────────────
 
+APPROVED_LEAVE_STATUSES = ("active", "approved")
+BLOCKING_LEAVE_STATUSES = ("active", "approved", "pending")
+
+
 def create_leave(db: Session, payload: EmployeeLeaveCreate, actor: User) -> EmployeeLeave:
     if payload.end_date < payload.start_date:
         raise HTTPException(status_code=400, detail="Leave end_date must be on or after start_date.")
 
-    target = _assert_can_manage_user(db, actor, payload.user_id)
+    target_user_id = payload.user_id or actor.id
+    now_utc = _utc_now()
+
+    if actor.role == "rep":
+        if target_user_id != actor.id:
+            raise HTTPException(status_code=403, detail="You can only request leave for yourself.")
+        target = actor
+        initial_status = "pending"
+        decided_by_id = None
+        decided_at = None
+    elif actor.role in ("admin", "first_line_manager", "business_unit_manager"):
+        target = _assert_can_manage_user(db, actor, target_user_id)
+        initial_status = "approved"
+        decided_by_id = actor.id
+        decided_at = now_utc
+    else:
+        raise HTTPException(status_code=403, detail="Insufficient permissions to create leave.")
 
     overlap = db.execute(
         select(EmployeeLeave).where(
             EmployeeLeave.user_id == target.id,
-            EmployeeLeave.status == "active",
+            EmployeeLeave.status.in_(BLOCKING_LEAVE_STATUSES),
             EmployeeLeave.start_date <= payload.end_date,
             EmployeeLeave.end_date >= payload.start_date,
         )
@@ -95,7 +115,7 @@ def create_leave(db: Session, payload: EmployeeLeaveCreate, actor: User) -> Empl
     if overlap is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"{target.full_name} already has an active leave overlapping {overlap.start_date} to {overlap.end_date}.",
+            detail=f"{target.full_name} already has a {overlap.status} leave overlapping {overlap.start_date} to {overlap.end_date}.",
         )
 
     leave = EmployeeLeave(
@@ -103,9 +123,11 @@ def create_leave(db: Session, payload: EmployeeLeaveCreate, actor: User) -> Empl
         start_date=payload.start_date,
         end_date=payload.end_date,
         reason=payload.reason.strip() if payload.reason else None,
-        status="active",
+        status=initial_status,
         created_by_id=actor.id,
-        created_at=_utc_now(),
+        created_at=now_utc,
+        decided_by_id=decided_by_id,
+        decided_at=decided_at,
     )
     db.add(leave)
     db.flush()
@@ -118,9 +140,11 @@ def create_leave(db: Session, payload: EmployeeLeaveCreate, actor: User) -> Empl
         target_id=str(leave.id),
         new_value={
             "user_id": str(target.id),
+            "status": initial_status,
             "start_date": str(payload.start_date),
             "end_date": str(payload.end_date),
             "reason": leave.reason,
+            "created_at": now_utc.isoformat(),
         },
     )
     return leave
@@ -133,10 +157,16 @@ def list_leaves(
     start_date: Optional[date] = None,
     end_date: Optional[date] = None,
     include_cancelled: bool = False,
+    status_filter: Optional[str] = None,
 ) -> list[EmployeeLeave]:
     q = select(EmployeeLeave)
-    if not include_cancelled:
-        q = q.where(EmployeeLeave.status == "active")
+    if status_filter:
+        if status_filter == "approved":
+            q = q.where(EmployeeLeave.status.in_(APPROVED_LEAVE_STATUSES))
+        else:
+            q = q.where(EmployeeLeave.status == status_filter)
+    elif not include_cancelled:
+        q = q.where(EmployeeLeave.status != "cancelled")
 
     if actor.role == "admin":
         if user_id:
@@ -166,13 +196,22 @@ def cancel_leave(db: Session, leave_id: uuid.UUID, actor: User) -> EmployeeLeave
     leave = db.execute(select(EmployeeLeave).where(EmployeeLeave.id == leave_id).with_for_update()).scalar_one_or_none()
     if not leave:
         raise HTTPException(status_code=404, detail="Leave record not found.")
-    _assert_can_manage_user(db, actor, leave.user_id)
-    if leave.status == "cancelled":
-        raise HTTPException(status_code=409, detail="Leave record is already cancelled.")
 
+    if actor.role == "rep":
+        if leave.user_id != actor.id:
+            raise HTTPException(status_code=403, detail="You can only cancel your own leave requests.")
+        if leave.status != "pending":
+            raise HTTPException(status_code=409, detail="Reps can only cancel pending leave requests.")
+    else:
+        _assert_can_manage_user(db, actor, leave.user_id)
+        if leave.status in ("cancelled", "rejected"):
+            raise HTTPException(status_code=409, detail=f"Leave record is already {leave.status}.")
+
+    prev_status = leave.status
+    now_utc = _utc_now()
     leave.status = "cancelled"
     leave.cancelled_by_id = actor.id
-    leave.cancelled_at = _utc_now()
+    leave.cancelled_at = now_utc
     db.flush()
 
     log_action(
@@ -181,8 +220,73 @@ def cancel_leave(db: Session, leave_id: uuid.UUID, actor: User) -> EmployeeLeave
         actor_id=actor.id,
         target_type="EmployeeLeave",
         target_id=str(leave.id),
-        old_value={"status": "active"},
-        new_value={"status": "cancelled"},
+        old_value={"status": prev_status},
+        new_value={"status": "cancelled", "cancelled_at": now_utc.isoformat()},
+    )
+    return leave
+
+
+def decide_leave(
+    db: Session,
+    leave_id: uuid.UUID,
+    actor: User,
+    decision: str,
+    comment: Optional[str] = None,
+) -> EmployeeLeave:
+    if decision not in ("approved", "rejected"):
+        raise HTTPException(status_code=400, detail="Invalid leave decision.")
+    if actor.role not in ("admin", "first_line_manager", "business_unit_manager"):
+        raise HTTPException(status_code=403, detail="Only administrators or managers can approve or reject leave requests.")
+
+    leave = db.execute(select(EmployeeLeave).where(EmployeeLeave.id == leave_id).with_for_update()).scalar_one_or_none()
+    if not leave:
+        raise HTTPException(status_code=404, detail="Leave record not found.")
+    if leave.user_id == actor.id:
+        raise HTTPException(status_code=403, detail="You cannot approve or reject your own leave request.")
+
+    target = _assert_can_manage_user(db, actor, leave.user_id)
+    if leave.status != "pending":
+        raise HTTPException(
+            status_code=409,
+            detail=f"Only pending leave requests can be {decision} (current status: {leave.status}).",
+        )
+
+    if decision == "approved":
+        overlap = db.execute(
+            select(EmployeeLeave).where(
+                EmployeeLeave.id != leave.id,
+                EmployeeLeave.user_id == leave.user_id,
+                EmployeeLeave.status.in_(APPROVED_LEAVE_STATUSES),
+                EmployeeLeave.start_date <= leave.end_date,
+                EmployeeLeave.end_date >= leave.start_date,
+            )
+        ).scalar_one_or_none()
+        if overlap is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"{target.full_name} already has an approved leave overlapping {overlap.start_date} to {overlap.end_date}.",
+            )
+
+    now_utc = _utc_now()
+    clean_comment = comment.strip() if comment and comment.strip() else None
+    leave.status = decision
+    leave.decided_by_id = actor.id
+    leave.decided_at = now_utc
+    leave.decision_comment = clean_comment
+    db.flush()
+
+    log_action(
+        db=db,
+        action="EMPLOYEE_LEAVE_APPROVED" if decision == "approved" else "EMPLOYEE_LEAVE_REJECTED",
+        actor_id=actor.id,
+        target_type="EmployeeLeave",
+        target_id=str(leave.id),
+        old_value={"status": "pending"},
+        new_value={
+            "status": decision,
+            "decision_comment": clean_comment,
+            "decided_at": now_utc.isoformat(),
+        },
     )
     return leave
 
@@ -191,7 +295,7 @@ def assert_not_on_leave(db: Session, user_id: uuid.UUID, target_date: date) -> N
     leave = db.execute(
         select(EmployeeLeave).where(
             EmployeeLeave.user_id == user_id,
-            EmployeeLeave.status == "active",
+            EmployeeLeave.status.in_(APPROVED_LEAVE_STATUSES),
             EmployeeLeave.start_date <= target_date,
             EmployeeLeave.end_date >= target_date,
         )
@@ -248,7 +352,7 @@ def count_user_leave_days_in_month(db: Session, user_id: uuid.UUID, year: int, m
     leaves = db.execute(
         select(EmployeeLeave).where(
             EmployeeLeave.user_id == user_id,
-            EmployeeLeave.status == "active",
+            EmployeeLeave.status.in_(APPROVED_LEAVE_STATUSES),
             EmployeeLeave.start_date <= m_end,
             EmployeeLeave.end_date >= m_start,
         )
@@ -267,7 +371,12 @@ def count_user_leave_days_in_month(db: Session, user_id: uuid.UUID, year: int, m
 
 
 def set_field_days(db: Session, item: FieldDaysSetItem, actor: User) -> EmployeeMonthlyFieldDays:
-    _assert_can_manage_user(db, actor, item.user_id)
+    target = _assert_can_manage_user(db, actor, item.user_id)
+    if target.role != "rep":
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot set field days for {target.full_name} ({target.role}); only medical representatives (rep) can have monthly field days.",
+        )
     now_utc = _utc_now()
 
     rec = db.execute(
@@ -322,6 +431,31 @@ def set_field_days(db: Session, item: FieldDaysSetItem, actor: User) -> Employee
         new_value={"user_id": str(item.user_id), "year": item.year, "month": item.month, "field_days": item.field_days},
     )
     return rec
+
+
+def bulk_set_field_days(
+    db: Session,
+    items: list[FieldDaysSetItem],
+    actor: User,
+) -> tuple[list[str], list[dict]]:
+    saved_user_ids: list[str] = []
+    skipped: list[dict] = []
+    for item in items:
+        target = _assert_can_manage_user(db, actor, item.user_id)
+        if target.role != "rep":
+            skipped.append({
+                "user_id": str(target.id),
+                "user_name": target.full_name,
+                "role": target.role,
+                "reason": (
+                    f"User {target.full_name} has role '{target.role}'; "
+                    "only medical representatives (rep) can have monthly field days."
+                ),
+            })
+            continue
+        set_field_days(db, item, actor)
+        saved_user_ids.append(str(target.id))
+    return saved_user_ids, skipped
 
 
 def get_field_days_summary(
@@ -715,7 +849,7 @@ def check_and_enforce_doctor_visit_cap(
                     "reason": clean_override,
                 },
             )
-            return
+            return True
         raise HTTPException(
             status_code=400,
             detail=(
@@ -724,3 +858,4 @@ def check_and_enforce_doctor_visit_cap(
                 f"per {policy.period_months} month(s)."
             ),
         )
+    return False

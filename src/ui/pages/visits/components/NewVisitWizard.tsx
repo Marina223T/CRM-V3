@@ -24,6 +24,7 @@ import { crmService, type ClientUnifiedItem } from '@/lib/crm/crm-service'
 import { productService, type ProductItem } from '@/lib/products/product-service'
 import { warehouseClient, inventoryClient, type WarehouseItem, type RepStockBalanceItem } from '@/lib/inventory/inventory-service'
 import { visitService } from '@/lib/visits/visit-service'
+import { canOfferCapOverride, isValidCapOverrideReason } from '../visit-lifecycle-helpers'
 import { emitDataChanged } from '@/lib/feedback/mutation-feedback'
 import { useT } from '@/lib/i18n'
 import { saveVisitImage } from '@/lib/storage/visitImageDb'
@@ -138,6 +139,8 @@ export function NewVisitWizard({
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [isSaving, setIsSaving] = useState(false)
   const [savedVisitId, setSavedVisitId] = useState<string | null>(null)
+  const [capOverrideOpen, setCapOverrideOpen] = useState(false)
+  const [capOverrideReason, setCapOverrideReason] = useState('')
 
   // Real PostgreSQL master data
   const [apiClients, setApiClients] = useState<ClientUnifiedItem[]>([])
@@ -464,7 +467,7 @@ export function NewVisitWizard({
     }
   }
 
-  const executeSave = async () => {
+  const executeSave = async (overrideReason?: string) => {
     if (!selectedClient) {
       setErrorMsg(t('visits.new.noClientSelected'))
       return
@@ -521,6 +524,7 @@ export function NewVisitWizard({
         products: matchedProducts,
         next_visit_date: nextVisitDate ? new Date(nextVisitDate).toISOString() : null,
         is_double_visit: Boolean(isDoubleVisit),
+        cap_override_reason: overrideReason?.trim() || undefined,
       })
 
       await visitService.completeVisit(created.id, {
@@ -536,6 +540,7 @@ export function NewVisitWizard({
         gps_captured_at: gpsCapturedAt || now.toISOString(),
         location_status: gpsVerified ? 'Location Verified' : 'Location Pending',
         presentation_image_key: imageId,
+        cap_override_reason: overrideReason?.trim() || undefined,
       })
 
       if (totalSamples > 0) {
@@ -590,6 +595,8 @@ export function NewVisitWizard({
     setPresentationImageError(null)
     setSavedVisitId(null)
     setErrorMsg(null)
+    setCapOverrideOpen(false)
+    setCapOverrideReason('')
   }
 
   if (!isOpen) return null
@@ -658,11 +665,24 @@ export function NewVisitWizard({
           >
             <AlertCircle size={16} />
             <span style={{ flex: 1 }}>{errorMsg}</span>
+            {canOfferCapOverride(role, errorMsg) && (
+              <Button
+                variant="primary"
+                type="button"
+                onClick={() => {
+                  setCapOverrideReason('')
+                  setCapOverrideOpen(true)
+                }}
+                style={{ height: '28px', padding: '0 10px', fontSize: '12px', background: '#d97706' }}
+              >
+                {lang === 'ar' ? 'السماح بزيارة إضافية' : 'Allow extra visit'}
+              </Button>
+            )}
             {currentStep === 4 && (
               <Button
                 variant="secondary"
                 type="button"
-                onClick={executeSave}
+                onClick={() => void executeSave()}
                 style={{ height: '26px', padding: '0 8px', fontSize: '12px' }}
               >
                 <RefreshCw size={12} style={{ marginRight: '4px' }} /> {t('visits.new.retry')}
@@ -1497,6 +1517,53 @@ export function NewVisitWizard({
         )}
 
       </div>
+
+      <StandardModal
+        isOpen={capOverrideOpen}
+        onClose={() => setCapOverrideOpen(false)}
+        title={lang === 'ar' ? 'السماح بزيارة إضافية (تجاوز الحد)' : 'Allow Extra Visit (Cap Override)'}
+        kicker={lang === 'ar' ? 'صلاحية المسؤول' : 'Administrator Override'}
+        size="sm"
+        footer={
+          <>
+            <Button type="button" variant="secondary" onClick={() => setCapOverrideOpen(false)} disabled={isSaving}>
+              {lang === 'ar' ? 'إلغاء' : 'Cancel'}
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              disabled={!isValidCapOverrideReason(capOverrideReason) || isSaving}
+              onClick={() => {
+                const reason = capOverrideReason.trim()
+                if (!reason) return
+                setCapOverrideOpen(false)
+                void executeSave(reason)
+              }}
+            >
+              {lang === 'ar' ? 'تأكيد والسماح' : 'Confirm Override'}
+            </Button>
+          </>
+        }
+      >
+        <div style={{ display: 'grid', gap: '8px' }}>
+          <label style={{ fontSize: '13px', fontWeight: 600 }}>
+            {lang === 'ar' ? 'سبب التجاوز *' : 'Override Reason *'}
+          </label>
+          <textarea
+            rows={3}
+            value={capOverrideReason}
+            onChange={(e) => setCapOverrideReason(e.target.value)}
+            placeholder={lang === 'ar' ? 'اذكر سبب السماح بزيارة إضافية...' : 'Explain why an extra visit is allowed...'}
+            style={{
+              width: '100%',
+              padding: '8px 10px',
+              borderRadius: '8px',
+              border: '1px solid var(--border-soft, #cbd5e1)',
+              fontSize: '13px',
+            }}
+          />
+        </div>
+      </StandardModal>
     </StandardModal>
   )
 }

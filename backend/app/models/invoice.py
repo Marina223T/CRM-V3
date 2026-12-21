@@ -11,6 +11,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     Numeric,
     String,
     Text,
@@ -19,6 +20,13 @@ from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 
 from app.db.base import Base
+
+
+class InvoiceNumberSequence(Base):
+    __tablename__ = "invoice_number_sequences"
+
+    year = Column(Integer, primary_key=True)
+    last_value = Column(Integer, nullable=False, default=0, server_default="0")
 
 
 # ─── Commercial Invoice ───────────────────────────────────────────────────────
@@ -69,6 +77,12 @@ class Invoice(Base):
     distributor_warehouse_id = Column(
         UUID(as_uuid=True),
         ForeignKey("distributor_warehouses.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    source_warehouse_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("warehouses.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
     )
@@ -140,6 +154,7 @@ class Invoice(Base):
     employee = relationship("User", foreign_keys=[employee_id], lazy="selectin")
     hco = relationship("HCO", foreign_keys=[hco_id], lazy="selectin")
     distributor_warehouse = relationship("DistributorWarehouse", foreign_keys=[distributor_warehouse_id], lazy="selectin")
+    source_warehouse = relationship("Warehouse", foreign_keys=[source_warehouse_id], lazy="selectin")
     creator = relationship("User", foreign_keys=[created_by_id], lazy="selectin")
     issuer = relationship("User", foreign_keys=[issued_by_id], lazy="selectin")
     voider = relationship("User", foreign_keys=[voided_by_id], lazy="selectin")

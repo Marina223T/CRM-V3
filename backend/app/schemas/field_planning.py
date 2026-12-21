@@ -10,10 +10,14 @@ from pydantic import BaseModel, Field
 # ─── A. Per-Employee Leave ────────────────────────────────────────────────────
 
 class EmployeeLeaveCreate(BaseModel):
-    user_id: uuid.UUID
+    user_id: Optional[uuid.UUID] = None
     start_date: date
     end_date: date
     reason: Optional[str] = Field(None, max_length=500)
+
+
+class LeaveDecisionRequest(BaseModel):
+    comment: Optional[str] = Field(None, max_length=500)
 
 
 class EmployeeLeaveResponse(BaseModel):
@@ -27,6 +31,10 @@ class EmployeeLeaveResponse(BaseModel):
     created_by_id: Optional[str] = None
     created_by_name: Optional[str] = None
     created_at: datetime
+    decided_by_id: Optional[str] = None
+    decided_by_name: Optional[str] = None
+    decided_at: Optional[datetime] = None
+    decision_comment: Optional[str] = None
     cancelled_by_id: Optional[str] = None
     cancelled_at: Optional[datetime] = None
 
@@ -70,6 +78,18 @@ class FieldDaysListResponse(BaseModel):
     year: int
     month: int
     items: list[EmployeeFieldDaysSummaryItem]
+
+
+class FieldDaysSkippedItem(BaseModel):
+    user_id: str
+    user_name: Optional[str] = None
+    role: Optional[str] = None
+    reason: str
+
+
+class FieldDaysBulkSetResponse(FieldDaysListResponse):
+    saved_user_ids: list[str] = Field(default_factory=list)
+    skipped: list[FieldDaysSkippedItem] = Field(default_factory=list)
 
 
 # ─── C. Daily Visit Rate & Monthly Visit Targets ──────────────────────────────

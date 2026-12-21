@@ -128,6 +128,10 @@ export interface Target {
   period_start: string
   period_end: string
   target_value: string
+  unit_price?: string | null
+  target_monetary_value?: string | null
+  achieved_monetary_value?: string | null
+  monetary_achievement_pct?: string | null
   parent_target_id?: string | null
   allocated_amount?: string
   unallocated_amount?: string
@@ -164,6 +168,7 @@ export interface TargetCreateRequest {
   period_start: string
   period_end: string
   target_value: number
+  unit_price?: number
   notes?: string
 }
 
@@ -171,6 +176,7 @@ export interface TargetUpdateRequest {
   name?: string
   name_ar?: string
   target_value?: number
+  unit_price?: number
   scope_type?: ScopeType
   scope_id?: string
   product_id?: string
@@ -223,7 +229,11 @@ export interface TargetAchievementDetail {
   target_id: string
   target_type: TargetType
   target_value: string
+  unit_price?: string | null
+  target_monetary_value?: string | null
   achieved_value: string
+  achieved_monetary_value?: string | null
+  monetary_achievement_pct?: string | null
   automatic_achieved: string
   approved_manual_achieved: string
   pending_manual_achieved: string
@@ -238,6 +248,30 @@ export interface TargetAchievementDetail {
   manual_entries: ManualAchievementEntry[]
 }
 
+export interface ProductTargetBreakdownItem {
+  target_id: string
+  product_id?: string | null
+  product_name?: string | null
+  target_type: TargetType
+  units?: string | null
+  unit_price?: string | null
+  computed_value?: string | null
+  achieved_units?: string | null
+  achieved_value?: string | null
+}
+
+export interface ProductTargetGroupSummary {
+  scope_type: ScopeType
+  scope_id?: string | null
+  scope_name?: string | null
+  period_type: PeriodType
+  period_start: string
+  period_end: string
+  total_computed_value?: string | null
+  total_achieved_value?: string | null
+  products: ProductTargetBreakdownItem[]
+}
+
 export interface TargetSummary {
   total_targets: number
   active_targets: number
@@ -247,15 +281,19 @@ export interface TargetSummary {
   total_approved_manual_achieved?: string
   total_pending_manual_achieved?: string
   overall_attainment_pct: string | null
-  by_type: Record<
+  by_type: Partial<Record<
     TargetType,
     {
       target_count: number
       target_value: string
       achieved_value: string
       attainment_pct: string | null
+      target_monetary_value?: string | null
+      achieved_monetary_value?: string | null
+      monetary_attainment_pct?: string | null
     }
-  >
+  >>
+  product_groups?: ProductTargetGroupSummary[]
 }
 
 export interface RepLeaderboardEntry {

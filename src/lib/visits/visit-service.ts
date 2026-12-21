@@ -110,6 +110,10 @@ export interface VisitRecord {
     actor_id: string
     rescheduled_at: string
   }>
+  cap_override_by_id?: string | null
+  cap_override_by_name?: string | null
+  cap_override_at?: string | null
+  cap_override_reason?: string | null
   created_at: string
   updated_at: string
   products: VisitProductItem[]
@@ -127,6 +131,7 @@ export interface VisitCreatePayload {
   next_visit_date?: string | null
   is_double_visit?: boolean
   joint_rep_id?: string | null
+  cap_override_reason?: string | null
 }
 
 export interface VisitUpdatePayload {
@@ -138,6 +143,7 @@ export interface VisitUpdatePayload {
   products?: { product_id: string; reaction?: string | null }[]
   is_double_visit?: boolean
   joint_rep_id?: string | null
+  cap_override_reason?: string | null
 }
 
 export interface VisitCompletePayload {
@@ -155,6 +161,7 @@ export interface VisitCompletePayload {
   location_status?: string | null
   presentation_image_key?: string | null
   joint_visit_status?: string | null
+  cap_override_reason?: string | null
 }
 
 export interface SampleTransactionItem {

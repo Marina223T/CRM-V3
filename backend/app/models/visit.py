@@ -136,6 +136,15 @@ class Visit(Base):
     reschedule_reason = Column(Text, nullable=True)
     reschedule_history = Column(JSONB, nullable=False, default=list, server_default="[]")
 
+    # Admin doctor visit cap override metadata
+    cap_override_by_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    cap_override_at = Column(DateTime(timezone=True), nullable=True)
+    cap_override_reason = Column(Text, nullable=True)
+
     created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(
         DateTime(timezone=True),
@@ -148,6 +157,7 @@ class Visit(Base):
     hcp = relationship("HCP")
     hco = relationship("HCO")
     rep = relationship("User", foreign_keys=[rep_id])
+    cap_override_by = relationship("User", foreign_keys=[cap_override_by_id])
     joint_rep = relationship("User", foreign_keys=[joint_rep_id])
     cancelled_by = relationship("User", foreign_keys=[cancelled_by_id])
     products = relationship("VisitProduct", back_populates="visit", cascade="all, delete-orphan")

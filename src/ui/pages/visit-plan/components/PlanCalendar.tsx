@@ -150,6 +150,8 @@ export function PlanCalendar({
     }
 
     for (const lv of calData?.leaves || []) {
+      if (lv.status === 'rejected' || lv.status === 'cancelled') continue
+      const isPendingLeave = lv.status === 'pending'
       const start = new Date(`${lv.start_date}T00:00:00Z`)
       const end = new Date(`${lv.end_date}T00:00:00Z`)
       if (isNaN(start.getTime()) || isNaN(end.getTime())) continue
@@ -159,7 +161,9 @@ export function PlanCalendar({
         const empName = lv.user_name || currentUserName || 'Employee'
         list.push({
           id: `leave-${lv.id}-${iso}`,
-          title: `${lang === 'ar' ? 'إجازة' : 'Leave'}: ${empName}`,
+          title: isPendingLeave
+            ? `${lang === 'ar' ? 'إجازة (قيد الانتظار)' : 'Leave (Pending)'}: ${empName}`
+            : `${lang === 'ar' ? 'إجازة' : 'Leave'}: ${empName}`,
           date: iso,
           type: 'vacation',
           repName: empName,
@@ -512,8 +516,15 @@ export function PlanCalendar({
                   {/* Compact Event Pills */}
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
                     {dayEvents.slice(0, 3).map((ev) => {
-                      const badgeStyle = getEventBadgeStyle(ev.type)
-                      const prefixIcon = ev.type === 'planned_visit' ? '📋 ' : ev.time ? `${ev.time} ` : ''
+                      const isPendingVac = ev.type === 'vacation' && ev.status === 'pending'
+                      const badgeStyle = isPendingVac
+                        ? {
+                            background: 'rgba(245, 158, 11, 0.08)',
+                            color: '#b45309',
+                            border: '1px dashed rgba(217, 119, 6, 0.75)',
+                          }
+                        : getEventBadgeStyle(ev.type)
+                      const prefixIcon = ev.type === 'planned_visit' ? '📋 ' : isPendingVac ? '⏳ ' : ev.time ? `${ev.time} ` : ''
                       return (
                         <button
                           key={ev.id}

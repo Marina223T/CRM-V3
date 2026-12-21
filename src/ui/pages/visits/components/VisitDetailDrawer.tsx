@@ -129,6 +129,49 @@ export function VisitDetailDrawer({
           </div>
         </div>
 
+        {/* Admin Cap Override Marker */}
+        {(visit.capOverrideReason || visit.capOverrideAt) && (
+          <div
+            className="panel"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '6px',
+              border: '1.5px solid rgba(217, 119, 6, 0.35)',
+              background: 'rgba(245, 158, 11, 0.08)',
+              padding: '12px 14px',
+              borderRadius: '12px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <span
+                style={{
+                  padding: '2px 8px',
+                  borderRadius: '999px',
+                  fontSize: '11px',
+                  fontWeight: 700,
+                  background: 'rgba(217, 119, 6, 0.16)',
+                  color: '#b45309',
+                  border: '1px solid rgba(217, 119, 6, 0.4)',
+                }}
+              >
+                {isAr ? 'تجاوز حد الزيارات (Cap Override)' : 'Cap Override'}
+              </span>
+              <span style={{ fontSize: '12px', color: 'var(--muted-text)' }}>
+                {visit.capOverrideByName
+                  ? (isAr ? `بواسطة: ${visit.capOverrideByName}` : `Allowed by ${visit.capOverrideByName}`)
+                  : (isAr ? 'بواسطة: المسؤول' : 'Allowed by Administrator')}
+                {visit.capOverrideAt ? ` · ${new Date(visit.capOverrideAt).toLocaleString()}` : ''}
+              </span>
+            </div>
+            {visit.capOverrideReason && (
+              <div style={{ fontSize: '12.5px', color: 'var(--card-text)' }}>
+                <strong>{isAr ? 'السبب:' : 'Reason:'}</strong> {visit.capOverrideReason}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Double Visit Details */}
         {visit.isDoubleVisit && (
           <div

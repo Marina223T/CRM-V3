@@ -511,7 +511,19 @@ export function filterLiveOcrMessages(
     if (state.hasTotal && (low.includes('grand total amount is missing') || low.includes('grand total not found'))) {
       return false
     }
-    if (state.hasOrderNumber && low.includes('order number') && low.includes('not detected')) {
+    if (low.includes('order number') && low.includes('not detected')) {
+      return false
+    }
+    if (
+      low.includes('closest recipe') ||
+      low.includes('does not match lines') ||
+      low.includes('does not match invoice total') ||
+      low.includes('reconciliation discrepancy') ||
+      low.includes('subtotal discrepancy') ||
+      low.includes('net lines discrepancy') ||
+      low.includes('header tax_amount') ||
+      low.includes('not used to reconcile grand total')
+    ) {
       return false
     }
     if (state.hasCustomer && low.includes('customer / account was not confidently matched')) {

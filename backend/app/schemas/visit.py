@@ -132,6 +132,10 @@ class VisitResponse(BaseModel):
     rescheduled_at: Optional[datetime] = None
     reschedule_reason: Optional[str] = None
     reschedule_history: List[Dict[str, Any]] = Field(default_factory=list)
+    cap_override_by_id: Optional[str] = None
+    cap_override_by_name: Optional[str] = None
+    cap_override_at: Optional[datetime] = None
+    cap_override_reason: Optional[str] = None
     created_at: datetime
     updated_at: datetime
     products: List[VisitProductResponse] = Field(default_factory=list)

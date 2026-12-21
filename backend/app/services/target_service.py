@@ -331,8 +331,46 @@ def _calc_sales_quantity(db: Session, target: Target) -> Tuple[Decimal, str, str
         filters_applied["product_id"] = str(target.product_id)
 
     result = db.execute(q).scalar() or Decimal("0.0000")
+
+    # Also include issued OCR invoices (source_ocr_document_id IS NOT NULL) so they are counted without double-counting Sell-In dispatches
+    from app.models.invoice import Invoice, InvoiceLine
+    from app.models.hco import HCO
+    ELIGIBLE = ("issued", "partially_credited", "fully_credited", "partially_paid", "fully_paid")
+    p_start_date = target.period_start.astimezone(_CAIRO_TZ).date()
+    p_end_date = target.period_end.astimezone(_CAIRO_TZ).date()
+    q_ocr = (
+        select(func.coalesce(func.sum(InvoiceLine.invoiced_quantity - InvoiceLine.credited_quantity), Decimal("0.0000")))
+        .select_from(InvoiceLine)
+        .join(Invoice, Invoice.id == InvoiceLine.invoice_id)
+        .where(
+            and_(
+                Invoice.source_ocr_document_id.isnot(None),
+                Invoice.status.in_(ELIGIBLE),
+                Invoice.issue_date >= p_start_date,
+                Invoice.issue_date <= p_end_date,
+            )
+        )
+    )
+    if target.scope_type == "territory":
+        tid = _safe_uuid(target.scope_id)
+        if tid:
+            q_ocr = q_ocr.outerjoin(Distributor, Distributor.id == Invoice.distributor_id).outerjoin(HCO, HCO.id == Invoice.hco_id).where(
+                or_(Distributor.territory_id == tid, HCO.territory_id == tid)
+            )
+        else:
+            q_ocr = None
+    elif target.scope_type == "distributor":
+        did = _safe_uuid(target.scope_id)
+        q_ocr = q_ocr.where(Invoice.distributor_id == did) if did else None
+    elif rep_ids is not None:
+        q_ocr = q_ocr.where(Invoice.employee_id.in_(rep_ids))
+    if q_ocr is not None and target.product_id:
+        q_ocr = q_ocr.where(InvoiceLine.product_id == target.product_id)
+    ocr_qty = (db.execute(q_ocr).scalar() or Decimal("0.0000")) if q_ocr is not None else Decimal("0.0000")
+
+    total_qty = Decimal(str(result)) + Decimal(str(ocr_qty))
     formula = "SUM(dispatch_line.delivered_quantity) WHERE dispatch.status IN (delivered, partially_delivered)"
-    return Decimal(str(result)), formula, "sell_in_dispatch_lines ⋈ sell_in_dispatches ⋈ sell_in_orders", filters_applied
+    return total_qty, formula, "sell_in_dispatch_lines ⋈ sell_in_dispatches ⋈ sell_in_orders", filters_applied
 
 
 def _calc_sellout_quantity(db: Session, target: Target) -> Tuple[Decimal, str, str, dict]:
@@ -562,6 +600,68 @@ def compute_achievement(db: Session, target: Target) -> Tuple[Decimal, Decimal, 
     return total_achieved, pct, formula, source, filters
 
 
+QUANTITY_TARGET_TYPES = ("sales_quantity", "sellout_quantity", "sample_quantity")
+
+
+def _calc_sellout_monetary_value(db: Session, target: Target) -> Decimal:
+    from sqlalchemy import case
+    rep_ids = _resolve_scope_rep_ids(db, target)
+    net_val_expr = case(
+        (SellOutTransaction.transaction_type == "sale", func.coalesce(SellOutLine.total_value_egp, Decimal("0.00"))),
+        (SellOutTransaction.transaction_type == "return", -func.coalesce(SellOutLine.total_value_egp, Decimal("0.00"))),
+        else_=Decimal("0.00"),
+    )
+    q = (
+        select(func.coalesce(func.sum(net_val_expr), Decimal("0.00")))
+        .select_from(SellOutLine)
+        .join(SellOutTransaction, SellOutTransaction.id == SellOutLine.transaction_id)
+        .where(
+            and_(
+                SellOutTransaction.transaction_type.in_(["sale", "return"]),
+                SellOutTransaction.sale_date >= target.period_start.astimezone(_CAIRO_TZ).date(),
+                SellOutTransaction.sale_date <= target.period_end.astimezone(_CAIRO_TZ).date(),
+            )
+        )
+    )
+    if target.scope_type == "territory":
+        tid = _safe_uuid(target.scope_id)
+        if not tid:
+            return Decimal("0.00")
+        q = q.where(SellOutTransaction.territory_id == tid)
+    elif target.scope_type == "distributor":
+        did = _safe_uuid(target.scope_id)
+        if not did:
+            return Decimal("0.00")
+        q = q.where(SellOutTransaction.distributor_id == did)
+    elif rep_ids is not None:
+        q = q.where(SellOutTransaction.rep_id.in_(rep_ids))
+    if target.product_id:
+        q = q.where(SellOutLine.product_id == target.product_id)
+    return Decimal(str(db.execute(q).scalar() or Decimal("0.00"))).quantize(Decimal("0.01"))
+
+
+def compute_monetary_achievement(db: Session, target: Target) -> Tuple[Optional[Decimal], Optional[Decimal]]:
+    """
+    For quantity targets, return (actual_invoiced_monetary_value, monetary_achievement_pct).
+    Actual achieved value comes from actual invoiced/sellout amounts, never units * target_price.
+    For value/count targets, returns (None, None).
+    """
+    if target.target_type not in QUANTITY_TARGET_TYPES:
+        return None, None
+    if target.target_type == "sales_quantity":
+        achieved_val = _calc_sales_value(db, target)[0].quantize(Decimal("0.01"))
+    elif target.target_type == "sellout_quantity":
+        achieved_val = _calc_sellout_monetary_value(db, target)
+    else:
+        achieved_val = Decimal("0.00")
+
+    if target.target_monetary_value and Decimal(str(target.target_monetary_value)) > 0:
+        pct = (achieved_val / Decimal(str(target.target_monetary_value))) * Decimal("100")
+    else:
+        pct = None
+    return achieved_val, pct
+
+
 # ---------------------------------------------------------------------------
 # Permission scoping for list
 # ---------------------------------------------------------------------------
@@ -636,6 +736,8 @@ def _build_target_response(db: Session, target: Target, include_achievement: boo
     approved_manual_achieved = None
     pending_manual_achieved = None
     achievement_pct = None
+    achieved_monetary_value = None
+    monetary_achievement_pct = None
     if include_achievement:
         try:
             av, auto_av, app_man, pend_man, ap, _, _, _ = compute_achievement_breakdown(db, target)
@@ -644,6 +746,7 @@ def _build_target_response(db: Session, target: Target, include_achievement: boo
             approved_manual_achieved = app_man
             pending_manual_achieved = pend_man
             achievement_pct = ap
+            achieved_monetary_value, monetary_achievement_pct = compute_monetary_achievement(db, target)
         except Exception:
             pass  # Non-fatal — still return target metadata
 
@@ -683,6 +786,10 @@ def _build_target_response(db: Session, target: Target, include_achievement: boo
         "period_start": target.period_start,
         "period_end": target.period_end,
         "target_value": target.target_value,
+        "unit_price": getattr(target, "unit_price", None),
+        "target_monetary_value": getattr(target, "target_monetary_value", None),
+        "achieved_monetary_value": achieved_monetary_value,
+        "monetary_achievement_pct": monetary_achievement_pct,
         "parent_target_id": target.parent_target_id,
         "allocated_amount": allocated_amount,
         "unallocated_amount": unallocated_amount,
@@ -880,6 +987,14 @@ def create_target(
                 if existing_target:
                     return _build_target_response(db, existing_target, include_achievement=False)
 
+    is_qty_target = payload.target_type in QUANTITY_TARGET_TYPES
+    unit_price_val = payload.unit_price if is_qty_target else None
+    computed_monetary_val = (
+        (Decimal(str(payload.target_value)) * Decimal(str(unit_price_val))).quantize(Decimal("0.01"))
+        if is_qty_target and unit_price_val is not None
+        else None
+    )
+
     target = Target(
         name=payload.name,
         name_ar=payload.name_ar,
@@ -891,6 +1006,8 @@ def create_target(
         period_start=payload.period_start,
         period_end=payload.period_end,
         target_value=payload.target_value,
+        unit_price=unit_price_val,
+        target_monetary_value=computed_monetary_val,
         status="active",
         notes=payload.notes,
         created_by_id=current_user.id,
@@ -1066,6 +1183,7 @@ def get_target_achievement(db: Session, target_id: uuid.UUID, current_user: User
     target = _get_authorized_target(db, target_id, current_user)
 
     achieved, auto_av, app_man, pend_man, pct, formula, source, filters = compute_achievement_breakdown(db, target)
+    achieved_monetary_value, monetary_achievement_pct = compute_monetary_achievement(db, target)
     remaining = max(Decimal("0.00"), Decimal(str(target.target_value)) - achieved)
 
     target_ids = [target.id]
@@ -1085,7 +1203,11 @@ def get_target_achievement(db: Session, target_id: uuid.UUID, current_user: User
         "target_id": target.id,
         "target_type": target.target_type,
         "target_value": target.target_value,
+        "unit_price": getattr(target, "unit_price", None),
+        "target_monetary_value": getattr(target, "target_monetary_value", None),
         "achieved_value": achieved,
+        "achieved_monetary_value": achieved_monetary_value,
+        "monetary_achievement_pct": monetary_achievement_pct,
         "automatic_achieved": auto_av,
         "approved_manual_achieved": app_man,
         "pending_manual_achieved": pend_man,
@@ -1348,8 +1470,8 @@ def update_target(db: Session, target_id: uuid.UUID, payload: TargetUpdate, curr
             scope_type=effective_scope_type,
             target_type=update_data.get("target_type", target.target_type),
             product_id=update_data.get("product_id", target.product_id),
-            period_start=eff_start,
-            period_end=eff_end,
+            period_start=effective_start,
+            period_end=effective_end,
             target_value=update_data.get("target_value", target.target_value),
             exclude_target_id=target.id,
         )
@@ -1367,6 +1489,12 @@ def update_target(db: Session, target_id: uuid.UUID, payload: TargetUpdate, curr
             )
         if "scope_id" in update_data:
             update_data["scope_id"] = str(parsed_uid)
+
+    if target.target_type in QUANTITY_TARGET_TYPES and ("unit_price" in update_data or "target_value" in update_data):
+        eff_qty = Decimal(str(update_data.get("target_value", target.target_value)))
+        eff_price = update_data.get("unit_price", target.unit_price)
+        if eff_price is not None:
+            update_data["target_monetary_value"] = (eff_qty * Decimal(str(eff_price))).quantize(Decimal("0.01"))
 
     for field, value in update_data.items():
         if field == "product_id" and value is not None:
@@ -1425,6 +1553,7 @@ def get_summary(db: Session, current_user: User) -> dict:
     total_approved_manual_achieved = Decimal("0")
     total_pending_manual_achieved = Decimal("0")
     by_type: Dict[str, Dict[str, Any]] = {}
+    product_groups_map: Dict[tuple, Dict[str, Any]] = {}
     target_id_set = {t.id for t in targets}
 
     for t in targets:
@@ -1439,6 +1568,8 @@ def get_summary(db: Session, current_user: User) -> dict:
             app_man = Decimal("0")
             pend_man = Decimal("0")
 
+        achieved_mon, _ = compute_monetary_achievement(db, t)
+
         total_target_value += t.target_value
         total_achieved_value += achieved
         total_automatic_achieved += auto_av
@@ -1451,15 +1582,75 @@ def get_summary(db: Session, current_user: User) -> dict:
                 "target_value": Decimal("0"),
                 "achieved_value": Decimal("0"),
                 "attainment_pct": None,
+                "target_monetary_value": None,
+                "achieved_monetary_value": None,
+                "monetary_attainment_pct": None,
             }
         by_type[t.target_type]["target_count"] += 1
         by_type[t.target_type]["target_value"] += t.target_value
         by_type[t.target_type]["achieved_value"] += achieved
+        if t.target_type in QUANTITY_TARGET_TYPES:
+            if t.target_monetary_value is not None:
+                prev_tm = by_type[t.target_type]["target_monetary_value"] or Decimal("0.00")
+                by_type[t.target_type]["target_monetary_value"] = prev_tm + Decimal(str(t.target_monetary_value))
+            if achieved_mon is not None:
+                prev_am = by_type[t.target_type]["achieved_monetary_value"] or Decimal("0.00")
+                by_type[t.target_type]["achieved_monetary_value"] = prev_am + Decimal(str(achieved_mon))
+
+        if t.product_id is not None:
+            g_key = (
+                t.scope_type,
+                t.scope_id,
+                t.period_type,
+                t.period_start,
+                t.period_end,
+            )
+            if g_key not in product_groups_map:
+                product_groups_map[g_key] = {
+                    "scope_type": t.scope_type,
+                    "scope_id": t.scope_id,
+                    "scope_name": _resolve_scope_name(db, t.scope_type, t.scope_id),
+                    "period_type": t.period_type,
+                    "period_start": t.period_start,
+                    "period_end": t.period_end,
+                    "total_computed_value": None,
+                    "total_achieved_value": None,
+                    "products": [],
+                }
+            grp = product_groups_map[g_key]
+            is_qty = t.target_type in QUANTITY_TARGET_TYPES
+            computed_val = (
+                Decimal(str(t.target_monetary_value))
+                if (is_qty and t.target_monetary_value is not None)
+                else (Decimal(str(t.target_value)) if t.target_type in ("sales_value", "collection_value") else None)
+            )
+            ach_val = (
+                achieved_mon
+                if is_qty
+                else (achieved if t.target_type in ("sales_value", "collection_value") else None)
+            )
+            if computed_val is not None:
+                grp["total_computed_value"] = (grp["total_computed_value"] or Decimal("0.00")) + computed_val
+            if ach_val is not None:
+                grp["total_achieved_value"] = (grp["total_achieved_value"] or Decimal("0.00")) + Decimal(str(ach_val))
+            grp["products"].append({
+                "target_id": t.id,
+                "product_id": t.product_id,
+                "product_name": getattr(t.product, "name", None) if t.product else None,
+                "target_type": t.target_type,
+                "units": t.target_value if is_qty else None,
+                "unit_price": getattr(t, "unit_price", None) if is_qty else None,
+                "computed_value": computed_val,
+                "achieved_units": achieved if is_qty else None,
+                "achieved_value": ach_val,
+            })
 
     # Compute attainment per type
     for tt, data in by_type.items():
         if data["target_value"] > 0:
             data["attainment_pct"] = (data["achieved_value"] / data["target_value"]) * Decimal("100")
+        if data["target_monetary_value"] and data["target_monetary_value"] > 0 and data["achieved_monetary_value"] is not None:
+            data["monetary_attainment_pct"] = (data["achieved_monetary_value"] / data["target_monetary_value"]) * Decimal("100")
 
     # Never aggregate incompatible units (e.g. EGP + visits + base units) into one overall %
     if len(by_type) == 1 and total_target_value > 0:
@@ -1490,6 +1681,7 @@ def get_summary(db: Session, current_user: User) -> dict:
         "total_pending_manual_achieved": total_pending_manual_achieved,
         "overall_attainment_pct": overall_pct,
         "by_type": by_type,
+        "product_groups": list(product_groups_map.values()),
     }
 
 

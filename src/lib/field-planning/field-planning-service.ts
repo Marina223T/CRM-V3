@@ -22,10 +22,14 @@ export interface EmployeeLeaveItem {
   start_date: string
   end_date: string
   reason?: string | null
-  status: 'active' | 'cancelled'
+  status: 'active' | 'approved' | 'pending' | 'rejected' | 'cancelled'
   created_by_id?: string | null
   created_by_name?: string | null
   created_at: string
+  decided_by_id?: string | null
+  decided_by_name?: string | null
+  decided_at?: string | null
+  decision_comment?: string | null
   cancelled_by_id?: string | null
   cancelled_at?: string | null
 }
@@ -99,12 +103,14 @@ export const fieldPlanningApi = {
     start_date?: string
     end_date?: string
     include_cancelled?: boolean
+    status?: string
   }): Promise<{ items: EmployeeLeaveItem[]; total: number }> {
     const sp = new URLSearchParams()
     if (params?.user_id) sp.set('user_id', params.user_id)
     if (params?.start_date) sp.set('start_date', params.start_date)
     if (params?.end_date) sp.set('end_date', params.end_date)
     if (params?.include_cancelled) sp.set('include_cancelled', 'true')
+    if (params?.status) sp.set('status', params.status)
     const qs = sp.toString()
     const res = await fetch(`${API_BASE}/field-planning/leaves${qs ? `?${qs}` : ''}`, {
       credentials: 'include',
@@ -114,7 +120,7 @@ export const fieldPlanningApi = {
   },
 
   async createLeave(payload: {
-    user_id: string
+    user_id?: string
     start_date: string
     end_date: string
     reason?: string
@@ -126,6 +132,28 @@ export const fieldPlanningApi = {
       body: JSON.stringify(payload),
     })
     if (!res.ok) throw new Error(await parseError(res, 'Failed to create leave'))
+    return res.json()
+  },
+
+  async approveLeave(leaveId: string, comment?: string): Promise<EmployeeLeaveItem> {
+    const res = await fetch(`${API_BASE}/field-planning/leaves/${encodeURIComponent(leaveId)}/approve`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json', ...getCsrfHeaders() },
+      body: JSON.stringify(comment ? { comment } : {}),
+    })
+    if (!res.ok) throw new Error(await parseError(res, 'Failed to approve leave'))
+    return res.json()
+  },
+
+  async rejectLeave(leaveId: string, comment?: string): Promise<EmployeeLeaveItem> {
+    const res = await fetch(`${API_BASE}/field-planning/leaves/${encodeURIComponent(leaveId)}/reject`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json', ...getCsrfHeaders() },
+      body: JSON.stringify(comment ? { comment } : {}),
+    })
+    if (!res.ok) throw new Error(await parseError(res, 'Failed to reject leave'))
     return res.json()
   },
 
@@ -160,7 +188,13 @@ export const fieldPlanningApi = {
     return res.json()
   },
 
-  async bulkSetFieldDays(items: Array<{ user_id: string; year: number; month: number; field_days: number }>): Promise<{ year: number; month: number; items: EmployeeFieldDaysItem[] }> {
+  async bulkSetFieldDays(items: Array<{ user_id: string; year: number; month: number; field_days: number }>): Promise<{
+    year: number
+    month: number
+    items: EmployeeFieldDaysItem[]
+    saved_user_ids: string[]
+    skipped: Array<{ user_id: string; user_name?: string | null; role?: string | null; reason: string }>
+  }> {
     const res = await fetch(`${API_BASE}/field-planning/field-days/bulk`, {
       method: 'PUT',
       credentials: 'include',

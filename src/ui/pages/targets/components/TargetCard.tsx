@@ -119,6 +119,21 @@ export function TargetCard({
   const end = new Date(target.period_end)
   const daysLeft = Math.ceil((end.getTime() - now.getTime()) / (1000 * 60 * 60 * 24))
 
+  const isQuantityTarget =
+    target.target_type === 'sales_quantity' ||
+    target.target_type === 'sellout_quantity' ||
+    target.target_type === 'sample_quantity'
+  const formatEGP = (v: string | null | undefined) => {
+    if (v === null || v === undefined) return '—'
+    const n = parseFloat(v)
+    if (isNaN(n)) return '—'
+    return new Intl.NumberFormat(lang === 'ar' ? 'ar-EG' : 'en-EG', {
+      style: 'currency',
+      currency: 'EGP',
+      maximumFractionDigits: 0,
+    }).format(n)
+  }
+
   return (
     <div
       style={{
@@ -257,7 +272,7 @@ export function TargetCard({
       >
         <div>
           <span style={{ color: 'var(--muted-text)', display: 'block', fontSize: '11px', marginBottom: '2px' }}>
-            {lang === 'ar' ? 'المستهدف' : 'Target'}
+            {isQuantityTarget ? (lang === 'ar' ? 'المستهدف (وحدات)' : 'Target (Units)') : (lang === 'ar' ? 'المستهدف' : 'Target')}
           </span>
           <strong style={{ color: 'var(--heading-text)', fontSize: '13px' }}>
             {formatValue(target.target_value, target.target_type, lang)}
@@ -265,14 +280,44 @@ export function TargetCard({
         </div>
         <div>
           <span style={{ color: 'var(--muted-text)', display: 'block', fontSize: '11px', marginBottom: '2px' }}>
-            {lang === 'ar' ? 'المتحقق' : 'Achieved'}
+            {isQuantityTarget ? (lang === 'ar' ? 'المتحقق (وحدات)' : 'Achieved (Units)') : (lang === 'ar' ? 'المتحقق' : 'Achieved')}
           </span>
           <strong style={{ color: barColor, fontSize: '13px' }}>
             {target.achieved_value !== null
               ? formatValue(target.achieved_value, target.target_type, lang)
               : '—'}
           </strong>
+          {isQuantityTarget && target.achievement_pct && (
+            <span style={{ marginInlineStart: '6px', fontSize: '11px', color: 'var(--muted-text)' }}>
+              ({parseFloat(target.achievement_pct).toFixed(1)}%)
+            </span>
+          )}
         </div>
+        {isQuantityTarget && (
+          <>
+            <div>
+              <span style={{ color: 'var(--muted-text)', display: 'block', fontSize: '11px', marginBottom: '2px' }}>
+                {lang === 'ar' ? 'القيمة المستهدفة (ج.م)' : 'Target Value (EGP)'}
+              </span>
+              <strong style={{ color: 'var(--heading-text)', fontSize: '13px' }}>
+                {formatEGP(target.target_monetary_value)}
+              </strong>
+            </div>
+            <div>
+              <span style={{ color: 'var(--muted-text)', display: 'block', fontSize: '11px', marginBottom: '2px' }}>
+                {lang === 'ar' ? 'القيمة المحققة (ج.م)' : 'Achieved Value (EGP)'}
+              </span>
+              <strong style={{ color: barColor, fontSize: '13px' }}>
+                {formatEGP(target.achieved_monetary_value)}
+              </strong>
+              {target.monetary_achievement_pct && (
+                <span style={{ marginInlineStart: '6px', fontSize: '11px', color: 'var(--muted-text)' }}>
+                  ({parseFloat(target.monetary_achievement_pct).toFixed(1)}%)
+                </span>
+              )}
+            </div>
+          </>
+        )}
         {(target.scope_type === 'bum' || target.scope_type === 'flm_team') && (
           <>
             <div>

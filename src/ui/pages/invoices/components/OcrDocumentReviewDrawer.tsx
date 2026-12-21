@@ -283,9 +283,6 @@ export function OcrDocumentReviewDrawer({
       setHcos(custs?.hcos || [])
       const cw = whRes?.items || []
       setCompanyWarehouses(cw)
-      if (cw.length === 1) {
-        setSelectedSourceWarehouseId((prev) => prev || cw[0].id)
-      }
       setCatalogProducts(prodRes?.items || [])
     } catch {
       // Non-fatal lookup fallback
@@ -441,7 +438,7 @@ export function OcrDocumentReviewDrawer({
           source_warehouse_id: desiredWh,
         })
       }
-      const issued = await invoiceApi.issueInvoice(doc.created_draft_invoice_id)
+      const issued = await invoiceApi.issueInvoice(doc.created_draft_invoice_id, desiredWh)
       setConfirmIssueOpen(false)
       await loadDocument(doc.id, false)
       onUpdated()
@@ -2556,20 +2553,28 @@ export function OcrDocumentReviewDrawer({
                             <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--muted-text)', display: 'block', marginBottom: '4px' }}>
                               {lang === 'ar' ? 'مخزن الصرف (Source Warehouse)' : 'Source Warehouse'}
                             </label>
-                            <select
-                              aria-label="Source Warehouse"
-                              disabled={actionLoading}
-                              value={selectedSourceWarehouseId}
-                              onChange={(e) => void handleSelectSourceWarehouse(e.target.value)}
-                              style={fieldStyle}
-                            >
-                              <option value="">{lang === 'ar' ? '— اختر المخزن —' : '— Select warehouse —'}</option>
-                              {companyWarehouses.map((w) => (
-                                <option key={w.id} value={w.id}>
-                                  {w.name} ({w.code})
-                                </option>
-                              ))}
-                            </select>
+                            {companyWarehouses.length === 0 ? (
+                              <div role="alert" style={{ fontSize: '12px', color: 'var(--rose-text, #ef4444)', padding: '6px 8px', borderRadius: '6px', background: 'rgba(239,68,68,0.08)' }}>
+                                {lang === 'ar'
+                                  ? 'لا توجد مخازن صرف نشطة مصرح بها لحسابك.'
+                                  : 'No active authorized source warehouse is available for your account.'}
+                              </div>
+                            ) : (
+                              <select
+                                aria-label="Source Warehouse"
+                                disabled={actionLoading}
+                                value={selectedSourceWarehouseId}
+                                onChange={(e) => void handleSelectSourceWarehouse(e.target.value)}
+                                style={fieldStyle}
+                              >
+                                <option value="">{lang === 'ar' ? '— اختر المخزن —' : '— Select warehouse —'}</option>
+                                {companyWarehouses.map((w) => (
+                                  <option key={w.id} value={w.id}>
+                                    {w.name} ({w.code})
+                                  </option>
+                                ))}
+                              </select>
+                            )}
                           </div>
                         )}
                       </div>

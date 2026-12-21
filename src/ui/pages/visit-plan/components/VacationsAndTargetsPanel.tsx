@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { CalendarOff, Plus, Save, Trash2, AlertTriangle, CheckCircle2, TrendingUp } from 'lucide-react'
+import { CalendarOff, Plus, Save, Trash2, AlertTriangle, CheckCircle2, TrendingUp, Check, X } from 'lucide-react'
 import { Button } from '@/ui/design-system/components/Button'
 import { useT } from '@/lib/i18n'
 import { emitDataChanged } from '@/lib/feedback/mutation-feedback'
@@ -73,13 +73,13 @@ export function VacationsAndTargetsPanel({ canManage, onNotify }: VacationsAndTa
 
   const handleCreateLeave = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!leaveUserId || !leaveStart || !leaveEnd) return
+    if ((canManage && !leaveUserId) || !leaveStart || !leaveEnd) return
     setBusy(true)
     setError(null)
     setNotice(null)
     try {
-      await fieldPlanningApi.createLeave({
-        user_id: leaveUserId,
+      const created = await fieldPlanningApi.createLeave({
+        ...(canManage ? { user_id: leaveUserId } : {}),
         start_date: leaveStart,
         end_date: leaveEnd,
         reason: leaveReason.trim() || undefined,
@@ -87,13 +87,39 @@ export function VacationsAndTargetsPanel({ canManage, onNotify }: VacationsAndTa
       setLeaveStart('')
       setLeaveEnd('')
       setLeaveReason('')
-      const msg = isAr ? 'تم تسجيل الإجازة بنجاح' : 'Employee leave recorded successfully'
+      const msg = created.status === 'pending'
+        ? (isAr ? 'تم إرسال طلب الإجازة للمدير للاعتماد' : 'Leave request submitted for manager approval')
+        : (isAr ? 'تم تسجيل الإجازة بنجاح' : 'Employee leave recorded successfully')
       setNotice(msg)
       onNotify?.(msg)
       emitDataChanged('visit-plans')
       await loadAll()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to create leave')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleDecideLeave = async (leaveId: string, decision: 'approved' | 'rejected') => {
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      if (decision === 'approved') {
+        await fieldPlanningApi.approveLeave(leaveId)
+      } else {
+        await fieldPlanningApi.rejectLeave(leaveId)
+      }
+      const msg = decision === 'approved'
+        ? (isAr ? 'تم اعتماد طلب الإجازة' : 'Leave request approved')
+        : (isAr ? 'تم رفض طلب الإجازة' : 'Leave request rejected')
+      setNotice(msg)
+      onNotify?.(msg)
+      emitDataChanged('visit-plans')
+      await loadAll()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update leave request')
     } finally {
       setBusy(false)
     }
@@ -134,7 +160,15 @@ export function VacationsAndTargetsPanel({ canManage, onNotify }: VacationsAndTa
     setError(null)
     setNotice(null)
     try {
-      await fieldPlanningApi.bulkSetFieldDays(items)
+      const res = await fieldPlanningApi.bulkSetFieldDays(items)
+      if (res.skipped && res.skipped.length > 0) {
+        const names = res.skipped.map((s) => `${s.user_name || s.user_id} (${s.reason})`).join('; ')
+        setError(
+          isAr
+            ? `تم حفظ أيام العمل للمندوبين، وتم تخطي المستخدمين غير المندوبين: ${names}`
+            : `Saved field days for reps; skipped non-rep user(s): ${names}`
+        )
+      }
       const msg = isAr ? 'تم حفظ أيام العمل الميداني للشهر' : 'Monthly field days saved'
       setNotice(msg)
       onNotify?.(msg)
@@ -336,42 +370,105 @@ export function VacationsAndTargetsPanel({ canManage, onNotify }: VacationsAndTa
           {isAr ? 'إجازات الموظفين' : 'Employee Vacations / Leave'} ({leaves.length})
         </h3>
 
-        {canManage && (
-          <form onSubmit={(e) => void handleCreateLeave(e)} style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'flex-end' }}>
+        <form onSubmit={(e) => void handleCreateLeave(e)} style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'flex-end' }}>
+          {canManage && (
             <select value={leaveUserId} onChange={(e) => setLeaveUserId(e.target.value)} required style={{ ...inputStyle, minWidth: '180px' }}>
               <option value="">{isAr ? 'اختر الموظف...' : 'Select Employee...'}</option>
               {fieldDays.map((u) => (
                 <option key={u.user_id} value={u.user_id}>{u.user_name}</option>
               ))}
             </select>
-            <input type="date" value={leaveStart} onChange={(e) => setLeaveStart(e.target.value)} required style={inputStyle} />
-            <input type="date" value={leaveEnd} onChange={(e) => setLeaveEnd(e.target.value)} required style={inputStyle} />
-            <input type="text" value={leaveReason} onChange={(e) => setLeaveReason(e.target.value)} placeholder={isAr ? 'السبب (اختياري)' : 'Reason (optional)'} style={{ ...inputStyle, flex: '1 1 160px' }} />
-            <Button type="submit" variant="primary" disabled={busy}>
-              <Plus size={14} /> {isAr ? 'إضافة إجازة' : 'Add Leave'}
-            </Button>
-          </form>
-        )}
+          )}
+          <input type="date" value={leaveStart} onChange={(e) => setLeaveStart(e.target.value)} required style={inputStyle} />
+          <input type="date" value={leaveEnd} onChange={(e) => setLeaveEnd(e.target.value)} required style={inputStyle} />
+          <input type="text" value={leaveReason} onChange={(e) => setLeaveReason(e.target.value)} placeholder={isAr ? 'السبب (اختياري)' : 'Reason (optional)'} style={{ ...inputStyle, flex: '1 1 160px' }} />
+          <Button type="submit" variant="primary" disabled={busy}>
+            <Plus size={14} /> {canManage ? (isAr ? 'إضافة إجازة' : 'Add Leave') : (isAr ? 'طلب إجازة' : 'Request Leave')}
+          </Button>
+        </form>
 
         {leaves.length === 0 ? (
           <div style={{ fontSize: '13px', color: 'var(--muted-text)' }}>
-            {isAr ? 'لا توجد إجازات مسجلة.' : 'No active leave records found.'}
+            {isAr ? 'لا توجد إجازات مسجلة.' : 'No leave records found.'}
           </div>
         ) : (
           <div style={{ display: 'grid', gap: '8px' }}>
-            {leaves.map((lv) => (
-              <div key={lv.id} style={{ padding: '10px 12px', borderRadius: '8px', border: '1px solid var(--border-soft, #e2e8f0)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-                <div style={{ fontSize: '13px' }}>
-                  <strong>{lv.user_name || lv.user_id}</strong> · {lv.start_date} → {lv.end_date}
-                  {lv.reason && <span style={{ color: 'var(--muted-text)', marginLeft: '8px' }}>({lv.reason})</span>}
+            {leaves.map((lv) => {
+              const isPending = lv.status === 'pending'
+              const isRejected = lv.status === 'rejected'
+              const isApproved = lv.status === 'approved' || lv.status === 'active'
+              const badgeStyle = isPending
+                ? { background: 'rgba(245, 158, 11, 0.14)', color: '#b45309', border: '1px dashed rgba(217, 119, 6, 0.7)' }
+                : isRejected
+                  ? { background: 'rgba(220, 38, 38, 0.1)', color: '#b91c1c', border: '1px solid rgba(220, 38, 38, 0.3)' }
+                  : isApproved
+                    ? { background: 'rgba(22, 163, 74, 0.1)', color: '#15803d', border: '1px solid rgba(22, 163, 74, 0.3)' }
+                    : { background: 'rgba(100, 116, 139, 0.12)', color: '#475569', border: '1px solid rgba(100, 116, 139, 0.3)' }
+              const statusLabel = isPending
+                ? (isAr ? 'قيد الانتظار' : 'Pending')
+                : isRejected
+                  ? (isAr ? 'مرفوض' : 'Rejected')
+                  : isApproved
+                    ? (isAr ? 'معتمد' : 'Approved')
+                    : (isAr ? 'ملغي' : 'Cancelled')
+              const canCancelRow = canManage
+                ? (isPending || isApproved)
+                : isPending
+              return (
+                <div
+                  key={lv.id}
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: '8px',
+                    border: isPending ? '1px dashed rgba(217, 119, 6, 0.65)' : '1px solid var(--border-soft, #e2e8f0)',
+                    background: isPending ? 'rgba(245, 158, 11, 0.04)' : 'transparent',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: '8px',
+                  }}
+                >
+                  <div style={{ fontSize: '13px', display: 'grid', gap: '3px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <strong>{lv.user_name || lv.user_id}</strong>
+                      <span>· {lv.start_date} → {lv.end_date}</span>
+                      <span style={{ padding: '1px 8px', borderRadius: '999px', fontSize: '11px', fontWeight: 600, ...badgeStyle }}>
+                        {statusLabel}
+                      </span>
+                    </div>
+                    {lv.reason && (
+                      <div style={{ fontSize: '12px', color: 'var(--muted-text)' }}>
+                        {isAr ? 'السبب:' : 'Reason:'} {lv.reason}
+                      </div>
+                    )}
+                    {(lv.decision_comment || lv.decided_by_name) && (isRejected || isApproved) && (
+                      <div style={{ fontSize: '12px', color: 'var(--muted-text)' }}>
+                        {lv.decided_by_name ? `${isAr ? 'بواسطة:' : 'By:'} ${lv.decided_by_name}` : ''}
+                        {lv.decision_comment ? ` · ${isAr ? 'ملاحظة:' : 'Comment:'} ${lv.decision_comment}` : ''}
+                      </div>
+                    )}
+                  </div>
+                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                    {canManage && isPending && (
+                      <>
+                        <Button variant="primary" onClick={() => void handleDecideLeave(lv.id, 'approved')} disabled={busy} style={{ background: '#16a34a' }}>
+                          <Check size={13} /> {isAr ? 'اعتماد' : 'Approve'}
+                        </Button>
+                        <Button variant="secondary" onClick={() => void handleDecideLeave(lv.id, 'rejected')} disabled={busy} style={{ color: '#b91c1c' }}>
+                          <X size={13} /> {isAr ? 'رفض' : 'Reject'}
+                        </Button>
+                      </>
+                    )}
+                    {canCancelRow && (
+                      <Button variant="secondary" onClick={() => void handleCancelLeave(lv.id)} disabled={busy}>
+                        <Trash2 size={13} /> {isAr ? 'إلغاء' : 'Cancel'}
+                      </Button>
+                    )}
+                  </div>
                 </div>
-                {canManage && (
-                  <Button variant="secondary" onClick={() => void handleCancelLeave(lv.id)} disabled={busy}>
-                    <Trash2 size={13} /> {isAr ? 'إلغاء' : 'Cancel'}
-                  </Button>
-                )}
-              </div>
-            ))}
+              )
+            })}
           </div>
         )}
       </div>

@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, status
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.orm import Session, selectinload
 
 from app.models.audit_log import AuditLog
@@ -48,14 +48,28 @@ logger = logging.getLogger("navigen.invoices")
 
 # ─── Sequence Generators ──────────────────────────────────────────────────────
 
-def _next_invoice_number(db: Session) -> str:
-    total = db.query(func.count(Invoice.id)).scalar() or 0
-    candidate = f"INV-{total + 1:04d}"
-    idx = 1
-    while db.query(Invoice.id).filter(Invoice.invoice_number == candidate).first():
-        candidate = f"INV-{total + 1 + idx:04d}"
-        idx += 1
-    return candidate
+def generate_draft_invoice_ref() -> str:
+    """Unique temporary reference for draft invoices prior to official issuance numbering."""
+    return f"DRAFT-{uuid.uuid4().hex[:12].upper()}"
+
+
+def _next_invoice_number(db: Session, year: Optional[int] = None) -> str:
+    """
+    Atomically allocate the next sequential official invoice number (INV-YYYY-NNNNNN)
+    using the database invoice_number_sequences counter row for the target year.
+    """
+    yr = year or datetime.now(timezone.utc).year
+    stmt = text(
+        """
+        INSERT INTO invoice_number_sequences (year, last_value)
+        VALUES (:yr, 1)
+        ON CONFLICT (year) DO UPDATE
+        SET last_value = invoice_number_sequences.last_value + 1
+        RETURNING last_value
+        """
+    )
+    seq_val = db.execute(stmt, {"yr": yr}).scalar_one()
+    return f"INV-{yr}-{seq_val:06d}"
 
 
 def _next_credit_note_number(db: Session) -> str:
@@ -147,7 +161,7 @@ class InvoiceService:
         return {
             "id": inv.id,
             "invoice_number": inv.invoice_number,
-            "order_number": inv.order_number or inv.invoice_number,
+            "order_number": inv.order_number,
             "supplier_id": inv.supplier_id or "NAVIGEN_PHARM",
             "supplier_name": inv.supplier_name or "Navigen Pharm",
             "supply_date": inv.supply_date or inv.issue_date,
@@ -165,6 +179,8 @@ class InvoiceService:
             "hco_name": inv.hco.name if inv.hco else None,
             "distributor_warehouse_id": inv.distributor_warehouse_id,
             "warehouse_name": inv.distributor_warehouse.name if inv.distributor_warehouse else None,
+            "source_warehouse_id": inv.source_warehouse_id,
+            "source_warehouse_name": inv.source_warehouse.name if getattr(inv, "source_warehouse", None) else None,
             "customer_name": inv.customer_name or (inv.distributor.name if inv.distributor else (inv.hco.name if inv.hco else None)),
             "previous_account_balance": inv.previous_account_balance,
             "current_account_balance": inv.current_account_balance,
@@ -370,10 +386,17 @@ class InvoiceService:
         issue_date = payload.issue_date or now.date()
         due_date = payload.due_date or (issue_date + timedelta(days=30))
 
-        inv_num = _next_invoice_number(db)
+        explicit_wh_id: Optional[uuid.UUID] = None
+        if getattr(payload, "source_warehouse_id", None) is not None:
+            wh = InvoiceService._validate_and_resolve_source_warehouse(
+                db, payload.source_warehouse_id, current_user
+            )
+            explicit_wh_id = wh.id
+
+        draft_ref = generate_draft_invoice_ref()
         invoice = Invoice(
-            invoice_number=inv_num,
-            order_number=inv_num,
+            invoice_number=draft_ref,
+            order_number=getattr(payload, "order_number", None),
             supplier_id="NAVIGEN_PHARM",
             supplier_name="Navigen Pharm",
             supply_date=issue_date,
@@ -382,6 +405,7 @@ class InvoiceService:
             customer_name=order.distributor.name if order.distributor else None,
             distributor_id=order.distributor_id,
             order_id=order.id,
+            source_warehouse_id=explicit_wh_id,
             issue_date=issue_date,
             due_date=due_date,
             currency="EGP",
@@ -394,6 +418,7 @@ class InvoiceService:
         )
         db.add(invoice)
         db.flush()
+        dispatch_wh_ids: set[uuid.UUID] = set()
 
         for line_in in payload.lines:
             order_line = (
@@ -522,7 +547,12 @@ class InvoiceService:
                     created_at=now,
                 )
                 db.add(alloc)
+                if d_line.dispatch and d_line.dispatch.source_warehouse_id:
+                    dispatch_wh_ids.add(d_line.dispatch.source_warehouse_id)
                 qty_needed -= alloc_amt
+
+        if invoice.source_warehouse_id is None and len(dispatch_wh_ids) == 1:
+            invoice.source_warehouse_id = next(iter(dispatch_wh_ids))
 
         tot_taxable = tot_subtotal - tot_discount
         tot_amount = tot_taxable + tot_tax
@@ -607,6 +637,16 @@ class InvoiceService:
         if payload.supply_date is not None and payload.issue_date is None:
             inv.issue_date = payload.supply_date
 
+        if getattr(payload, "source_warehouse_id", None) is not None:
+            wh = InvoiceService._validate_and_resolve_source_warehouse(
+                db, payload.source_warehouse_id, current_user
+            )
+            inv.source_warehouse_id = wh.id
+            if inv.source_ocr_document_id is not None:
+                doc = db.query(InvoiceDocument).filter(InvoiceDocument.id == inv.source_ocr_document_id).first()
+                if doc is not None:
+                    doc.source_warehouse_id = wh.id
+
         inv.updated_at = datetime.now(timezone.utc)
         log_action(
             db=db,
@@ -626,11 +666,44 @@ class InvoiceService:
     # ── 3. Issue Invoice ──────────────────────────────────────────────────────
 
     @staticmethod
+    def _validate_and_resolve_source_warehouse(
+        db: Session,
+        source_wh_id: Optional[uuid.UUID],
+        current_user: User,
+    ):
+        from app.models.warehouse import Warehouse
+        from app.services.inventory_service import WarehouseService
+
+        if source_wh_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Cannot post sales invoice: explicit source_warehouse_id is required for stock deduction.",
+            )
+        active_wh = (
+            db.query(Warehouse)
+            .filter(Warehouse.id == source_wh_id, Warehouse.is_active.is_(True))
+            .first()
+        )
+        if not active_wh:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Cannot post sales invoice: selected source warehouse is missing or inactive.",
+            )
+        accessible_wh = WarehouseService.get_accessible_warehouse_ids(db, current_user)
+        if accessible_wh is not None and source_wh_id not in accessible_wh:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You are not authorized to deduct stock from the selected warehouse.",
+            )
+        return active_wh
+
+    @staticmethod
     def issue_invoice(
         db: Session,
         invoice_id: uuid.UUID,
         current_user: User,
         commit: bool = True,
+        source_warehouse_id: Optional[uuid.UUID] = None,
     ) -> Dict[str, Any]:
         """
         Transition invoice from 'draft' to 'issued'.
@@ -703,8 +776,18 @@ class InvoiceService:
                 direction = (doc.direction or "sale").lower().strip()
                 now_ocr = datetime.now(timezone.utc)
                 if direction == "sale":
+                    effective_wh_id = source_warehouse_id or inv.source_warehouse_id or doc.source_warehouse_id
+                    wh = InvoiceService._validate_and_resolve_source_warehouse(
+                        db, effective_wh_id, current_user
+                    )
+                    inv.source_warehouse_id = wh.id
+                    doc.source_warehouse_id = wh.id
                     DocumentIntakeService._post_sale_document(
-                        db, doc, list(doc.lines or []), current_user
+                        db,
+                        doc,
+                        list(doc.lines or []),
+                        current_user,
+                        source_warehouse_id=wh.id,
                     )
                 elif direction == "purchase":
                     DocumentIntakeService._sync_linked_draft_invoice(db, doc, lock=True)
@@ -757,6 +840,9 @@ class InvoiceService:
                     )
 
         now = datetime.now(timezone.utc)
+        if not inv.invoice_number or inv.invoice_number.startswith("DRAFT-") or inv.invoice_number.startswith("INV-OCR-"):
+            issue_yr = inv.issue_date.year if inv.issue_date else now.year
+            inv.invoice_number = _next_invoice_number(db, year=issue_yr)
         inv.status = "issued"
         inv.issued_by_id = current_user.id
         inv.issued_at = now

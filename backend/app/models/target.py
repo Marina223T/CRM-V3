@@ -64,6 +64,8 @@ class Target(Base):
 
     # The numeric target value (units depend on target_type)
     target_value = Column(Numeric(18, 4), nullable=False)
+    unit_price = Column(Numeric(14, 4), nullable=True)
+    target_monetary_value = Column(Numeric(18, 2), nullable=True)
     parent_target_id = Column(
         UUID(as_uuid=True),
         ForeignKey("targets.id", ondelete="SET NULL"),

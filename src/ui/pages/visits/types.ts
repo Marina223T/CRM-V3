@@ -49,4 +49,8 @@ export interface VisitRecord {
   presentationImageId?: string
   presentationImageName?: string
   gpsCapturedAt?: string
+  capOverrideById?: string
+  capOverrideByName?: string
+  capOverrideAt?: string
+  capOverrideReason?: string
 }

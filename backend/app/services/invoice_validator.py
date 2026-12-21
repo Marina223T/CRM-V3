@@ -357,15 +357,15 @@ def validate_invoice(
 
     rec = totals_reconcile(data)
     if rec.get("refused_reason") == "critical_field_out_of_range":
-        errors.append("summary totals refused: critical numeric field out of range")
+        warnings.append("summary totals refused: critical numeric field out of range")
     elif rec["checked"]:
         if not rec["ok"]:
-            errors.append(
+            warnings.append(
                 f"grand total {data.total_amount} does not match lines "
                 f"(closest recipe: {rec['recipe']} = off by {rec['gap']})"
             )
         for unused in rec.get("unused_nonzero") or []:
-            errors.append(f"header {unused} is non-zero but not used to reconcile grand total")
+            warnings.append(f"header {unused} is non-zero but not used to reconcile grand total")
     elif data.total_amount is not None and data.lines:
         warnings.append("could not reconcile grand total (some lines have no total)")
 
@@ -376,7 +376,7 @@ def validate_invoice(
         if any(t is not None and t != 0 for t in line_taxes):
             sum_ltax = sum((t or ZERO for t in line_taxes), ZERO)
             if abs(sum_ltax - htax) > _invoice_tolerance(max(htax, sum_ltax, Decimal("1.00"))):
-                errors.append(f"header tax_amount ({htax}) != sum of line taxes ({sum_ltax})")
+                warnings.append(f"header tax_amount ({htax}) != sum of line taxes ({sum_ltax})")
 
     sub = _d(data.subtotal)
     if sub is not None and data.lines:

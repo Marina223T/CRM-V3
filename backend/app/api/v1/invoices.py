@@ -2,7 +2,7 @@ import uuid
 from datetime import date, datetime, timezone
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status, Body
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, get_db
@@ -16,6 +16,7 @@ from app.schemas.invoice import (
     InvoiceAgingSummary,
     InvoiceDraftCreate,
     InvoiceDraftUpdate,
+    InvoiceIssueRequest,
     InvoiceListResponse,
     InvoiceResponse,
     InvoiceSummaryKPIs,
@@ -327,10 +328,16 @@ def update_draft_invoice(
 )
 def issue_invoice(
     invoice_id: uuid.UUID,
+    payload: Optional[InvoiceIssueRequest] = Body(None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    return InvoiceService.issue_invoice(db=db, invoice_id=invoice_id, current_user=current_user)
+    return InvoiceService.issue_invoice(
+        db=db,
+        invoice_id=invoice_id,
+        current_user=current_user,
+        source_warehouse_id=payload.source_warehouse_id if payload else None,
+    )
 
 
 @router.post(

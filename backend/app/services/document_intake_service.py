@@ -46,7 +46,7 @@ from app.schemas.invoice import InvoiceVoidRequest
 from app.services.audit_service import log_action
 from app.services.document_validation_service import DocumentValidationService
 from app.services.inventory_service import InventoryService
-from app.services.invoice_service import InvoiceService, _next_invoice_number
+from app.services.invoice_service import InvoiceService, generate_draft_invoice_ref
 from app.services.ocr_engine import ExtractedInvoiceData, OCREngine
 
 logger = logging.getLogger("navigen.document_intake")
@@ -1215,6 +1215,7 @@ class DocumentIntakeService:
         doc: InvoiceDocument,
         lines: List[InvoiceDocumentLine],
         reviewer: User,
+        source_warehouse_id: Optional[uuid.UUID] = None,
     ) -> None:
         """
         Atomically posts a sales invoice on approval inside the caller's transaction:
@@ -1226,24 +1227,14 @@ class DocumentIntakeService:
         now = datetime.now(timezone.utc)
         posting_key = f"OCR-POST-{doc.id}-{uuid.uuid4().hex[:8]}"
 
-        source_wh_id = doc.source_warehouse_id
-        if source_wh_id is None:
+        source_wh_id = source_warehouse_id or doc.source_warehouse_id
+        try:
+            active_wh = InvoiceService._validate_and_resolve_source_warehouse(db, source_wh_id, reviewer)
+        except HTTPException:
             db.rollback()
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Cannot post sales invoice: explicit source_warehouse_id is required for stock deduction.",
-            )
-        active_wh = (
-            db.query(Warehouse)
-            .filter(Warehouse.id == source_wh_id, Warehouse.is_active.is_(True))
-            .first()
-        )
-        if not active_wh:
-            db.rollback()
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Cannot post sales invoice: selected source warehouse is missing or inactive.",
-            )
+            raise
+        source_wh_id = active_wh.id
+        doc.source_warehouse_id = source_wh_id
 
         failing_lines: List[str] = []
         resolved_issues: List[Tuple[InvoiceDocumentLine, Optional[uuid.UUID]]] = []
@@ -1331,7 +1322,7 @@ class DocumentIntakeService:
 
         if inv is None:
             order_num = doc.order_number or doc.extracted_invoice_number
-            inv_number = _next_invoice_number(db)
+            inv_number = generate_draft_invoice_ref()
             supply_dt = doc.supply_date or doc.extracted_invoice_date
             total_amt = Decimal(str(doc.total_amount)).quantize(Decimal("0.01"))
             subtotal_amt = Decimal(str(doc.subtotal)).quantize(Decimal("0.01")) if doc.subtotal is not None else total_amt
@@ -1351,6 +1342,7 @@ class DocumentIntakeService:
                 distributor_id=inv_dist_id,
                 hco_id=inv_hco_id,
                 distributor_warehouse_id=doc.distributor_warehouse_id,
+                source_warehouse_id=source_wh_id,
                 customer_name=doc.customer_name,
                 previous_account_balance=doc.previous_account_balance,
                 current_account_balance=doc.current_account_balance,
@@ -1715,13 +1707,9 @@ class DocumentIntakeService:
                     detail="Selected HCO account does not exist or is inactive.",
                 )
         if updates.get("source_warehouse_id"):
+            from app.services.invoice_service import InvoiceService
             src_wh_uuid = cls._coerce_uuid(updates["source_warehouse_id"])
-            src_wh = db.query(Warehouse).filter(Warehouse.id == src_wh_uuid).first()
-            if not src_wh or not getattr(src_wh, "is_active", True):
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail="Selected source warehouse does not exist or is inactive.",
-                )
+            InvoiceService._validate_and_resolve_source_warehouse(db, src_wh_uuid, reviewer)
 
         for field_name in header_fields:
             if field_name in updates:
@@ -2242,10 +2230,12 @@ class DocumentIntakeService:
                     detail=f"An active invoice ({dup_inv.invoice_number}) already exists for order number '{order_num}'.",
                 )
 
-        # Resolve unique invoice_number while keeping canonical order_number intact
-        inv_number = (order_num[:50] if order_num else None) or f"INV-OCR-{str(uuid.uuid4())[:8].upper()}"
-        if db.query(Invoice).filter(Invoice.invoice_number == inv_number).first():
-            inv_number = f"INV-OCR-{str(doc.id)[:8].upper()}"
+        if doc.source_warehouse_id is not None:
+            from app.services.invoice_service import InvoiceService
+            InvoiceService._validate_and_resolve_source_warehouse(db, doc.source_warehouse_id, reviewer)
+
+        # Assign a unique temporary draft reference; official sequential INV-YYYY-NNNNNN is generated on issuance
+        inv_number = generate_draft_invoice_ref()
 
         supply_dt = doc.supply_date or doc.extracted_invoice_date
         total_amt = doc.total_amount or Decimal("0.00")
@@ -2266,6 +2256,7 @@ class DocumentIntakeService:
             distributor_id=effective_dist_id,
             hco_id=None if effective_dist_id else effective_hco_id,
             distributor_warehouse_id=effective_wh_id,
+            source_warehouse_id=doc.source_warehouse_id,
             customer_name=doc.customer_name or (dist.name if dist else (hco_obj.name if hco_obj else None)),
             previous_account_balance=doc.previous_account_balance,
             current_account_balance=doc.current_account_balance,
@@ -2385,6 +2376,7 @@ class DocumentIntakeService:
         inv.distributor_id = inv_dist_id
         inv.hco_id = inv_hco_id
         inv.distributor_warehouse_id = doc.distributor_warehouse_id
+        inv.source_warehouse_id = doc.source_warehouse_id
         inv.customer_name = doc.customer_name
         inv.previous_account_balance = doc.previous_account_balance
         inv.current_account_balance = doc.current_account_balance
@@ -2493,12 +2485,7 @@ class DocumentIntakeService:
             db.flush()
             db.refresh(doc)
 
-        order_num = (doc.order_number or doc.extracted_invoice_number or "").strip()
-        if not order_num:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Order number (رقم الطلب) is required before confirming the invoice.",
-            )
+        order_num = (doc.order_number or doc.extracted_invoice_number or "").strip() or None
 
         cls._validate_counterparty_for_approval(db, doc)
 
@@ -2525,19 +2512,6 @@ class DocumentIntakeService:
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Line #{ln.line_number}: line total is missing or negative.",
                 )
-            gross_ln = (Decimal(str(ln.quantity)) * Decimal(str(ln.unit_price))).quantize(Decimal("0.01"))
-            disc_ln = Decimal(str(ln.discount)).quantize(Decimal("0.01")) if ln.discount is not None else Decimal("0.00")
-            tax_ln = Decimal(str(ln.tax_amount)).quantize(Decimal("0.01")) if ln.tax_amount is not None else Decimal("0.00")
-            expected_ln = max(Decimal("0.00"), (gross_ln - disc_ln + tax_ln).quantize(Decimal("0.01")))
-            actual_ln = Decimal(str(ln.line_total)).quantize(Decimal("0.01"))
-            if abs(expected_ln - actual_ln) >= Decimal("0.05"):
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=(
-                        f"Line #{ln.line_number}: line total ({actual_ln}) does not reconcile with "
-                        f"qty*price - discount + tax ({expected_ln})."
-                    ),
-                )
 
         if doc.total_amount is None or Decimal(str(doc.total_amount)) <= Decimal("0"):
             raise HTTPException(
@@ -2549,31 +2523,9 @@ class DocumentIntakeService:
             ((Decimal(str(ln.quantity)) * Decimal(str(ln.unit_price))).quantize(Decimal("0.01")) for ln in lines),
             Decimal("0.00"),
         ).quantize(Decimal("0.01"))
-        sum_lines = sum(
-            (Decimal(str(ln.line_total)).quantize(Decimal("0.01")) for ln in lines),
-            Decimal("0.00"),
-        ).quantize(Decimal("0.01"))
         discount_hdr = Decimal(str(doc.discount_total)).quantize(Decimal("0.01")) if doc.discount_total is not None else Decimal("0.00")
         tax_hdr = Decimal(str(doc.tax_amount)).quantize(Decimal("0.01")) if doc.tax_amount is not None else Decimal("0.00")
         invoice_total = Decimal(str(doc.total_amount)).quantize(Decimal("0.01"))
-
-        if doc.subtotal is not None:
-            printed_sub = Decimal(str(doc.subtotal)).quantize(Decimal("0.01"))
-            if abs(sum_gross - printed_sub) >= Decimal("0.05"):
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"Subtotal reconciliation failed: sum of qty*price ({sum_gross}) != subtotal ({printed_sub}).",
-                )
-            expected_grand = (printed_sub - discount_hdr + tax_hdr).quantize(Decimal("0.01"))
-        else:
-            has_line_disc = abs(sum_gross - sum_lines) >= Decimal("0.01")
-            expected_grand = (sum_lines + tax_hdr).quantize(Decimal("0.01")) if has_line_disc else (sum_lines - discount_hdr + tax_hdr).quantize(Decimal("0.01"))
-
-        if abs(expected_grand - invoice_total) >= Decimal("0.05"):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Grand total reconciliation failed: expected {expected_grand} != {invoice_total}.",
-            )
 
         effective_wh_id = doc.distributor_warehouse_id
         effective_dist_id = doc.distributor_id
@@ -2588,20 +2540,21 @@ class DocumentIntakeService:
             if effective_dist_id
             else Invoice.hco_id == effective_hco_id
         )
-        dup_inv = (
-            db.query(Invoice)
-            .filter(
-                acct_filter,
-                or_(Invoice.order_number == order_num, Invoice.invoice_number == order_num),
-                Invoice.status != "voided",
+        if order_num:
+            dup_inv = (
+                db.query(Invoice)
+                .filter(
+                    acct_filter,
+                    or_(Invoice.order_number == order_num, Invoice.invoice_number == order_num),
+                    Invoice.status != "voided",
+                )
+                .first()
             )
-            .first()
-        )
-        if dup_inv:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"An active invoice ({dup_inv.invoice_number}) already exists for order number '{order_num}'.",
-            )
+            if dup_inv:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"An active invoice ({dup_inv.invoice_number}) already exists for order number '{order_num}'.",
+                )
 
         dist = db.query(Distributor).filter(Distributor.id == effective_dist_id).first() if effective_dist_id else None
         hco_obj = db.query(HCO).filter(HCO.id == effective_hco_id).first() if effective_hco_id else None
@@ -2612,9 +2565,7 @@ class DocumentIntakeService:
             or doc.buyer_name
         )
 
-        inv_number = order_num[:50]
-        if db.query(Invoice).filter(Invoice.invoice_number == inv_number).first():
-            inv_number = f"INV-OCR-{str(doc.id)[:8].upper()}"
+        inv_number = generate_draft_invoice_ref()
 
         supply_dt = doc.supply_date or doc.extracted_invoice_date
         subtotal_amt = doc.subtotal if doc.subtotal is not None else sum_gross
@@ -2632,6 +2583,7 @@ class DocumentIntakeService:
             distributor_id=effective_dist_id,
             hco_id=None if effective_dist_id else effective_hco_id,
             distributor_warehouse_id=effective_wh_id,
+            source_warehouse_id=doc.source_warehouse_id,
             customer_name=resolved_cust_name,
             previous_account_balance=doc.previous_account_balance,
             current_account_balance=doc.current_account_balance,

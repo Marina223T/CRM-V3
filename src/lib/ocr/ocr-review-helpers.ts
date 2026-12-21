@@ -323,6 +323,21 @@ export function getLineItemValidationErrors(
   return issues
 }
 
+export function isReconciliationOrOptionalOrderMessage(msg: string): boolean {
+  const low = (msg || '').toLowerCase()
+  return (
+    low.includes('closest recipe') ||
+    low.includes('does not match lines') ||
+    low.includes('does not match invoice total') ||
+    low.includes('reconciliation discrepancy') ||
+    low.includes('subtotal discrepancy') ||
+    low.includes('net lines discrepancy') ||
+    low.includes('header tax_amount') ||
+    low.includes('not used to reconcile grand total') ||
+    (low.includes('order number') && (low.includes('not detected') || low.includes('required')))
+  )
+}
+
 export function validateConfirmInvoiceModal(params: {
   isAuthorized: boolean
   ocrDocumentId: string | null
@@ -341,9 +356,6 @@ export function validateConfirmInvoiceModal(params: {
   if (!params.ocrDocumentId) {
     blockers.push('Missing OCR document identifier.')
   }
-  if (!params.orderNumber.trim()) {
-    blockers.push('Order number (رقم الطلب) is required.')
-  }
   if (!params.hasAccount) {
     blockers.push('Please select a valid Customer / Distributor account (required for invoicing and Cash-In).')
   }
@@ -353,10 +365,8 @@ export function validateConfirmInvoiceModal(params: {
   if (params.hasIncompleteLines) {
     blockers.push('Cannot confirm while line items have missing quantity, unit price, or total.')
   }
-  for (const issue of params.lineIssues) {
-    blockers.push(issue.message)
-  }
   for (const err of params.liveValidationErrors) {
+    if (isReconciliationOrOptionalOrderMessage(err)) continue
     if (!blockers.includes(err)) {
       blockers.push(err)
     }

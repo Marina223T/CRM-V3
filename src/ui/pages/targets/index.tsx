@@ -286,34 +286,66 @@ export default function TargetsPage({ role = 'admin' }: TargetsPageProps) {
           sub={lang === 'ar' ? `${summary?.active_targets ?? 0} نشط` : `${summary?.active_targets ?? 0} active`}
           color="var(--sky, #0284c7)"
         />
-        <KpiCard
-          icon={<Banknote size={16} />}
-          label={lang === 'ar' ? 'إجمالي قيمة المستهدفات' : 'Total Target Value'}
-          value={summaryLoading ? '…' : formatEGP(summary?.total_target_value)}
-          color="var(--purple-text, #7c3aed)"
-        />
-        <KpiCard
-          icon={<TrendingUp size={16} />}
-          label={lang === 'ar' ? 'القيمة المتحققة' : 'Total Achieved'}
-          value={summaryLoading ? '…' : formatEGP(summary?.total_achieved_value)}
-          sub={
-            summary
-              ? lang === 'ar'
-                ? `فواتير: ${formatEGP(summary.total_automatic_achieved)} · يدوي: ${formatEGP(summary.total_approved_manual_achieved)}`
-                : `Invoices: ${formatEGP(summary.total_automatic_achieved)} · Manual: ${formatEGP(summary.total_approved_manual_achieved)}`
-              : undefined
-          }
-          color="var(--green-text, #10b981)"
-        />
+        {summary && Object.entries(summary.by_type || {}).length > 0 ? (
+          Object.entries(summary.by_type).map(([tt, data]) => {
+            if (!data) return null
+            const isMoney = tt === 'sales_value' || tt === 'collection_value'
+            const isQty = tt === 'sales_quantity' || tt === 'sellout_quantity' || tt === 'sample_quantity'
+            const typeLabels: Record<string, { en: string; ar: string }> = {
+              sales_value: { en: 'Sales Value', ar: 'قيمة المبيعات' },
+              collection_value: { en: 'Collection Value', ar: 'قيمة التحصيل' },
+              sales_quantity: { en: 'Sales Quantity', ar: 'كمية المبيعات' },
+              sellout_quantity: { en: 'Sell-out Quantity', ar: 'كمية البيع للعملاء' },
+              sample_quantity: { en: 'Sample Quantity', ar: 'كمية العينات' },
+              visit_count: { en: 'Doctor Visits', ar: 'زيارات الأطباء' },
+            }
+            const lbl = typeLabels[tt] ? (lang === 'ar' ? typeLabels[tt].ar : typeLabels[tt].en) : tt
+            const fmtPrimary = (v: string | null | undefined) => {
+              if (isMoney) return formatEGP(v)
+              const n = parseFloat(v || '0')
+              if (tt === 'visit_count') return `${Math.round(n).toLocaleString()} ${lang === 'ar' ? 'زيارة' : 'visits'}`
+              return `${Math.round(n).toLocaleString()} ${lang === 'ar' ? 'وحدة' : 'units'}`
+            }
+            const pctStr = data.attainment_pct ? `${parseFloat(data.attainment_pct).toFixed(1)}%` : '—'
+            const subParts = [
+              `${lang === 'ar' ? 'المتحقق:' : 'Achieved:'} ${fmtPrimary(data.achieved_value)} (${pctStr})`,
+            ]
+            if (isQty && data.target_monetary_value) {
+              subParts.push(`${lang === 'ar' ? 'القيمة:' : 'Value:'} ${formatEGP(data.target_monetary_value)}`)
+            }
+            return (
+              <KpiCard
+                key={tt}
+                icon={isMoney ? <Banknote size={16} /> : <TrendingUp size={16} />}
+                label={`${lbl} (${data.target_count})`}
+                value={summaryLoading ? '…' : fmtPrimary(data.target_value)}
+                sub={subParts.join(' · ')}
+                color={tt === 'collection_value' ? 'var(--green-text, #10b981)' : 'var(--purple-text, #7c3aed)'}
+              />
+            )
+          })
+        ) : (
+          <KpiCard
+            icon={<Banknote size={16} />}
+            label={lang === 'ar' ? 'إجمالي قيمة المستهدفات' : 'Total Target Value'}
+            value={summaryLoading ? '…' : formatEGP(summary?.total_target_value)}
+            color="var(--purple-text, #7c3aed)"
+          />
+        )}
         <KpiCard
           icon={<Award size={16} />}
-          label={lang === 'ar' ? 'نسبة الإنجاز' : 'Overall Attainment'}
+          label={lang === 'ar' ? 'نسبة الإنجاز الإجمالية' : 'Overall Attainment'}
           value={
             summaryLoading
               ? '…'
               : summary?.overall_attainment_pct
                 ? `${parseFloat(summary.overall_attainment_pct).toFixed(1)}%`
                 : '—'
+          }
+          sub={
+            !summaryLoading && !summary?.overall_attainment_pct && Object.keys(summary?.by_type || {}).length > 1
+              ? (lang === 'ar' ? 'غير متاح لأنواع مختلطة' : 'Not available for mixed types')
+              : undefined
           }
           color={
             summary?.overall_attainment_pct && parseFloat(summary.overall_attainment_pct) >= 100
@@ -322,6 +354,72 @@ export default function TargetsPage({ role = 'admin' }: TargetsPageProps) {
           }
         />
       </div>
+
+      {/* ── Product Targets Summary (Same Period & Scope) */}
+      {summary?.product_groups && summary.product_groups.length > 0 && (
+        <div
+          style={{
+            padding: '14px 16px',
+            borderRadius: '14px',
+            border: '1px solid var(--border-subtle, #e2e8f0)',
+            background: 'var(--card-bg, #fff)',
+            display: 'grid',
+            gap: '12px',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+            <strong style={{ fontSize: '14px', color: 'var(--heading-text)' }}>
+              {lang === 'ar' ? 'إجمالي مستهدفات المنتجات (نفس الفترة والنطاق)' : 'Product Targets Summary (Same Period & Scope)'}
+            </strong>
+          </div>
+          {summary.product_groups.map((grp, gIdx) => (
+            <div key={`${grp.scope_type}-${grp.scope_id || 'all'}-${gIdx}`} style={{ display: 'grid', gap: '8px', padding: '10px 12px', borderRadius: '10px', background: 'var(--input-bg, #f8fafc)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', fontSize: '13px' }}>
+                <span>
+                  <strong>{grp.scope_name || grp.scope_type}</strong> · {grp.period_start.slice(0, 10)} → {grp.period_end.slice(0, 10)}
+                </span>
+                <span>
+                  {lang === 'ar' ? 'إجمالي القيمة المحسوبة:' : 'Total Computed Value:'}{' '}
+                  <strong style={{ color: 'var(--purple-text, #7c3aed)' }}>
+                    {grp.total_computed_value ? formatEGP(grp.total_computed_value) : '—'}
+                  </strong>
+                  {grp.total_achieved_value != null && (
+                    <span style={{ marginInlineStart: '12px', color: 'var(--green-text, #10b981)' }}>
+                      {lang === 'ar' ? 'المتحقق:' : 'Achieved:'} <strong>{formatEGP(grp.total_achieved_value)}</strong>
+                    </span>
+                  )}
+                </span>
+              </div>
+              <div style={{ overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12.5px' }}>
+                  <thead>
+                    <tr style={{ textAlign: 'start', borderBottom: '1px solid var(--border-subtle, #e2e8f0)', color: 'var(--muted-text)' }}>
+                      <th style={{ padding: '6px 8px' }}>{lang === 'ar' ? 'المنتج' : 'Product'}</th>
+                      <th style={{ padding: '6px 8px' }}>{lang === 'ar' ? 'الوحدات' : 'Units'}</th>
+                      <th style={{ padding: '6px 8px' }}>{lang === 'ar' ? 'سعر الوحدة' : 'Unit Price'}</th>
+                      <th style={{ padding: '6px 8px' }}>{lang === 'ar' ? 'القيمة المحسوبة' : 'Computed Value'}</th>
+                      <th style={{ padding: '6px 8px' }}>{lang === 'ar' ? 'الوحدات المحققة' : 'Achieved Units'}</th>
+                      <th style={{ padding: '6px 8px' }}>{lang === 'ar' ? 'القيمة المحققة' : 'Achieved Value'}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {grp.products.map((p) => (
+                      <tr key={p.target_id} style={{ borderBottom: '1px solid var(--border-subtle, #f1f5f9)' }}>
+                        <td style={{ padding: '6px 8px', fontWeight: 600 }}>{p.product_name || p.product_id}</td>
+                        <td style={{ padding: '6px 8px' }}>{p.units != null ? Number(p.units).toLocaleString() : '—'}</td>
+                        <td style={{ padding: '6px 8px' }}>{p.unit_price != null ? formatEGP(p.unit_price) : '—'}</td>
+                        <td style={{ padding: '6px 8px', fontWeight: 600 }}>{p.computed_value != null ? formatEGP(p.computed_value) : '—'}</td>
+                        <td style={{ padding: '6px 8px' }}>{p.achieved_units != null ? Number(p.achieved_units).toLocaleString() : '—'}</td>
+                        <td style={{ padding: '6px 8px' }}>{p.achieved_value != null ? formatEGP(p.achieved_value) : '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* ── Pending Achievement Approvals Inbox */}
       {canApproveManual && (

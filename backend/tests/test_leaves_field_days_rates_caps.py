@@ -115,23 +115,23 @@ def test_leave_creation_role_scoping_and_daily_report_exclusion(monkeypatch):
             )
         assert exc_scope.value.status_code == 403
 
-        # Rep cannot create leave for another rep (or self via manager endpoint)
+        # Rep cannot create leave for another user
         with pytest.raises(HTTPException) as exc_rep:
             field_planning_service.create_leave(
                 db,
-                EmployeeLeaveCreate(user_id=rep.id, start_date=now_cairo.date(), end_date=now_cairo.date(), reason="Self"),
+                EmployeeLeaveCreate(user_id=other_flm.id, start_date=now_cairo.date(), end_date=now_cairo.date(), reason="Other"),
                 rep,
             )
         assert exc_rep.value.status_code == 403
 
-        # In-scope FLM creates leave for rep on today (2026-12-21)
+        # In-scope FLM creates leave for rep on today (2026-12-21) -> immediately approved
         lv = field_planning_service.create_leave(
             db,
             EmployeeLeaveCreate(user_id=rep.id, start_date=now_cairo.date(), end_date=now_cairo.date(), reason="Annual"),
             flm,
         )
         db.commit()
-        assert lv.status == "active"
+        assert lv.status == "approved"
 
         # Rep can see their own leave
         rep_leaves = field_planning_service.list_leaves(db, rep)
@@ -429,4 +429,216 @@ def test_rate_not_configured_returns_null_and_excluded_from_team_totals(monkeypa
         if prev_company_rate is not None:
             field_planning_service.set_company_visit_rate(db, prev_company_rate, admin)
         _cleanup(db, [rep_unconfigured.id, rep_override.id, flm.id, admin.id])
+        db.close()
+
+
+def test_rep_leave_request_approval_rejection_cancel_and_audit(monkeypatch):
+    """
+    - Rep creates pending leave -> visits stay allowed & field days unchanged
+    - Rep cannot approve/reject own leave; out-of-scope manager cannot decide
+    - In-scope manager approves -> blocks visits, reduces effective field days, records audit
+    - Rejection changes nothing and records decision comment & audit
+    - Rep can cancel while pending, not after approval
+    """
+    db = SessionLocal()
+    cairo_tz = ZoneInfo("Africa/Cairo")
+    created_utc = datetime(2026, 12, 1, 8, 0, 0, tzinfo=cairo_tz).astimezone(ZoneInfo("UTC"))
+    leave_day = date(2026, 12, 22)  # Tuesday (working day)
+    reject_day = date(2026, 12, 23)  # Wednesday (working day)
+    cancel_day = date(2026, 12, 24)  # Thursday (working day)
+
+    admin = _mk_user(db, "admin", created_utc)
+    flm = _mk_user(db, "first_line_manager", created_utc)
+    other_flm = _mk_user(db, "first_line_manager", created_utc)
+    rep = _mk_user(db, "rep", created_utc, manager_id=flm.id)
+    hcp = HCP(full_name=f"Dr Leave Approval {uuid.uuid4().hex[:6]}", assigned_rep_id=rep.id, is_active=True)
+    db.add(hcp)
+    db.commit()
+    db.refresh(hcp)
+
+    try:
+        cfg = _setup_bp(db)
+        monkeypatch.setattr(daily_report_service, "get_local_now", lambda db_arg: (datetime(2026, 12, 21, 10, 0, tzinfo=cairo_tz), cfg))
+
+        # Enter 20 field days for Dec 2026
+        field_planning_service.set_field_days(
+            db, FieldDaysSetItem(user_id=rep.id, year=2026, month=12, field_days=20), flm
+        )
+        db.commit()
+
+        # 1. Rep creates a pending leave request for themselves
+        req_lv = field_planning_service.create_leave(
+            db,
+            EmployeeLeaveCreate(user_id=None, start_date=leave_day, end_date=leave_day, reason="Personal"),
+            rep,
+        )
+        db.commit()
+        assert req_lv.status == "pending"
+        assert req_lv.decided_by_id is None
+
+        # While pending: visit creation is STILL allowed & effective field days unchanged
+        v_pending = VisitService.create_visit(
+            db,
+            VisitCreate(
+                rep_id=rep.id,
+                hcp_id=hcp.id,
+                visit_type="unplanned",
+                planned_date=datetime(2026, 12, 22, 11, 0, tzinfo=cairo_tz),
+            ),
+            rep,
+        )
+        assert v_pending is not None
+        fd_while_pending = field_planning_service.get_field_days_summary(db, rep, 2026, 12, user_id=rep.id)[0]
+        assert fd_while_pending["leave_days"] == 0
+        assert fd_while_pending["effective_field_days"] == 20
+
+        # 2. Rep cannot approve or reject their own request
+        with pytest.raises(HTTPException) as exc_self_app:
+            field_planning_service.decide_leave(db, req_lv.id, rep, decision="approved", comment="Self")
+        assert exc_self_app.value.status_code == 403
+
+        # 3. Out-of-scope manager cannot decide
+        with pytest.raises(HTTPException) as exc_other_mgr:
+            field_planning_service.decide_leave(db, req_lv.id, other_flm, decision="approved", comment="No scope")
+        assert exc_other_mgr.value.status_code == 403
+
+        # 4. In-scope FLM approves with comment -> blocks visits & reduces effective field days
+        approved_lv = field_planning_service.decide_leave(
+            db, req_lv.id, flm, decision="approved", comment="Enjoy your day off"
+        )
+        db.commit()
+        assert approved_lv.status == "approved"
+        assert approved_lv.decided_by_id == flm.id
+        assert approved_lv.decided_at is not None
+        assert approved_lv.decision_comment == "Enjoy your day off"
+
+        with pytest.raises(HTTPException) as exc_blocked:
+            VisitService.create_visit(
+                db,
+                VisitCreate(
+                    rep_id=rep.id,
+                    hcp_id=hcp.id,
+                    visit_type="unplanned",
+                    planned_date=datetime(2026, 12, 22, 14, 0, tzinfo=cairo_tz),
+                ),
+                rep,
+            )
+        assert exc_blocked.value.status_code == 400
+        assert rep.full_name in exc_blocked.value.detail
+
+        fd_after_approve = field_planning_service.get_field_days_summary(db, rep, 2026, 12, user_id=rep.id)[0]
+        assert fd_after_approve["leave_days"] == 1
+        assert fd_after_approve["effective_field_days"] == 19
+
+        # Rep cannot cancel an already-approved leave
+        with pytest.raises(HTTPException) as exc_cancel_app:
+            field_planning_service.cancel_leave(db, approved_lv.id, rep)
+        assert exc_cancel_app.value.status_code == 409
+
+        # 5. Rejection changes nothing (visits stay allowed, field days unchanged)
+        rej_req = field_planning_service.create_leave(
+            db,
+            EmployeeLeaveCreate(user_id=rep.id, start_date=reject_day, end_date=reject_day, reason="Trip"),
+            rep,
+        )
+        db.commit()
+        rejected_lv = field_planning_service.decide_leave(
+            db, rej_req.id, flm, decision="rejected", comment="Month-end coverage needed"
+        )
+        db.commit()
+        assert rejected_lv.status == "rejected"
+        assert rejected_lv.decision_comment == "Month-end coverage needed"
+
+        v_after_rej = VisitService.create_visit(
+            db,
+            VisitCreate(
+                rep_id=rep.id,
+                hcp_id=hcp.id,
+                visit_type="unplanned",
+                planned_date=datetime(2026, 12, 23, 11, 0, tzinfo=cairo_tz),
+            ),
+            rep,
+        )
+        assert v_after_rej is not None
+        fd_after_rej = field_planning_service.get_field_days_summary(db, rep, 2026, 12, user_id=rep.id)[0]
+        assert fd_after_rej["leave_days"] == 1
+        assert fd_after_rej["effective_field_days"] == 19
+
+        # 6. Rep cancels their own pending request
+        can_req = field_planning_service.create_leave(
+            db,
+            EmployeeLeaveCreate(user_id=rep.id, start_date=cancel_day, end_date=cancel_day, reason="Cancel test"),
+            rep,
+        )
+        db.commit()
+        cancelled_lv = field_planning_service.cancel_leave(db, can_req.id, rep)
+        db.commit()
+        assert cancelled_lv.status == "cancelled"
+
+        # 7. Audit logs exist for created, approved, rejected, cancelled
+        audit_actions = set(
+            db.query(AuditLog.action)
+            .filter(
+                AuditLog.target_type == "EmployeeLeave",
+                AuditLog.target_id.in_([str(req_lv.id), str(rej_req.id), str(can_req.id)]),
+            )
+            .all()
+        )
+        action_names = {a[0] for a in audit_actions}
+        assert {
+            "EMPLOYEE_LEAVE_CREATED",
+            "EMPLOYEE_LEAVE_APPROVED",
+            "EMPLOYEE_LEAVE_REJECTED",
+            "EMPLOYEE_LEAVE_CANCELLED",
+        }.issubset(action_names)
+    finally:
+        _cleanup(db, [rep.id, flm.id, other_flm.id, admin.id], [hcp.id])
+        db.close()
+
+
+def test_bulk_field_days_reports_skipped_non_rep_users():
+    """Bulk PUT including a non-rep saves valid reps, does not persist non-rep, and reports skipped users."""
+    db = SessionLocal()
+    cairo_tz = ZoneInfo("Africa/Cairo")
+    created_utc = datetime(2026, 12, 1, 8, 0, 0, tzinfo=cairo_tz).astimezone(ZoneInfo("UTC"))
+
+    admin = _mk_user(db, "admin", created_utc)
+    flm = _mk_user(db, "first_line_manager", created_utc)
+    rep = _mk_user(db, "rep", created_utc, manager_id=flm.id)
+    try:
+        _setup_bp(db)
+        saved_ids, skipped = field_planning_service.bulk_set_field_days(
+            db,
+            [
+                FieldDaysSetItem(user_id=rep.id, year=2026, month=12, field_days=18),
+                FieldDaysSetItem(user_id=flm.id, year=2026, month=12, field_days=20),
+            ],
+            admin,
+        )
+        db.commit()
+
+        assert saved_ids == [str(rep.id)]
+        assert len(skipped) == 1
+        assert skipped[0]["user_id"] == str(flm.id)
+        assert skipped[0]["user_name"] == flm.full_name
+        assert skipped[0]["role"] == "first_line_manager"
+        assert "rep" in skipped[0]["reason"].lower()
+
+        # Verify non-rep was NOT saved in employee_monthly_field_days
+        flm_row = (
+            db.query(EmployeeMonthlyFieldDays)
+            .filter(EmployeeMonthlyFieldDays.user_id == flm.id, EmployeeMonthlyFieldDays.year == 2026, EmployeeMonthlyFieldDays.month == 12)
+            .first()
+        )
+        assert flm_row is None
+
+        rep_row = (
+            db.query(EmployeeMonthlyFieldDays)
+            .filter(EmployeeMonthlyFieldDays.user_id == rep.id, EmployeeMonthlyFieldDays.year == 2026, EmployeeMonthlyFieldDays.month == 12)
+            .first()
+        )
+        assert rep_row is not None
+        assert rep_row.field_days == 18
+    finally:
+        _cleanup(db, [rep.id, flm.id, admin.id])
         db.close()

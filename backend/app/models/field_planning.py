@@ -45,10 +45,10 @@ class EmployeeLeave(Base):
     status = Column(
         String(24),
         nullable=False,
-        default="active",
-        server_default="active",
+        default="approved",
+        server_default="approved",
         index=True,
-    )  # active | cancelled
+    )  # active (legacy) | approved | pending | rejected | cancelled
     created_by_id = Column(
         UUID(as_uuid=True),
         ForeignKey("users.id", ondelete="SET NULL"),
@@ -59,6 +59,13 @@ class EmployeeLeave(Base):
         nullable=False,
         default=lambda: datetime.now(timezone.utc),
     )
+    decided_by_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    decided_at = Column(DateTime(timezone=True), nullable=True)
+    decision_comment = Column(Text, nullable=True)
     cancelled_by_id = Column(
         UUID(as_uuid=True),
         ForeignKey("users.id", ondelete="SET NULL"),
@@ -68,11 +75,15 @@ class EmployeeLeave(Base):
 
     user = relationship("User", foreign_keys=[user_id])
     created_by = relationship("User", foreign_keys=[created_by_id])
+    decided_by = relationship("User", foreign_keys=[decided_by_id])
     cancelled_by = relationship("User", foreign_keys=[cancelled_by_id])
 
     __table_args__ = (
         CheckConstraint("end_date >= start_date", name="chk_employee_leave_dates"),
-        CheckConstraint("status IN ('active', 'cancelled')", name="chk_employee_leave_status"),
+        CheckConstraint(
+            "status IN ('active', 'approved', 'pending', 'rejected', 'cancelled')",
+            name="chk_employee_leave_status",
+        ),
         Index("ix_employee_leaves_user_dates", "user_id", "start_date", "end_date"),
     )
 

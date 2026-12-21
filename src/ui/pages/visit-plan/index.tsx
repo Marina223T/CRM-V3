@@ -31,7 +31,8 @@ import {
   type ApiVisitPlan,
 } from '@/lib/visit-plans/visit-plans-service'
 import { useLiveRefresh } from '@/lib/hooks/use-live-resource'
-import { showErrorToast } from '@/lib/feedback/mutation-feedback'
+import { emitDataChanged, showErrorToast } from '@/lib/feedback/mutation-feedback'
+import { fieldPlanningApi, type EmployeeLeaveItem } from '@/lib/field-planning/field-planning-service'
 import { VacationsAndTargetsPanel } from './components/VacationsAndTargetsPanel'
 import type { VisitPlan } from '@/types/domain'
 import type { UserRole } from '@/lib/auth/types'
@@ -103,15 +104,20 @@ export default function VisitPlanPage({
   const { t, lang } = useT()
   const [scopedPlans, setScopedPlans] = useState<VisitPlan[]>([])
   const [queuePlans, setQueuePlans] = useState<VisitPlan[]>([])
+  const [pendingLeaves, setPendingLeaves] = useState<EmployeeLeaveItem[]>([])
+  const [leaveComments, setLeaveComments] = useState<Record<string, string>>({})
+  const [leaveDecisionBusy, setLeaveDecisionBusy] = useState<string | null>(null)
 
   const reloadPlans = async () => {
     try {
-      const [all, q] = await Promise.all([
+      const [all, q, lvRes] = await Promise.all([
         fetchVisitPlans(),
         role === 'rep' ? Promise.resolve([]) : fetchApprovalQueue(),
+        role === 'rep' ? Promise.resolve({ items: [], total: 0 }) : fieldPlanningApi.listLeaves({ status: 'pending' }),
       ])
       setScopedPlans(all.map(mapApiPlanToUi))
       setQueuePlans(q.map(mapApiPlanToUi))
+      setPendingLeaves(lvRes.items || [])
     } catch (err) {
       showErrorToast(err, lang === 'ar' ? 'تعذر تحميل خطط الزيارات' : 'Failed to load visit plans')
     }
@@ -122,11 +128,13 @@ export default function VisitPlanPage({
     Promise.all([
       fetchVisitPlans(),
       role === 'rep' ? Promise.resolve([]) : fetchApprovalQueue(),
+      role === 'rep' ? Promise.resolve({ items: [], total: 0 }) : fieldPlanningApi.listLeaves({ status: 'pending' }),
     ])
-      .then(([all, q]) => {
+      .then(([all, q, lvRes]) => {
         if (!active) return
         setScopedPlans(all.map(mapApiPlanToUi))
         setQueuePlans(q.map(mapApiPlanToUi))
+        setPendingLeaves(lvRes.items || [])
       })
       .catch((err) => {
         if (active) showErrorToast(err, lang === 'ar' ? 'تعذر تحميل خطط الزيارات' : 'Failed to load visit plans')
@@ -296,7 +304,7 @@ export default function VisitPlanPage({
             }}
           >
             <CheckSquare size={15} />
-            {lang === 'ar' ? 'طلبات الاعتماد' : 'Approval Queue'} ({pendingApprovalPlans.length})
+            {lang === 'ar' ? 'طلبات الاعتماد' : 'Approval Queue'} ({pendingApprovalPlans.length + pendingLeaves.length})
           </button>
         )}
 
@@ -611,6 +619,118 @@ export default function VisitPlanPage({
                   lang === 'ar'
                     ? 'لا توجد طلبات اعتماد معلقة في قائمة انتظارك حالياً'
                     : 'No pending visit plans in your approval queue'
+                }
+              />
+            )}
+          </div>
+
+          {/* Pending Leave Requests in Manager Approval Queue */}
+          <div style={{ marginTop: '24px', marginBottom: '12px' }}>
+            <h3 style={{ margin: 0, fontSize: '16px' }}>
+              {lang === 'ar' ? 'طلبات الإجازات المعلقة' : 'Pending Leave Requests'} ({pendingLeaves.length})
+            </h3>
+            <span style={{ fontSize: '12px', color: 'var(--muted-text)' }}>
+              {lang === 'ar'
+                ? 'اعتماد أو رفض طلبات الإجازة المقدمة من المندوبين التابعين'
+                : 'Approve or reject leave requests submitted by your team reps.'}
+            </span>
+          </div>
+
+          <div className="collection-list">
+            {pendingLeaves.length > 0 ? (
+              pendingLeaves.map((lv) => (
+                <div
+                  key={lv.id}
+                  className="collection-card"
+                  style={{
+                    padding: '14px 18px',
+                    borderRadius: '12px',
+                    border: '1px dashed rgba(217, 119, 6, 0.6)',
+                    background: 'rgba(245, 158, 11, 0.04)',
+                    display: 'grid',
+                    gap: '10px',
+                    marginBottom: '10px',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                    <div style={{ fontSize: '13px', display: 'grid', gap: '2px' }}>
+                      <div>
+                        <strong>{lv.user_name || lv.user_id}</strong> · {lv.start_date} &rarr; {lv.end_date}
+                      </div>
+                      {lv.reason && (
+                        <div style={{ fontSize: '12px', color: 'var(--muted-text)' }}>
+                          {lang === 'ar' ? 'السبب:' : 'Reason:'} {lv.reason}
+                        </div>
+                      )}
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <input
+                        type="text"
+                        placeholder={lang === 'ar' ? 'ملاحظة القرار (اختياري)' : 'Decision comment (optional)'}
+                        value={leaveComments[lv.id] ?? ''}
+                        onChange={(e) => setLeaveComments((prev) => ({ ...prev, [lv.id]: e.target.value }))}
+                        style={{
+                          padding: '6px 10px',
+                          borderRadius: '8px',
+                          border: '1px solid var(--border-soft, #cbd5e1)',
+                          fontSize: '12px',
+                          minWidth: '180px',
+                        }}
+                      />
+                      <Button
+                        variant="primary"
+                        type="button"
+                        disabled={leaveDecisionBusy === lv.id}
+                        style={{ fontSize: '12px', height: '32px', padding: '0 12px', background: '#16a34a', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                        onClick={async () => {
+                          setLeaveDecisionBusy(lv.id)
+                          try {
+                            await fieldPlanningApi.approveLeave(lv.id, leaveComments[lv.id]?.trim() || undefined)
+                            notify(lang === 'ar' ? 'تم اعتماد طلب الإجازة' : 'Leave request approved')
+                            emitDataChanged('visit-plans')
+                            await reloadPlans()
+                          } catch (err) {
+                            showErrorToast(err, lang === 'ar' ? 'تعذر اعتماد طلب الإجازة' : 'Failed to approve leave request')
+                          } finally {
+                            setLeaveDecisionBusy(null)
+                          }
+                        }}
+                      >
+                        <Check size={14} />
+                        {lang === 'ar' ? 'اعتماد' : 'Approve'}
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        type="button"
+                        disabled={leaveDecisionBusy === lv.id}
+                        style={{ fontSize: '12px', height: '32px', padding: '0 12px', color: 'var(--rose-text)', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                        onClick={async () => {
+                          setLeaveDecisionBusy(lv.id)
+                          try {
+                            await fieldPlanningApi.rejectLeave(lv.id, leaveComments[lv.id]?.trim() || undefined)
+                            notify(lang === 'ar' ? 'تم رفض طلب الإجازة' : 'Leave request rejected')
+                            emitDataChanged('visit-plans')
+                            await reloadPlans()
+                          } catch (err) {
+                            showErrorToast(err, lang === 'ar' ? 'تعذر رفض طلب الإجازة' : 'Failed to reject leave request')
+                          } finally {
+                            setLeaveDecisionBusy(null)
+                          }
+                        }}
+                      >
+                        <X size={14} />
+                        {lang === 'ar' ? 'رفض' : 'Reject'}
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              ))
+            ) : (
+              <EmptyState
+                message={
+                  lang === 'ar'
+                    ? 'لا توجد طلبات إجازة معلقة حالياً'
+                    : 'No pending leave requests in your approval queue'
                 }
               />
             )}

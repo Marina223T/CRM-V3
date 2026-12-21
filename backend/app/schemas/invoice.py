@@ -71,6 +71,8 @@ class InvoiceDraftCreate(BaseModel):
     order_id: uuid.UUID
     issue_date: Optional[date] = None
     due_date: Optional[date] = None
+    order_number: Optional[str] = Field(None, max_length=100)
+    source_warehouse_id: Optional[uuid.UUID] = None
     notes: Optional[str] = None
     idempotency_key: Optional[str] = None
     lines: List[InvoiceLineCreate] = Field(..., min_length=1)
@@ -88,7 +90,12 @@ class InvoiceDraftUpdate(BaseModel):
     current_account_balance: Optional[Decimal] = None
     due_date: Optional[date] = None
     notes: Optional[str] = None
+    source_warehouse_id: Optional[uuid.UUID] = None
     lines: Optional[List[InvoiceLineCreate]] = None
+
+
+class InvoiceIssueRequest(BaseModel):
+    source_warehouse_id: Optional[uuid.UUID] = None
 
 
 class InvoiceVoidRequest(BaseModel):
@@ -112,6 +119,8 @@ class InvoiceResponse(BaseModel):
     hco_name: Optional[str] = None
     distributor_warehouse_id: Optional[uuid.UUID] = None
     warehouse_name: Optional[str] = None
+    source_warehouse_id: Optional[uuid.UUID] = None
+    source_warehouse_name: Optional[str] = None
     customer_name: Optional[str] = None
     previous_account_balance: Optional[Decimal] = None
     current_account_balance: Optional[Decimal] = None

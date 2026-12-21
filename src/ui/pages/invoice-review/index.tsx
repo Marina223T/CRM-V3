@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { AlertTriangle, Ban, CheckCircle2, ShieldAlert, Trash2 } from 'lucide-react'
 import { StandardModal } from '@/ui/design-system/components/Modal'
 import { Button } from '@/ui/design-system/components/Button'
@@ -9,6 +9,7 @@ import { formatCurrency, formatDate } from '@/lib/format'
 import { useLiveResource } from '@/lib/hooks/use-live-resource'
 import { emitDataChanged, showErrorToast, showSuccessToast } from '@/lib/feedback/mutation-feedback'
 import { invoiceApi, type InvoiceRecord } from '@/lib/invoices/invoice-service'
+import { warehouseClient, type WarehouseItem } from '@/lib/inventory/inventory-service'
 import {
   canAdminIssueInvoice,
   canAdminVoidInvoice,
@@ -39,6 +40,8 @@ export default function InvoiceReviewPage({
   const [actionReason, setActionReason] = useState('')
   const [issuing, setIssuing] = useState(false)
   const [issueError, setIssueError] = useState<string | null>(null)
+  const [warehouses, setWarehouses] = useState<WarehouseItem[]>([])
+  const [selectedSourceWarehouseId, setSelectedSourceWarehouseId] = useState('')
 
   const { data: invoice, loading, reload } = useLiveResource<InvoiceRecord | null>(
     async () => {
@@ -69,9 +72,32 @@ export default function InvoiceReviewPage({
   const showIssueAction = canAdminIssueInvoice(role, invoice?.status)
   const showDeleteDraftAction = canDeleteDraftInvoice(role, invoice?.status)
   const showVoidAction = canAdminVoidInvoice(role, invoice?.status)
+  const requiresSourceWarehouse = Boolean(invoice?.source_ocr_document_id) && invoice?.status === 'draft'
+
+  useEffect(() => {
+    void Promise.resolve().then(() => {
+      setSelectedSourceWarehouseId(invoice?.source_warehouse_id || '')
+    })
+  }, [invoice?.id, invoice?.source_warehouse_id])
+
+  useEffect(() => {
+    if (!requiresSourceWarehouse) return
+    warehouseClient
+      .list({ activeOnly: true, pageSize: 200 })
+      .then((res) => setWarehouses(res.items || []))
+      .catch(() => setWarehouses([]))
+  }, [requiresSourceWarehouse])
 
   const handleConfirmIssue = async () => {
     if (!invoice || issuing) return
+    if (requiresSourceWarehouse && !selectedSourceWarehouseId) {
+      setIssueError(
+        lang === 'ar'
+          ? 'يرجى اختيار مخزن الصرف قبل إصدار الفاتورة.'
+          : 'Please select an authorized source warehouse before issuing the invoice.',
+      )
+      return
+    }
     setIssuing(true)
     setIssueError(null)
     try {
@@ -79,7 +105,8 @@ export default function InvoiceReviewPage({
         invoiceId: invoice.id,
         role,
         status: invoice.status,
-        issueFn: (id) => invoiceApi.issueInvoice(id),
+        sourceWarehouseId: requiresSourceWarehouse ? selectedSourceWarehouseId : undefined,
+        issueFn: (id, whId) => invoiceApi.issueInvoice(id, whId),
         reloadFn: reload,
         emitFn: emitDataChanged,
       })
@@ -305,11 +332,56 @@ export default function InvoiceReviewPage({
                   ? 'سيؤدي إصدار هذه الفاتورة إلى تثبيتها قانونياً ومالياً (تتحول من مسودة معلقة إلى مُصدرة)، وتُنشأ مديونية تحصيل على حساب العميل ولا يمكن تعديلها أو حذفها بعد الإصدار.'
                   : 'Issuing this invoice transitions it from Pending (draft) to Issued, makes it legally immutable, and establishes Accounts Receivable for Cash-In collections. It cannot be edited or deleted once issued.'}
               </p>
+              {requiresSourceWarehouse && (
+                <div style={{ display: 'grid', gap: '6px' }}>
+                  <label style={{ fontSize: '12.5px', fontWeight: 600, color: 'var(--heading-text)' }}>
+                    {lang === 'ar' ? 'مخزن الصرف (Source Warehouse) *' : 'Source Warehouse *'}
+                  </label>
+                  {warehouses.length === 0 ? (
+                    <div style={{ fontSize: '12px', color: '#b91c1c' }}>
+                      {lang === 'ar'
+                        ? 'لا توجد مخازن نشطة مصرح بها لصرف المخزون.'
+                        : 'No active authorized source warehouses are available for stock deduction.'}
+                    </div>
+                  ) : (
+                    <select
+                      value={selectedSourceWarehouseId}
+                      onChange={(e) => {
+                        setSelectedSourceWarehouseId(e.target.value)
+                        setIssueError(null)
+                      }}
+                      disabled={issuing}
+                      style={{
+                        padding: '8px 10px',
+                        borderRadius: '8px',
+                        border: '1px solid var(--border-soft, #cbd5e1)',
+                        background: 'var(--surface, #fff)',
+                        fontSize: '13px',
+                      }}
+                    >
+                      <option value="">
+                        {lang === 'ar' ? 'اختر مخزن الصرف...' : 'Select source warehouse...'}
+                      </option>
+                      {warehouses.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.name} ({w.code})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              )}
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
                 <Button variant="secondary" type="button" onClick={() => setConfirmOpen(false)} disabled={issuing}>
                   {lang === 'ar' ? 'تراجع' : 'Cancel'}
                 </Button>
-                <Button variant="primary" type="button" onClick={handleConfirmIssue} loading={issuing} disabled={issuing}>
+                <Button
+                  variant="primary"
+                  type="button"
+                  onClick={handleConfirmIssue}
+                  loading={issuing}
+                  disabled={issuing || (requiresSourceWarehouse && !selectedSourceWarehouseId)}
+                >
                   {lang === 'ar' ? 'تأكيد الإصدار النهائي' : 'Confirm Issue Invoice'}
                 </Button>
               </div>

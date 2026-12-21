@@ -4,7 +4,7 @@ from datetime import date
 from typing import Optional
 import uuid
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Body, Depends, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, get_db, require_admin
@@ -18,8 +18,11 @@ from app.schemas.field_planning import (
     EmployeeLeaveListResponse,
     EmployeeLeaveResponse,
     FieldDaysBulkSetRequest,
+    FieldDaysBulkSetResponse,
     FieldDaysListResponse,
     FieldDaysSetItem,
+    FieldDaysSkippedItem,
+    LeaveDecisionRequest,
     MonthlyVisitTargetItem,
     MonthlyVisitTargetsResponse,
     MonthlyVisitTeamTotals,
@@ -44,6 +47,10 @@ def _serialize_leave(lv) -> EmployeeLeaveResponse:
         created_by_id=str(lv.created_by_id) if lv.created_by_id else None,
         created_by_name=lv.created_by.full_name if lv.created_by else None,
         created_at=lv.created_at,
+        decided_by_id=str(lv.decided_by_id) if lv.decided_by_id else None,
+        decided_by_name=lv.decided_by.full_name if lv.decided_by else None,
+        decided_at=lv.decided_at,
+        decision_comment=lv.decision_comment,
         cancelled_by_id=str(lv.cancelled_by_id) if lv.cancelled_by_id else None,
         cancelled_at=lv.cancelled_at,
     )
@@ -57,6 +64,7 @@ def list_leaves(
     start_date: Optional[date] = Query(None),
     end_date: Optional[date] = Query(None),
     include_cancelled: bool = Query(False),
+    status_filter: Optional[str] = Query(None, alias="status"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -67,6 +75,7 @@ def list_leaves(
         start_date=start_date,
         end_date=end_date,
         include_cancelled=include_cancelled,
+        status_filter=status_filter,
     )
     return EmployeeLeaveListResponse(items=[_serialize_leave(lv) for lv in items], total=len(items))
 
@@ -90,6 +99,44 @@ def cancel_leave(
     current_user: User = Depends(get_current_user),
 ):
     lv = field_planning_service.cancel_leave(db, leave_id, current_user)
+    db.commit()
+    db.refresh(lv)
+    return _serialize_leave(lv)
+
+
+@router.post("/leaves/{leave_id}/approve", response_model=EmployeeLeaveResponse)
+def approve_leave(
+    leave_id: uuid.UUID,
+    payload: Optional[LeaveDecisionRequest] = Body(default=None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    lv = field_planning_service.decide_leave(
+        db,
+        leave_id,
+        current_user,
+        decision="approved",
+        comment=payload.comment if payload else None,
+    )
+    db.commit()
+    db.refresh(lv)
+    return _serialize_leave(lv)
+
+
+@router.post("/leaves/{leave_id}/reject", response_model=EmployeeLeaveResponse)
+def reject_leave(
+    leave_id: uuid.UUID,
+    payload: Optional[LeaveDecisionRequest] = Body(default=None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    lv = field_planning_service.decide_leave(
+        db,
+        leave_id,
+        current_user,
+        decision="rejected",
+        comment=payload.comment if payload else None,
+    )
     db.commit()
     db.refresh(lv)
     return _serialize_leave(lv)
@@ -131,21 +178,22 @@ def set_single_field_days(
     )
 
 
-@router.put("/field-days/bulk", response_model=FieldDaysListResponse)
+@router.put("/field-days/bulk", response_model=FieldDaysBulkSetResponse)
 def bulk_set_field_days(
     payload: FieldDaysBulkSetRequest,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    for item in payload.items:
-        field_planning_service.set_field_days(db, item, current_user)
+    saved_user_ids, skipped = field_planning_service.bulk_set_field_days(db, payload.items, current_user)
     db.commit()
     first = payload.items[0]
     rows = field_planning_service.get_field_days_summary(db, current_user, first.year, first.month)
-    return FieldDaysListResponse(
+    return FieldDaysBulkSetResponse(
         year=first.year,
         month=first.month,
         items=[EmployeeFieldDaysSummaryItem(**r) for r in rows],
+        saved_user_ids=saved_user_ids,
+        skipped=[FieldDaysSkippedItem(**s) for s in skipped],
     )
 
 

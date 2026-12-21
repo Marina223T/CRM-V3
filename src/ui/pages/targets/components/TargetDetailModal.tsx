@@ -249,6 +249,37 @@ export function TargetDetailModal({
                   {Number(detail?.target_value ?? target.target_value).toLocaleString()}
                 </strong>
               </div>
+              {(target.target_type === 'sales_quantity' || target.target_type === 'sellout_quantity' || target.target_type === 'sample_quantity') && (
+                <>
+                  <div>
+                    <span style={{ fontSize: '11px', color: 'var(--muted-text)', display: 'block' }}>
+                      {lang === 'ar' ? 'القيمة المستهدفة (ج.م)' : 'Target Value (EGP)'}
+                    </span>
+                    <strong style={{ color: 'var(--heading-text)' }}>
+                      {(detail?.target_monetary_value ?? target.target_monetary_value)
+                        ? `EGP ${Number(detail?.target_monetary_value ?? target.target_monetary_value).toLocaleString()}`
+                        : '—'}
+                    </strong>
+                  </div>
+                  <div>
+                    <span style={{ fontSize: '11px', color: 'var(--muted-text)', display: 'block' }}>
+                      {lang === 'ar' ? 'القيمة المحققة (ج.م)' : 'Achieved Value (EGP)'}
+                    </span>
+                    <strong style={{ color: '#2563eb' }}>
+                      {loading
+                        ? '...'
+                        : (detail?.achieved_monetary_value ?? target.achieved_monetary_value) != null
+                          ? `EGP ${Number(detail?.achieved_monetary_value ?? target.achieved_monetary_value).toLocaleString()}`
+                          : '—'}
+                      {(detail?.monetary_achievement_pct ?? target.monetary_achievement_pct) != null && (
+                        <span style={{ marginInlineStart: '6px', fontSize: '11px', color: 'var(--muted-text)' }}>
+                          ({Number(detail?.monetary_achievement_pct ?? target.monetary_achievement_pct).toFixed(1)}%)
+                        </span>
+                      )}
+                    </strong>
+                  </div>
+                </>
+              )}
               <div>
                 <span style={{ fontSize: '11px', color: 'var(--muted-text)', display: 'block' }}>
                   {lang === 'ar' ? 'تحقيق الفواتير التلقائي' : 'Invoice Achievement'}

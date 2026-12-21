@@ -53,6 +53,8 @@ class TargetCreate(BaseModel):
     period_start: datetime
     period_end: datetime
     target_value: Decimal = Field(..., gt=0)
+    unit_price: Optional[Decimal] = Field(None, gt=0)
+    target_monetary_value: Optional[Decimal] = Field(None, gt=0)
     notes: Optional[str] = None
 
     @field_validator("target_type")
@@ -109,6 +111,7 @@ class TargetUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=1, max_length=200)
     name_ar: Optional[str] = Field(None, max_length=200)
     target_value: Optional[Decimal] = Field(None, gt=0)
+    unit_price: Optional[Decimal] = Field(None, gt=0)
     scope_type: Optional[str] = None
     scope_id: Optional[str] = None
     product_id: Optional[uuid.UUID] = None
@@ -174,6 +177,10 @@ class TargetResponse(BaseModel):
     period_start: datetime
     period_end: datetime
     target_value: Decimal
+    unit_price: Optional[Decimal] = None
+    target_monetary_value: Optional[Decimal] = None
+    achieved_monetary_value: Optional[Decimal] = None
+    monetary_achievement_pct: Optional[Decimal] = None
     parent_target_id: Optional[uuid.UUID] = None
     allocated_amount: Decimal = Decimal("0")
     unallocated_amount: Decimal = Decimal("0")
@@ -252,7 +259,11 @@ class TargetAchievementDetail(BaseModel):
     target_id: uuid.UUID
     target_type: str
     target_value: Decimal
+    unit_price: Optional[Decimal] = None
+    target_monetary_value: Optional[Decimal] = None
     achieved_value: Decimal
+    achieved_monetary_value: Optional[Decimal] = None
+    monetary_achievement_pct: Optional[Decimal] = None
     automatic_achieved: Decimal = Decimal("0.00")
     approved_manual_achieved: Decimal = Decimal("0.00")
     pending_manual_achieved: Decimal = Decimal("0.00")
@@ -267,6 +278,30 @@ class TargetAchievementDetail(BaseModel):
     manual_entries: List[ManualAchievementResponse] = Field(default_factory=list)
 
 
+class ProductTargetBreakdownItem(BaseModel):
+    target_id: uuid.UUID
+    product_id: Optional[uuid.UUID] = None
+    product_name: Optional[str] = None
+    target_type: str
+    units: Optional[Decimal] = None
+    unit_price: Optional[Decimal] = None
+    computed_value: Optional[Decimal] = None
+    achieved_units: Optional[Decimal] = None
+    achieved_value: Optional[Decimal] = None
+
+
+class ProductTargetGroupSummary(BaseModel):
+    scope_type: str
+    scope_id: Optional[str] = None
+    scope_name: Optional[str] = None
+    period_type: str
+    period_start: datetime
+    period_end: datetime
+    total_computed_value: Optional[Decimal] = None
+    total_achieved_value: Optional[Decimal] = None
+    products: List[ProductTargetBreakdownItem] = Field(default_factory=list)
+
+
 class TargetSummaryResponse(BaseModel):
     total_targets: int
     active_targets: int
@@ -276,7 +311,8 @@ class TargetSummaryResponse(BaseModel):
     total_approved_manual_achieved: Decimal = Decimal("0.00")
     total_pending_manual_achieved: Decimal = Decimal("0.00")
     overall_attainment_pct: Optional[Decimal]
-    by_type: dict  # target_type -> {target_value, achieved_value, attainment_pct}
+    by_type: dict  # target_type -> {target_count, target_value, achieved_value, attainment_pct, ...}
+    product_groups: List[ProductTargetGroupSummary] = Field(default_factory=list)
 
 
 class RepLeaderboardEntry(BaseModel):

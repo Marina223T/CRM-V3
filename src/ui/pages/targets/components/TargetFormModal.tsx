@@ -6,6 +6,7 @@ import { Modal } from '@/ui/design-system/components/Modal'
 import { Button } from '@/ui/design-system/components/Button'
 import { useT } from '@/lib/i18n'
 import { getSystemNow } from '@/lib/dateUtils'
+import { productService, type ProductItem } from '@/lib/products/product-service'
 import { targetsApi } from '@/lib/targets/targets-service'
 import type {
   Target as TargetRecord,
@@ -117,6 +118,9 @@ export function TargetFormModal({ isOpen, onClose, onSaved, targetToEdit, role =
   const [startDate, setStartDate] = useState(curMonth.start)
   const [endDate, setEndDate] = useState(curMonth.end)
   const [targetValue, setTargetValue] = useState('100000')
+  const [unitPrice, setUnitPrice] = useState('')
+  const [productId, setProductId] = useState('')
+  const [products, setProducts] = useState<ProductItem[]>([])
   const [notes, setNotes] = useState('')
   const [status, setStatus] = useState<'active' | 'inactive'>('active')
   const [error, setError] = useState<string | null>(null)
@@ -125,13 +129,24 @@ export function TargetFormModal({ isOpen, onClose, onSaved, targetToEdit, role =
   const [loadingScopes, setLoadingScopes] = useState(false)
   const [attemptKey, setAttemptKey] = useState<string>(() => createAttemptKey())
 
+  const isQuantityTarget =
+    targetType === 'sales_quantity' ||
+    targetType === 'sellout_quantity' ||
+    targetType === 'sample_quantity'
+
   useEffect(() => {
     if (!isOpen) return
     let cancelled = false
     setLoadingScopes(true)
-    targetsApi.getScopeOptions()
-      .then((opts) => {
-        if (!cancelled) setScopeOptions(opts)
+    Promise.all([
+      targetsApi.getScopeOptions(),
+      productService.fetchProducts({ activeOnly: true, pageSize: 200 }).catch(() => ({ items: [] as ProductItem[] })),
+    ])
+      .then(([opts, prodRes]) => {
+        if (!cancelled) {
+          setScopeOptions(opts)
+          setProducts(prodRes.items || [])
+        }
       })
       .finally(() => {
         if (!cancelled) setLoadingScopes(false)
@@ -154,6 +169,8 @@ export function TargetFormModal({ isOpen, onClose, onSaved, targetToEdit, role =
       setStartDate(targetToEdit.period_start.slice(0, 10))
       setEndDate(targetToEdit.period_end.slice(0, 10))
       setTargetValue(targetToEdit.target_value)
+      setUnitPrice(targetToEdit.unit_price || '')
+      setProductId(targetToEdit.product_id || '')
       setNotes(targetToEdit.notes || '')
       setStatus(targetToEdit.status === 'inactive' ? 'inactive' : 'active')
     } else {
@@ -167,6 +184,8 @@ export function TargetFormModal({ isOpen, onClose, onSaved, targetToEdit, role =
       setStartDate(start)
       setEndDate(end)
       setTargetValue('100000')
+      setUnitPrice('')
+      setProductId('')
       setNotes('')
       setStatus('active')
     }
@@ -229,6 +248,12 @@ export function TargetFormModal({ isOpen, onClose, onSaved, targetToEdit, role =
       return
     }
 
+    const parsedUnitPrice = unitPrice.trim() ? parseFloat(unitPrice) : undefined
+    if (isQuantityTarget && parsedUnitPrice !== undefined && (isNaN(parsedUnitPrice) || parsedUnitPrice <= 0)) {
+      setError(lang === 'ar' ? 'سعر الوحدة يجب أن يكون أكبر من صفر' : 'Unit price must be greater than zero.')
+      return
+    }
+
     setSaving(true)
     try {
       if (isEditing && targetToEdit) {
@@ -237,10 +262,12 @@ export function TargetFormModal({ isOpen, onClose, onSaved, targetToEdit, role =
           name_ar: nameAr.trim() || undefined,
           scope_type: effectiveScopeType,
           scope_id: effectiveScopeType !== 'company' ? effectiveScopeId : undefined,
+          product_id: productId || undefined,
           period_type: periodType,
           period_start: new Date(startDate).toISOString(),
           period_end: new Date(endDate + 'T23:59:59').toISOString(),
           target_value: val,
+          ...(isQuantityTarget && parsedUnitPrice !== undefined ? { unit_price: parsedUnitPrice } : {}),
           status,
           notes: notes.trim() || undefined,
         }
@@ -252,10 +279,12 @@ export function TargetFormModal({ isOpen, onClose, onSaved, targetToEdit, role =
           target_type: targetType,
           scope_type: effectiveScopeType,
           scope_id: effectiveScopeType !== 'company' ? effectiveScopeId : undefined,
+          product_id: productId || undefined,
           period_type: periodType,
           period_start: new Date(startDate).toISOString(),
           period_end: new Date(endDate + 'T23:59:59').toISOString(),
           target_value: val,
+          ...(isQuantityTarget && parsedUnitPrice !== undefined ? { unit_price: parsedUnitPrice } : {}),
           notes: notes.trim() || undefined,
         }
         await targetsApi.createTarget(payload, attemptKey)
@@ -611,24 +640,106 @@ export function TargetFormModal({ isOpen, onClose, onSaved, targetToEdit, role =
               </div>
             </div>
 
-            <div>
-              <label style={labelStyle}>
-                {lang === 'ar' ? 'قيمة المستهدف' : 'Target Value'}
-                <span style={{ color: 'var(--muted-text)', fontWeight: 400 }}>
-                  {' '}({targetType === 'sales_value' || targetType === 'collection_value' ? 'EGP' : lang === 'ar' ? 'وحدات/عدد' : 'units/count'})
-                </span>
-                <span style={{ color: 'var(--rose-text, #e11d48)' }}>*</span>
-              </label>
-              <input
-                type="number"
-                min="1"
-                step="any"
-                required
-                value={targetValue}
-                onChange={e => setTargetValue(e.target.value)}
-                style={{ ...inputStyle, fontWeight: 700, border: '1.5px solid var(--sky,#0284c7)' }}
-              />
+            {isQuantityTarget && (
+              <div>
+                <label style={labelStyle}>
+                  {lang === 'ar' ? 'المنتج (اختياري — يملأ سعر الوحدة تلقائياً)' : 'Product (optional — prefills unit price)'}
+                </label>
+                <select
+                  value={productId}
+                  onChange={(e) => {
+                    const pid = e.target.value
+                    setProductId(pid)
+                    const prod = products.find((p) => p.id === pid)
+                    if (prod && prod.current_price != null && Number(prod.current_price) > 0) {
+                      setUnitPrice(String(prod.current_price))
+                    }
+                  }}
+                  style={inputStyle}
+                >
+                  <option value="">{lang === 'ar' ? 'جميع المنتجات' : 'All products'}</option>
+                  {products.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.code}) — EGP {Number(p.current_price).toLocaleString()}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div style={{ display: 'grid', gridTemplateColumns: isQuantityTarget ? 'repeat(auto-fit, minmax(150px, 1fr))' : '1fr', gap: '12px' }}>
+              <div>
+                <label style={labelStyle}>
+                  {isQuantityTarget
+                    ? (lang === 'ar' ? 'الكمية المستهدفة (وحدات)' : 'Target Quantity (units)')
+                    : (lang === 'ar' ? 'قيمة المستهدف' : 'Target Value')}
+                  <span style={{ color: 'var(--muted-text)', fontWeight: 400 }}>
+                    {' '}({targetType === 'sales_value' || targetType === 'collection_value' ? 'EGP' : targetType === 'visit_count' ? (lang === 'ar' ? 'زيارات' : 'visits') : (lang === 'ar' ? 'وحدات' : 'units')})
+                  </span>
+                  <span style={{ color: 'var(--rose-text, #e11d48)' }}>*</span>
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  step="any"
+                  required
+                  value={targetValue}
+                  onChange={e => setTargetValue(e.target.value)}
+                  style={{ ...inputStyle, fontWeight: 700, border: '1.5px solid var(--sky,#0284c7)' }}
+                />
+              </div>
+
+              {isQuantityTarget && (
+                <div>
+                  <label style={labelStyle}>
+                    {lang === 'ar' ? 'سعر الوحدة (ج.م)' : 'Unit Price (EGP)'}
+                  </label>
+                  <input
+                    type="number"
+                    min="0.01"
+                    step="any"
+                    value={unitPrice}
+                    onChange={e => setUnitPrice(e.target.value)}
+                    placeholder={lang === 'ar' ? 'مثال: 50' : 'e.g. 50'}
+                    style={inputStyle}
+                  />
+                </div>
+              )}
             </div>
+
+            {isQuantityTarget && (() => {
+              const qtyNum = parseFloat(targetValue)
+              const priceNum = parseFloat(unitPrice)
+              const valid = !isNaN(qtyNum) && qtyNum > 0 && !isNaN(priceNum) && priceNum > 0
+              const computed = valid ? qtyNum * priceNum : null
+              return (
+                <div
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: '10px',
+                    background: 'rgba(2, 132, 199, 0.08)',
+                    border: '1px solid rgba(2, 132, 199, 0.25)',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    fontSize: '13px',
+                  }}
+                >
+                  <span style={{ color: 'var(--muted-text)', fontWeight: 600 }}>
+                    {lang === 'ar' ? 'القيمة المحسوبة (الوحدات × سعر الوحدة):' : 'Computed Target Value (Units × Unit Price):'}
+                  </span>
+                  <strong style={{ color: 'var(--sky, #0284c7)', fontSize: '14px' }}>
+                    {computed !== null
+                      ? new Intl.NumberFormat(lang === 'ar' ? 'ar-EG' : 'en-EG', {
+                          style: 'currency',
+                          currency: 'EGP',
+                          maximumFractionDigits: 2,
+                        }).format(computed)
+                      : '—'}
+                  </strong>
+                </div>
+              )
+            })()}
           </div>
 
           {/* Section 4: Notes */}

@@ -156,6 +156,10 @@ class VisitService:
             "rescheduled_at": visit.rescheduled_at,
             "reschedule_reason": visit.reschedule_reason,
             "reschedule_history": list(visit.reschedule_history or []),
+            "cap_override_by_id": str(visit.cap_override_by_id) if visit.cap_override_by_id else None,
+            "cap_override_by_name": visit.cap_override_by.full_name if visit.cap_override_by else None,
+            "cap_override_at": visit.cap_override_at,
+            "cap_override_reason": visit.cap_override_reason,
             "created_at": visit.created_at,
             "updated_at": visit.updated_at,
             "products": products,
@@ -537,7 +541,7 @@ class VisitService:
 
         from app.services import field_planning_service
         field_planning_service.assert_not_on_leave(db, payload.rep_id, v_date)
-        field_planning_service.check_and_enforce_doctor_visit_cap(
+        cap_overridden = field_planning_service.check_and_enforce_doctor_visit_cap(
             db,
             hcp=hcp,
             ref_date=v_date,
@@ -603,6 +607,9 @@ class VisitService:
             is_double_visit=payload.is_double_visit,
             joint_rep_id=payload.joint_rep_id,
             joint_visit_status="Pending" if payload.is_double_visit and payload.joint_rep_id else None,
+            cap_override_by_id=current_user.id if cap_overridden else None,
+            cap_override_at=datetime.now(timezone.utc) if cap_overridden else None,
+            cap_override_reason=payload.cap_override_reason.strip() if cap_overridden and payload.cap_override_reason else None,
             created_at=datetime.now(timezone.utc),
             updated_at=datetime.now(timezone.utc),
         )
@@ -707,7 +714,7 @@ class VisitService:
         from app.services import field_planning_service
         if visit.hcp is not None:
             ref_d = visit.visit_date or payload.actual_date.date()
-            field_planning_service.check_and_enforce_doctor_visit_cap(
+            cap_overridden_complete = field_planning_service.check_and_enforce_doctor_visit_cap(
                 db,
                 hcp=visit.hcp,
                 ref_date=ref_d,
@@ -715,6 +722,10 @@ class VisitService:
                 override_reason=getattr(payload, "cap_override_reason", None),
                 exclude_visit_id=visit.id,
             )
+            if cap_overridden_complete:
+                visit.cap_override_by_id = current_user.id
+                visit.cap_override_at = datetime.now(timezone.utc)
+                visit.cap_override_reason = payload.cap_override_reason.strip() if payload.cap_override_reason else None
 
         visit.status = "completed"
         visit.actual_date = payload.actual_date

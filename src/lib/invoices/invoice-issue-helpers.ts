@@ -51,14 +51,15 @@ export async function performAdminIssueInvoice(params: {
   invoiceId: string
   role: string | null | undefined
   status: string | null | undefined
-  issueFn: (id: string) => Promise<InvoiceRecord>
+  sourceWarehouseId?: string | null
+  issueFn: (id: string, sourceWarehouseId?: string | null) => Promise<InvoiceRecord>
   reloadFn: () => Promise<unknown>
   emitFn: (...domains: DataDomain[]) => void
 }): Promise<InvoiceRecord> {
   if (!canAdminIssueInvoice(params.role, params.status)) {
     throw new Error('Only Administrators can issue draft invoices.')
   }
-  const issued = await params.issueFn(params.invoiceId)
+  const issued = await params.issueFn(params.invoiceId, params.sourceWarehouseId)
   await params.reloadFn()
   params.emitFn(...ISSUE_INVOICE_REFRESH_DOMAINS)
   return issued

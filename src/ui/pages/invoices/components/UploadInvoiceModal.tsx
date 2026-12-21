@@ -23,6 +23,7 @@ import { useT } from '@/lib/i18n'
 import { emitDataChanged, showSuccessToast } from '@/lib/feedback/mutation-feedback'
 import { crmService } from '@/lib/crm/crm-service'
 import { sellOutApi } from '@/lib/sell-out/sell-out-service'
+import { warehouseClient, type WarehouseItem } from '@/lib/inventory/inventory-service'
 import {
   applyCustomerAccountSelection,
   getLineItemValidationErrors,
@@ -155,6 +156,8 @@ export function UploadInvoiceModal({
   const [loadingDuplicate, setLoadingDuplicate] = useState(false)
   const [selectedCustomerId, setSelectedCustomerId] = useState('')
   const [selectedWarehouseId, setSelectedWarehouseId] = useState('')
+  const [sourceWarehouses, setSourceWarehouses] = useState<WarehouseItem[]>([])
+  const [sourceWarehouseId, setSourceWarehouseId] = useState('')
   const [selectedHcoId, setSelectedHcoId] = useState('')
   const [customerName, setCustomerName] = useState('')
   const supplierName = 'Navigen Pharm'
@@ -246,6 +249,14 @@ export function UploadInvoiceModal({
     ]
   )
 
+  useEffect(() => {
+    if (!isOpen) return
+    warehouseClient
+      .list({ activeOnly: true, pageSize: 200 })
+      .then((res) => setSourceWarehouses(res.items || []))
+      .catch(() => setSourceWarehouses([]))
+  }, [isOpen])
+
   if (!isOpen) return null
 
   const resetAll = () => {
@@ -279,6 +290,7 @@ export function UploadInvoiceModal({
     setSelectedCustomerId('')
     setSelectedWarehouseId('')
     setSelectedHcoId('')
+    setSourceWarehouseId('')
     setCustomerName('')
     setSupplyDate('')
     setEmployeeId('')
@@ -407,6 +419,7 @@ export function UploadInvoiceModal({
     setSelectedCustomerId(mapped.selectedCustomerId)
     setSelectedWarehouseId(mapped.selectedWarehouseId)
     setSelectedHcoId(mapped.selectedHcoId)
+    setSourceWarehouseId(doc.source_warehouse_id || '')
     setPreviousAccountBalance(mapped.previousAccountBalance != null ? String(mapped.previousAccountBalance) : '')
     setCurrentAccountBalance(mapped.currentAccountBalance != null ? String(mapped.currentAccountBalance) : '')
     setCurrency(mapped.currency || 'EGP')
@@ -452,6 +465,7 @@ export function UploadInvoiceModal({
       setSelectedCustomerId(mapped.selectedCustomerId)
       setSelectedWarehouseId(mapped.selectedWarehouseId)
       setSelectedHcoId(mapped.selectedHcoId)
+      setSourceWarehouseId(existing.source_warehouse_id || '')
       setPreviousAccountBalance(mapped.previousAccountBalance != null ? String(mapped.previousAccountBalance) : '')
       setCurrentAccountBalance(mapped.currentAccountBalance != null ? String(mapped.currentAccountBalance) : '')
       setCurrency(mapped.currency || 'EGP')
@@ -687,7 +701,7 @@ export function UploadInvoiceModal({
 
     try {
       const updatesPayload: Record<string, any> = {
-        order_number: orderNumber.trim(),
+        order_number: orderNumber.trim() || null,
         supply_date: supplyDate || null,
         employee_id: employeeId || null,
         employee_name: employeeName.trim() || null,
@@ -695,6 +709,7 @@ export function UploadInvoiceModal({
         customer_name: customerName.trim() || null,
         distributor_id: effectiveDistributorId,
         distributor_warehouse_id: effectiveWarehouseId,
+        source_warehouse_id: sourceWarehouseId || null,
         hco_id: effectiveHcoId,
         previous_account_balance: previousAccountBalance !== '' ? Number(previousAccountBalance) : null,
         current_account_balance: currentAccountBalance !== '' ? Number(currentAccountBalance) : null,
@@ -1314,28 +1329,67 @@ export function UploadInvoiceModal({
                     <div>
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
                         <label style={{ fontSize: '14px', fontWeight: 600, color: 'var(--heading-text)' }}>
-                          {lang === 'ar' ? 'رقم الطلب *' : 'رقم الطلب (Order Number) *'}
+                          {lang === 'ar' ? 'رقم الطلب (اختياري)' : 'رقم الطلب (Order Number - Optional)'}
                         </label>
-                        <span style={{ fontSize: '12px', color: orderNumber ? '#16a34a' : '#d97706', fontWeight: 600 }}>
-                          {orderNumber ? (lang === 'ar' ? 'تم التحقق' : 'Verified') : (lang === 'ar' ? 'غير مكتشف' : 'Not detected')}
+                        <span style={{ fontSize: '12px', color: orderNumber ? '#16a34a' : 'var(--muted-text)', fontWeight: 600 }}>
+                          {orderNumber ? (lang === 'ar' ? 'تم التحقق' : 'Verified') : (lang === 'ar' ? 'اختياري' : 'Optional')}
                         </span>
                       </div>
                       <input
                         type="text"
                         value={orderNumber}
-                        placeholder={lang === 'ar' ? 'غير مكتشف — أدخل رقم الطلب' : 'Not detected — enter order number'}
+                        placeholder={lang === 'ar' ? 'اختياري — أدخل رقم الطلب إن وجد' : 'Optional — enter order number if available'}
                         onChange={(e) => { setIsDirty(true); setOrderNumber(e.target.value) }}
                         style={{
                           width: '100%',
                           minHeight: '42px',
                           padding: '10px 12px',
                           borderRadius: '8px',
-                          border: !orderNumber ? '1px solid #f59e0b' : '1px solid var(--border-soft, #cbd5e1)',
+                          border: '1px solid var(--border-soft, #cbd5e1)',
                           background: 'var(--surface-raised)',
                           color: 'var(--heading-text)',
                           fontSize: '15px',
                         }}
                       />
+                    </div>
+
+                    {/* Source Warehouse */}
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
+                        <label style={{ fontSize: '14px', fontWeight: 600, color: 'var(--heading-text)' }}>
+                          {lang === 'ar' ? 'مخزن الصرف (Source Warehouse)' : 'Source Warehouse'}
+                        </label>
+                      </div>
+                      <select
+                        value={sourceWarehouseId}
+                        onChange={(e) => { setIsDirty(true); setSourceWarehouseId(e.target.value) }}
+                        style={{
+                          width: '100%',
+                          minHeight: '42px',
+                          padding: '10px 12px',
+                          borderRadius: '8px',
+                          border: '1px solid var(--border-soft, #cbd5e1)',
+                          background: 'var(--surface-raised)',
+                          color: 'var(--heading-text)',
+                          fontSize: '14px',
+                        }}
+                      >
+                        <option value="">
+                          {lang === 'ar' ? 'اختر مخزن الصرف (مطلوب عند الإصدار)...' : 'Select source warehouse (required to issue)...'}
+                        </option>
+                        {sourceWarehouses.map((w) => (
+                          <option key={w.id} value={w.id}>
+                            {w.name} ({w.code})
+                          </option>
+                        ))}
+                      </select>
+                      {sourceWarehouses.length === 0 && (
+                        <div style={{ fontSize: '12px', color: '#b91c1c', marginTop: '4px' }}>
+                          {lang === 'ar'
+                            ? 'لا توجد مخازن صرف نشطة مصرح بها لحسابك.'
+                            : 'No active authorized source warehouse is available for your account.'}
+                        </div>
+                      )}
                     </div>
 
                     {/* 2. شركة التوريد (Fixed Navigen Pharm) */}

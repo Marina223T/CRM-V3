@@ -882,7 +882,7 @@ def get_daily_report_summary(
         db.execute(
             select(EmployeeLeave).where(
                 EmployeeLeave.user_id.in_(target_rep_ids),
-                EmployeeLeave.status == "active",
+                EmployeeLeave.status.in_(("active", "approved")),
                 EmployeeLeave.start_date <= eff_end,
                 EmployeeLeave.end_date >= eff_start,
             )

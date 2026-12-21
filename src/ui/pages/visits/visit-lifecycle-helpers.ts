@@ -34,3 +34,16 @@ export function canRescheduleVisit(
   const st = (visit.rawStatus || visit.status || '').toLowerCase().replace(/\s+/g, '_')
   return st === 'scheduled' || st === 'not_visited'
 }
+
+export function isDoctorCapExceededError(errorMsg: string | null | undefined): boolean {
+  if (!errorMsg) return false
+  return /visit cap exceeded/i.test(errorMsg)
+}
+
+export function canOfferCapOverride(role?: string, errorMsg?: string | null): boolean {
+  return role === 'admin' && isDoctorCapExceededError(errorMsg)
+}
+
+export function isValidCapOverrideReason(reason: string | null | undefined): boolean {
+  return Boolean(reason && reason.trim().length > 0)
+}
