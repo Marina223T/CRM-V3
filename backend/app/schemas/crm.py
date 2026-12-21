@@ -7,13 +7,13 @@ from pydantic import BaseModel, Field, EmailStr, model_validator
 
 # ─── Territory Schemas ────────────────────────────────────────────────────────
 
-TERRITORY_LEVELS = ("country", "governorate", "city", "district", "area")
+TERRITORY_LEVELS = ("governorate", "brick")
 
 
 class TerritoryCreate(BaseModel):
     name: str = Field(..., min_length=2, max_length=150)
     name_ar: Optional[str] = Field(None, max_length=150)
-    level: Literal["country", "governorate", "city", "district", "area"] = "city"
+    level: Literal["governorate", "brick"] = "brick"
     parent_id: Optional[uuid.UUID] = None
     primary_manager_id: Optional[uuid.UUID] = None
     region: Optional[str] = Field(None, max_length=100)
@@ -24,7 +24,7 @@ class TerritoryCreate(BaseModel):
 class TerritoryUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=2, max_length=150)
     name_ar: Optional[str] = Field(None, max_length=150)
-    level: Optional[Literal["country", "governorate", "city", "district", "area"]] = None
+    level: Optional[Literal["governorate", "brick"]] = None
     parent_id: Optional[uuid.UUID] = None
     clear_parent: bool = False
     primary_manager_id: Optional[uuid.UUID] = None
@@ -66,7 +66,7 @@ class TerritoryResponse(BaseModel):
     id: str
     name: str
     name_ar: Optional[str] = None
-    level: str = "city"
+    level: str = "brick"
     parent_id: Optional[str] = None
     parent_name: Optional[str] = None
     primary_manager_id: Optional[str] = None

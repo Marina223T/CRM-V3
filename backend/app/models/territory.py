@@ -25,7 +25,7 @@ class Territory(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     name = Column(Text, nullable=False)
     name_ar = Column(Text, nullable=True)
-    level = Column(Text, nullable=False, default="city")  # country | governorate | city | district | area
+    level = Column(Text, nullable=False, default="brick")  # governorate | brick
     parent_id = Column(UUID(as_uuid=True), ForeignKey("territories.id", ondelete="RESTRICT"), nullable=True)
     primary_manager_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     region = Column(Text, nullable=True)  # Legacy parent region text e.g. "gharbia", "Delta"
@@ -59,7 +59,7 @@ class Territory(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "level IN ('country', 'governorate', 'city', 'district', 'area')",
+            "level IN ('governorate', 'brick')",
             name="chk_territory_level",
         ),
         Index("idx_territories_name_lower", "name"),

@@ -16,7 +16,7 @@ function csrfHeaders(): Record<string, string> {
   return csrf ? { 'X-CSRF-Token': csrf } : {}
 }
 
-export type TerritoryLevel = 'country' | 'governorate' | 'city' | 'district' | 'area'
+export type TerritoryLevel = 'governorate' | 'brick'
 
 export interface TerritoryAssignedUserItem {
   id: string

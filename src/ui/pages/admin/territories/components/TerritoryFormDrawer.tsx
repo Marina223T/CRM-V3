@@ -22,11 +22,8 @@ export interface TerritoryFormDrawerProps {
 }
 
 const VALID_PARENT_LEVELS: Record<TerritoryLevel, (TerritoryLevel | null)[]> = {
-  country: [null],
-  governorate: [null, 'country'],
-  city: ['governorate'],
-  district: ['city', 'district'],
-  area: ['city', 'district', 'area'],
+  governorate: [null],
+  brick: ['governorate'],
 }
 
 const sectionStyle: React.CSSProperties = {
@@ -103,7 +100,7 @@ export function TerritoryFormDrawer({
     if (territory) {
       setName(territory.name)
       setNameAr(territory.name_ar || '')
-      setLevel((territory.level as TerritoryLevel) || 'city')
+      setLevel((territory.level as TerritoryLevel) || 'brick')
       setParentId(territory.parent_id || '')
       setPrimaryManagerId(territory.primary_manager_id || '')
       setIsActive(territory.is_active)
@@ -319,11 +316,8 @@ export function TerritoryFormDrawer({
                   setParentId('')
                 }}
               >
-                <option value="country">{isAr ? 'دولة (مثل مصر)' : 'Country (e.g. Egypt)'}</option>
                 <option value="governorate">{isAr ? 'محافظة' : 'Governorate'}</option>
-                <option value="city">{isAr ? 'مدينة' : 'City'}</option>
-                <option value="district">{isAr ? 'حي / مركز' : 'District'}</option>
-                <option value="area">{isAr ? 'منطقة فرعية' : 'Smaller Area'}</option>
+                <option value="brick">{isAr ? 'بريك' : 'Brick'}</option>
               </select>
             </div>
 
@@ -335,16 +329,16 @@ export function TerritoryFormDrawer({
                 className="geo-form-field"
                 value={parentId}
                 onChange={(e) => setParentId(e.target.value)}
-                disabled={level === 'country'}
+                disabled={level === 'governorate'}
               >
                 <option value="">
-                  {level === 'country'
-                    ? isAr ? '— مستوى أعلى (دولة) —' : '— Root (Country) —'
-                    : isAr ? '— اختر الموقع الأب —' : '— Select Parent —'}
+                  {level === 'governorate'
+                    ? isAr ? '— مستوى أعلى (محافظة) —' : '— Root (Governorate) —'
+                    : isAr ? '— اختر المحافظة —' : '— Select Governorate —'}
                 </option>
                 {validParents.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {isAr ? (p.name_ar || p.name) : p.name} ({p.level})
+                    {isAr ? (p.name_ar || p.name) : p.name} ({isAr ? 'محافظة' : 'Governorate'})
                   </option>
                 ))}
               </select>

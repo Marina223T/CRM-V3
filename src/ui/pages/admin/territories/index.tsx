@@ -96,7 +96,7 @@ export default function AdminTerritoriesPage() {
   const cities = useMemo(
     () =>
       allTerritories.filter(
-        (item) => item.level === 'city' && (!filterGovId || item.parent_id === filterGovId)
+        (item) => item.level === 'brick' && (!filterGovId || item.parent_id === filterGovId)
       ),
     [allTerritories, filterGovId]
   )
@@ -180,7 +180,7 @@ export default function AdminTerritoriesPage() {
           onChange={(e) => setFilterCityId(e.target.value)}
           style={{ maxWidth: '200px' }}
         >
-          <option value="">{isAr ? 'جميع المدن' : 'All Cities'}</option>
+          <option value="">{isAr ? 'جميع البريكات' : 'All Bricks'}</option>
           {cities.map((c) => (
             <option key={c.id} value={c.id}>
               {isAr ? (c.name_ar || c.name) : c.name}

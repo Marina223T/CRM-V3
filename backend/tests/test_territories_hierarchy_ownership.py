@@ -116,7 +116,7 @@ class TestTerritoriesHierarchyAndOwnership(unittest.TestCase):
         rep1_cookies = self._login("rep1_terr@navigen.com")
         rep2_cookies = self._login("rep2_terr@navigen.com")
 
-        # 1. Create Governorate -> City -> Smaller Area
+        # 1. Create Governorate -> Brick
         gov_res = self.client.post(
             "/api/v1/crm/territories",
             json={"name": "Gharbia", "name_ar": "الغربية", "level": "governorate", "primary_manager_id": str(self.bum.id)},
@@ -126,18 +126,28 @@ class TestTerritoriesHierarchyAndOwnership(unittest.TestCase):
         self.assertEqual(gov_res.status_code, 201, gov_res.text)
         gov_id = gov_res.json()["id"]
 
-        # City without governorate parent rejected
-        bad_city = self.client.post(
+        # Old levels (country, city, district, area) are rejected
+        for legacy_lvl in ("country", "city", "district", "area"):
+            bad_lvl = self.client.post(
+                "/api/v1/crm/territories",
+                json={"name": f"Bad {legacy_lvl}", "level": legacy_lvl, "parent_id": gov_id if legacy_lvl != "country" else None},
+                cookies=admin_cookies,
+                headers={"X-CSRF-Token": admin_cookies.get("navigen_csrf", "")},
+            )
+            self.assertEqual(bad_lvl.status_code, 422, f"Expected 422 for {legacy_lvl}, got {bad_lvl.status_code}")
+
+        # Brick without governorate parent rejected
+        bad_brick = self.client.post(
             "/api/v1/crm/territories",
-            json={"name": "Orphan City", "level": "city"},
+            json={"name": "Orphan Brick", "level": "brick"},
             cookies=admin_cookies,
             headers={"X-CSRF-Token": admin_cookies.get("navigen_csrf", "")},
         )
-        self.assertEqual(bad_city.status_code, 400)
+        self.assertEqual(bad_brick.status_code, 400)
 
         tanta_res = self.client.post(
             "/api/v1/crm/territories",
-            json={"name": "Tanta", "name_ar": "طنطا", "level": "city", "parent_id": gov_id},
+            json={"name": "Tanta", "name_ar": "طنطا", "level": "brick", "parent_id": gov_id},
             cookies=admin_cookies,
             headers={"X-CSRF-Token": admin_cookies.get("navigen_csrf", "")},
         )
@@ -150,37 +160,37 @@ class TestTerritoriesHierarchyAndOwnership(unittest.TestCase):
         # Duplicate under same parent rejected
         dup_tanta = self.client.post(
             "/api/v1/crm/territories",
-            json={"name": "tanta", "level": "city", "parent_id": gov_id},
+            json={"name": "tanta", "level": "brick", "parent_id": gov_id},
             cookies=admin_cookies,
             headers={"X-CSRF-Token": admin_cookies.get("navigen_csrf", "")},
         )
         self.assertEqual(dup_tanta.status_code, 409)
 
-        # Area under Tanta
-        area_res = self.client.post(
+        # Brick under a Brick is refused with a clear message
+        brick_under_brick = self.client.post(
             "/api/v1/crm/territories",
-            json={"name": "Tanta East", "level": "area", "parent_id": tanta_id},
+            json={"name": "Tanta East", "level": "brick", "parent_id": tanta_id},
             cookies=admin_cookies,
             headers={"X-CSRF-Token": admin_cookies.get("navigen_csrf", "")},
         )
-        self.assertEqual(area_res.status_code, 201, area_res.text)
-        area_id = area_res.json()["id"]
+        self.assertEqual(brick_under_brick.status_code, 400)
+        self.assertIn("Brick", brick_under_brick.json()["detail"])
 
-        # Circular parent rejected
+        # Circular parent rejected (governorate cannot be placed under brick)
         circ = self.client.put(
             f"/api/v1/crm/territories/{gov_id}",
-            json={"parent_id": area_id},
+            json={"parent_id": tanta_id},
             cookies=admin_cookies,
             headers={"X-CSRF-Token": admin_cookies.get("navigen_csrf", "")},
         )
         self.assertEqual(circ.status_code, 400)
 
-        # 2 & 3. Child city Mahalla overrides inherited BUM with FLM (same management level)
+        # 2 & 3. Child brick Mahalla overrides inherited BUM with FLM (same management level)
         mahalla_res = self.client.post(
             "/api/v1/crm/territories",
             json={
                 "name": "El Mahalla El Kubra",
-                "level": "city",
+                "level": "brick",
                 "parent_id": gov_id,
                 "primary_manager_id": str(self.flm.id),
             },
@@ -192,9 +202,9 @@ class TestTerritoriesHierarchyAndOwnership(unittest.TestCase):
         self.assertEqual(mahalla_res.json()["effective_manager_id"], str(self.flm.id))
         self.assertFalse(mahalla_res.json()["is_inherited_manager"])
 
-        # 4. Assign Reps to city/area
+        # 4. Assign Reps to bricks
         a1 = self.client.post(
-            f"/api/v1/crm/territories/{area_id}/assign",
+            f"/api/v1/crm/territories/{tanta_id}/assign",
             json={"user_id": str(self.rep1.id), "role_in_territory": "assigned_rep"},
             cookies=admin_cookies,
             headers={"X-CSRF-Token": admin_cookies.get("navigen_csrf", "")},
@@ -209,12 +219,11 @@ class TestTerritoriesHierarchyAndOwnership(unittest.TestCase):
         )
         self.assertEqual(a2.status_code, 200, a2.text)
 
-        # 5. BUM and FLM see only their authorized territories
+        # 5. BUM (on Gharbia) inherits down to Tanta brick; FLM (on Mahalla brick) sees only Mahalla brick
         bum_list = self.client.get("/api/v1/crm/territories", cookies=bum_cookies).json()["items"]
         bum_ids = {t["id"] for t in bum_list}
         self.assertIn(gov_id, bum_ids)
         self.assertIn(tanta_id, bum_ids)
-        self.assertIn(area_id, bum_ids)
         self.assertNotIn(mahalla_id, bum_ids)  # Overridden by FLM!
 
         flm_list = self.client.get("/api/v1/crm/territories", cookies=flm_cookies).json()["items"]
@@ -254,3 +263,60 @@ class TestTerritoriesHierarchyAndOwnership(unittest.TestCase):
         self.assertEqual(confirm_res.status_code, 200)
         self.db.expire_all()
         self.assertEqual(self.db.get(User, self.rep1.id).manager_id, self.bum.id)
+
+    def test_db_constraint_and_two_level_migration_reparenting(self):
+        from sqlalchemy.exc import IntegrityError
+        import importlib
+        mig = importlib.import_module("migrations.versions.p6q7r8s9t0u1_territory_levels_governorate_brick")
+
+        # 1. DB check constraint rejects legacy levels
+        bad = Territory(name="Bad DB Level", level="city")
+        self.db.add(bad)
+        with self.assertRaises(IntegrityError):
+            self.db.flush()
+        self.db.rollback()
+
+        # 2. Verify migration upgrade converts country->governorate, city/district/area->brick, and re-parents nested bricks
+        # Temporarily drop constraint, insert legacy multi-level tree, run migration upgrade logic
+        self.db.execute(text("ALTER TABLE territories DROP CONSTRAINT chk_territory_level"))
+        c_id, g_id, ci_id, d_id, a_id = [uuid.uuid4() for _ in range(5)]
+        self.db.execute(
+            text(
+                "INSERT INTO territories (id, name, level, parent_id, target, target_currency, is_active, created_at, updated_at) VALUES "
+                "(:c, 'Egypt', 'country', NULL, 0, 'EGP', true, now(), now()), "
+                "(:g, 'Gharbia', 'governorate', :c, 0, 'EGP', true, now(), now()), "
+                "(:ci, 'Tanta', 'city', :g, 0, 'EGP', true, now(), now()), "
+                "(:d, 'Tanta 1', 'district', :ci, 0, 'EGP', true, now(), now()), "
+                "(:a, 'El Bahr St', 'area', :d, 0, 'EGP', true, now(), now())"
+            ),
+            {"c": c_id, "g": g_id, "ci": ci_id, "d": d_id, "a": a_id},
+        )
+        self.db.execute(
+            text("ALTER TABLE territories ADD CONSTRAINT chk_territory_level CHECK (level IN ('country', 'governorate', 'city', 'district', 'area'))")
+        )
+        self.db.commit()
+
+        # Run migration upgrade logic via Alembic Op
+        from alembic.runtime.migration import MigrationContext
+        from alembic.operations import Operations
+        with self.engine.begin() as conn:
+            ctx = MigrationContext.configure(conn)
+            with Operations.context(ctx):
+                mig.upgrade()
+
+        self.db.expire_all()
+        c = self.db.get(Territory, c_id)
+        g = self.db.get(Territory, g_id)
+        ci = self.db.get(Territory, ci_id)
+        d = self.db.get(Territory, d_id)
+        a = self.db.get(Territory, a_id)
+
+        self.assertEqual(c.level, "governorate")
+        self.assertEqual(g.level, "governorate")
+        self.assertEqual(ci.level, "brick")
+        self.assertEqual(d.level, "brick")
+        self.assertEqual(a.level, "brick")
+        # Nested bricks (district & area) re-parented to their ancestor governorate (Gharbia)
+        self.assertEqual(ci.parent_id, g_id)
+        self.assertEqual(d.parent_id, g_id)
+        self.assertEqual(a.parent_id, g_id)

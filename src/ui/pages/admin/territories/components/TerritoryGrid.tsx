@@ -18,19 +18,13 @@ export interface TerritoryGridProps {
 }
 
 const LEVEL_BADGE: Record<string, { en: string; ar: string; bg: string; color: string }> = {
-  country: { en: 'Country', ar: 'دولة', bg: 'rgba(15,23,42,0.08)', color: '#0f172a' },
   governorate: { en: 'Governorate', ar: 'محافظة', bg: 'rgba(37,99,235,0.1)', color: '#2563eb' },
-  city: { en: 'City', ar: 'مدينة', bg: 'rgba(16,185,129,0.1)', color: '#059669' },
-  district: { en: 'District', ar: 'حي / مركز', bg: 'rgba(124,58,237,0.1)', color: '#7c3aed' },
-  area: { en: 'Area', ar: 'منطقة', bg: 'rgba(245,158,11,0.1)', color: '#d97706' },
+  brick: { en: 'Brick', ar: 'بريك', bg: 'rgba(16,185,129,0.1)', color: '#059669' },
 }
 
 const NEXT_CHILD_LEVEL: Record<string, TerritoryLevel | null> = {
-  country: 'governorate',
-  governorate: 'city',
-  city: 'district',
-  district: 'area',
-  area: 'area',
+  governorate: 'brick',
+  brick: null,
 }
 
 export function TerritoryGrid({
@@ -98,7 +92,7 @@ export function TerritoryGrid({
     const children = childrenByParent.get(terr.id) ?? []
     const isCollapsed = Boolean(collapsed[terr.id])
     const name = isAr ? (terr.name_ar || terr.name) : terr.name
-    const badge = LEVEL_BADGE[terr.level] || LEVEL_BADGE.city
+    const badge = LEVEL_BADGE[terr.level] || LEVEL_BADGE.brick
     const nextLevel = NEXT_CHILD_LEVEL[terr.level]
     const targetStr = `${terr.target_currency} ${Number(terr.target).toLocaleString()}`
     const assignedUsers = terr.assigned_users ?? []
@@ -198,7 +192,7 @@ export function TerritoryGrid({
                 style={{ height: '32px', padding: '0 10px', fontSize: '12px' }}
               >
                 <Plus size={13} style={{ marginInlineEnd: '4px' }} />
-                {isAr ? 'إضافة فرع' : 'Add Child'}
+                {isAr ? 'إضافة بريك' : 'Add Brick'}
               </Button>
             )}
 
