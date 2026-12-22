@@ -38,15 +38,15 @@ export interface DailyReportPageProps {
 
 function statusBadge(status: string, isAr: boolean) {
   if (status === 'draft') {
-    return { bg: 'rgba(100, 116, 139, 0.14)', fg: '#475569', label: isAr ? 'مسودة' : 'Draft' }
+    return { bg: 'var(--input-bg)', fg: 'var(--text-secondary)', label: isAr ? 'مسودة' : 'Draft' }
   }
   if (status === 'approved') {
-    return { bg: 'rgba(22, 163, 74, 0.12)', fg: '#15803d', label: isAr ? 'معتمد' : 'Approved' }
+    return { bg: 'var(--green-bg)', fg: 'var(--green-text)', label: isAr ? 'معتمد' : 'Approved' }
   }
   if (status === 'rejected') {
-    return { bg: 'rgba(220, 38, 38, 0.12)', fg: '#b91c1c', label: isAr ? 'مرفوض' : 'Rejected' }
+    return { bg: 'var(--rose-bg)', fg: 'var(--rose-text)', label: isAr ? 'مرفوض' : 'Rejected' }
   }
-  return { bg: 'rgba(37, 99, 235, 0.12)', fg: '#1d4ed8', label: isAr ? 'مرسل للمراجعة' : 'Pending Review' }
+  return { bg: 'rgba(128, 170, 211, 0.16)', fg: 'var(--link-text)', label: isAr ? 'مرسل للمراجعة' : 'Pending Review' }
 }
 
 function getCairoDateStr(tzName = 'Africa/Cairo'): string {
@@ -269,7 +269,7 @@ export default function DailyReportPage({ onNewVisit, onAddDoctor }: DailyReport
                 {isAr ? 'الموعد النهائي:' : 'Deadline:'} <strong>{plan.daily_report_deadline_time}</strong> ({plan.timezone_name})
               </span>
               {todayHoliday && (
-                <span style={{ padding: '2px 8px', borderRadius: '999px', background: 'rgba(217, 119, 6, 0.14)', color: '#b45309', fontWeight: 600 }}>
+                <span style={{ padding: '2px 8px', borderRadius: '999px', background: 'var(--amber-bg)', color: 'var(--amber-text)', fontWeight: 600 }}>
                   {isAr ? `إجازة اليوم: ${todayHoliday.name}` : `Holiday Today: ${todayHoliday.name}`}
                 </span>
               )}
@@ -298,14 +298,14 @@ export default function DailyReportPage({ onNewVisit, onAddDoctor }: DailyReport
       </div>
 
       {error && (
-        <div style={{ marginBottom: '14px', padding: '12px 16px', borderRadius: '10px', background: 'rgba(220,38,38,0.08)', border: '1px solid rgba(220,38,38,0.25)', color: '#b91c1c', display: 'flex', gap: '8px', alignItems: 'center' }}>
+        <div style={{ marginBottom: '14px', padding: '12px 16px', borderRadius: '10px', background: 'var(--rose-bg)', border: '1px solid var(--rose)', color: 'var(--rose-text)', display: 'flex', gap: '8px', alignItems: 'center' }}>
           <AlertTriangle style={{ width: '16px', height: '16px', flexShrink: 0 }} />
           <span>{error}</span>
         </div>
       )}
 
       {notice && (
-        <div style={{ marginBottom: '14px', padding: '12px 16px', borderRadius: '10px', background: 'rgba(22,163,74,0.08)', border: '1px solid rgba(22,163,74,0.25)', color: '#15803d', display: 'flex', gap: '8px', alignItems: 'center' }}>
+        <div style={{ marginBottom: '14px', padding: '12px 16px', borderRadius: '10px', background: 'var(--green-bg)', border: '1px solid var(--green)', color: 'var(--green-text)', display: 'flex', gap: '8px', alignItems: 'center' }}>
           <CheckCircle2 style={{ width: '16px', height: '16px', flexShrink: 0 }} />
           <span>{notice}</span>
         </div>
@@ -313,7 +313,7 @@ export default function DailyReportPage({ onNewVisit, onAddDoctor }: DailyReport
 
       {summary && (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '12px', marginBottom: '20px' }}>
-          <div style={{ padding: '14px', borderRadius: '10px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--surface-card, #fff)' }}>
+          <div style={{ padding: '14px', borderRadius: '10px', border: '1px solid var(--border-subtle)', background: 'var(--card-bg)', color: 'var(--card-text)' }}>
             <div style={{ fontSize: '12px', color: 'var(--text-muted, #64748b)' }}>{isAr ? 'نسبة تنفيذ الزيارات (Call Rate)' : 'Call Rate'}</div>
             <div style={{ fontSize: '22px', fontWeight: 700, marginTop: '4px' }}>
               {summary.call_rate !== null && summary.call_rate !== undefined ? `${summary.call_rate}%` : 'N/A'}
@@ -322,35 +322,35 @@ export default function DailyReportPage({ onNewVisit, onAddDoctor }: DailyReport
               {summary.planned_visits} / {summary.eligible_planned_visits ?? summary.planned_visits} {isAr ? 'زيارات مخططة' : 'planned completed'}
             </div>
           </div>
-          <div style={{ padding: '14px', borderRadius: '10px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--surface-card, #fff)' }}>
+          <div style={{ padding: '14px', borderRadius: '10px', border: '1px solid var(--border-subtle)', background: 'var(--card-bg)', color: 'var(--card-text)' }}>
             <div style={{ fontSize: '12px', color: 'var(--text-muted, #64748b)' }}>{isAr ? 'زيارات مخططة مكتملة' : 'Planned Visits'}</div>
             <div style={{ fontSize: '22px', fontWeight: 700, marginTop: '4px' }}>{summary.planned_visits}</div>
           </div>
-          <div style={{ padding: '14px', borderRadius: '10px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--surface-card, #fff)' }}>
+          <div style={{ padding: '14px', borderRadius: '10px', border: '1px solid var(--border-subtle)', background: 'var(--card-bg)', color: 'var(--card-text)' }}>
             <div style={{ fontSize: '12px', color: 'var(--text-muted, #64748b)' }}>{isAr ? 'زيارات مجدولة' : 'Scheduled Visits'}</div>
             <div style={{ fontSize: '22px', fontWeight: 700, marginTop: '4px' }}>{summary.scheduled_planned_visits ?? 0}</div>
           </div>
-          <div style={{ padding: '14px', borderRadius: '10px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--surface-card, #fff)' }}>
+          <div style={{ padding: '14px', borderRadius: '10px', border: '1px solid var(--border-subtle)', background: 'var(--card-bg)', color: 'var(--card-text)' }}>
             <div style={{ fontSize: '12px', color: 'var(--text-muted, #64748b)' }}>{isAr ? 'لم تتم الزيارة (مخططة)' : 'Not Visited (Planned)'}</div>
             <div style={{ fontSize: '22px', fontWeight: 700, marginTop: '4px' }}>{summary.not_visited_planned_visits ?? 0}</div>
           </div>
-          <div style={{ padding: '14px', borderRadius: '10px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--surface-card, #fff)' }}>
+          <div style={{ padding: '14px', borderRadius: '10px', border: '1px solid var(--border-subtle)', background: 'var(--card-bg)', color: 'var(--card-text)' }}>
             <div style={{ fontSize: '12px', color: 'var(--text-muted, #64748b)' }}>{isAr ? 'زيارات غير مخططة مكتملة' : 'Unplanned Visits'}</div>
             <div style={{ fontSize: '22px', fontWeight: 700, marginTop: '4px' }}>{summary.unplanned_visits}</div>
           </div>
-          <div style={{ padding: '14px', borderRadius: '10px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--surface-card, #fff)' }}>
+          <div style={{ padding: '14px', borderRadius: '10px', border: '1px solid var(--border-subtle)', background: 'var(--card-bg)', color: 'var(--card-text)' }}>
             <div style={{ fontSize: '12px', color: 'var(--text-muted, #64748b)' }}>{isAr ? 'تقارير متأخرة' : 'Late Reports'}</div>
             <div style={{ fontSize: '22px', fontWeight: 700, marginTop: '4px' }}>{summary.late_reports}</div>
           </div>
           {(summary.leave_days_count ?? 0) > 0 && (
-            <div style={{ padding: '14px', borderRadius: '10px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--surface-card, #fff)' }}>
+            <div style={{ padding: '14px', borderRadius: '10px', border: '1px solid var(--border-subtle)', background: 'var(--card-bg)', color: 'var(--card-text)' }}>
               <div style={{ fontSize: '12px', color: 'var(--text-muted, #64748b)' }}>{isAr ? 'أيام الإجازة' : 'Leave Days'}</div>
-              <div style={{ fontSize: '22px', fontWeight: 700, marginTop: '4px', color: '#7c3aed' }}>{summary.leave_days_count}</div>
+              <div style={{ fontSize: '22px', fontWeight: 700, marginTop: '4px', color: 'var(--purple-text)' }}>{summary.leave_days_count}</div>
             </div>
           )}
-          <div style={{ padding: '14px', borderRadius: '10px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--surface-card, #fff)' }}>
+          <div style={{ padding: '14px', borderRadius: '10px', border: '1px solid var(--border-subtle)', background: 'var(--card-bg)', color: 'var(--card-text)' }}>
             <div style={{ fontSize: '12px', color: 'var(--text-muted, #64748b)' }}>{isAr ? 'تقارير مفقودة' : 'Missing Reports'}</div>
-            <div style={{ fontSize: '22px', fontWeight: 700, marginTop: '4px', color: summary.missing_reports_count > 0 ? '#b91c1c' : 'inherit' }}>
+            <div style={{ fontSize: '22px', fontWeight: 700, marginTop: '4px', color: summary.missing_reports_count > 0 ? 'var(--rose-text)' : 'inherit' }}>
               {summary.missing_reports_count}
             </div>
           </div>
@@ -361,7 +361,7 @@ export default function DailyReportPage({ onNewVisit, onAddDoctor }: DailyReport
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '16px', marginBottom: '24px' }}>
           <form
             onSubmit={(e) => void handleSubmit(e)}
-            style={{ padding: '18px', borderRadius: '12px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--surface-card, #fff)', display: 'grid', gap: '12px' }}
+            style={{ padding: '18px', borderRadius: '12px', border: '1px solid var(--border-subtle)', background: 'var(--card-bg)', color: 'var(--card-text)', display: 'grid', gap: '12px' }}
           >
             <h3 style={{ margin: 0, fontSize: '15px', display: 'flex', alignItems: 'center', gap: '8px' }}>
               <Send style={{ width: '15px', height: '15px' }} />
@@ -374,7 +374,7 @@ export default function DailyReportPage({ onNewVisit, onAddDoctor }: DailyReport
                 value={reportDate}
                 max={todayStr}
                 onChange={(e) => setReportDate(e.target.value)}
-                style={{ padding: '9px 10px', borderRadius: '8px', border: '1px solid var(--border-subtle, #cbd5e1)' }}
+                style={{ padding: '9px 10px', borderRadius: '8px', border: '1px solid var(--border-input)', background: 'var(--input-bg)', color: 'var(--input-text)' }}
               />
             </label>
             <label style={{ display: 'grid', gap: '4px', fontSize: '13px', fontWeight: 600 }}>
@@ -384,7 +384,7 @@ export default function DailyReportPage({ onNewVisit, onAddDoctor }: DailyReport
                 value={summaryNotes}
                 onChange={(e) => setSummaryNotes(e.target.value)}
                 placeholder={isAr ? 'ملخص النشاط اليومي...' : 'Key highlights, clinic coverage, follow-ups...'}
-                style={{ padding: '9px 10px', borderRadius: '8px', border: '1px solid var(--border-subtle, #cbd5e1)' }}
+                style={{ padding: '9px 10px', borderRadius: '8px', border: '1px solid var(--border-input)', background: 'var(--input-bg)', color: 'var(--input-text)' }}
               />
             </label>
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -398,7 +398,7 @@ export default function DailyReportPage({ onNewVisit, onAddDoctor }: DailyReport
             </div>
           </form>
 
-          <div style={{ padding: '18px', borderRadius: '12px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--surface-card, #fff)', display: 'grid', gap: '10px', alignContent: 'start' }}>
+          <div style={{ padding: '18px', borderRadius: '12px', border: '1px solid var(--border-subtle)', background: 'var(--card-bg)', color: 'var(--card-text)', display: 'grid', gap: '10px', alignContent: 'start' }}>
             <h3 style={{ margin: 0, fontSize: '15px', display: 'flex', alignItems: 'center', gap: '8px' }}>
               <CalendarDays style={{ width: '15px', height: '15px' }} />
               {isAr ? 'زيارات اليوم' : "Today's Visits"} ({todayVisits.length})
@@ -431,8 +431,8 @@ export default function DailyReportPage({ onNewVisit, onAddDoctor }: DailyReport
                         borderRadius: '999px',
                         fontSize: '11px',
                         fontWeight: 600,
-                        background: v.is_unplanned ? 'rgba(217,119,6,0.12)' : 'rgba(37,99,235,0.12)',
-                        color: v.is_unplanned ? '#b45309' : '#1d4ed8',
+                        background: v.is_unplanned ? 'var(--amber-bg)' : 'rgba(128,170,211,0.16)',
+                        color: v.is_unplanned ? 'var(--amber-text)' : 'var(--link-text)',
                       }}
                     >
                       {v.is_unplanned ? (isAr ? 'غير مخططة' : 'Unplanned') : (isAr ? 'مخططة' : 'Planned')}
@@ -446,8 +446,8 @@ export default function DailyReportPage({ onNewVisit, onAddDoctor }: DailyReport
       )}
 
       {(isManager || isAdmin) && summary && summary.missing_reports.length > 0 && (
-        <div style={{ marginBottom: '24px', padding: '16px', borderRadius: '12px', border: '1px solid rgba(220,38,38,0.25)', background: 'rgba(220,38,38,0.03)' }}>
-          <h3 style={{ margin: '0 0 10px', fontSize: '15px', color: '#b91c1c' }}>
+        <div style={{ marginBottom: '24px', padding: '16px', borderRadius: '12px', border: '1px solid var(--rose)', background: 'var(--rose-bg)' }}>
+          <h3 style={{ margin: '0 0 10px', fontSize: '15px', color: 'var(--rose-text)' }}>
             {isAr ? 'التقارير المفقودة (أيام عمل بدون تقرير)' : 'Missing Reports'} ({summary.missing_reports.length})
           </h3>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
@@ -458,9 +458,9 @@ export default function DailyReportPage({ onNewVisit, onAddDoctor }: DailyReport
                   padding: '5px 10px',
                   borderRadius: '8px',
                   fontSize: '12px',
-                  background: '#ffffff',
-                  border: '1px solid rgba(220,38,38,0.25)',
-                  color: '#991b1b',
+                  background: 'var(--card-bg)',
+                  border: '1px solid var(--border-subtle)',
+                  color: 'var(--rose-text)',
                 }}
               >
                 {m.rep_name} · {m.report_date}
@@ -490,7 +490,8 @@ export default function DailyReportPage({ onNewVisit, onAddDoctor }: DailyReport
                   padding: '14px 16px',
                   borderRadius: '12px',
                   border: '1px solid var(--border-subtle, #e2e8f0)',
-                  background: 'var(--surface-card, #fff)',
+                  background: 'var(--card-bg)',
+                  color: 'var(--card-text)',
                   display: 'flex',
                   justifyContent: 'space-between',
                   alignItems: 'flex-start',
@@ -506,7 +507,7 @@ export default function DailyReportPage({ onNewVisit, onAddDoctor }: DailyReport
                       {st.label}
                     </span>
                     {r.is_late && (
-                      <span style={{ padding: '2px 9px', borderRadius: '999px', fontSize: '12px', fontWeight: 600, background: 'rgba(217,119,6,0.14)', color: '#b45309' }}>
+                      <span style={{ padding: '2px 9px', borderRadius: '999px', fontSize: '12px', fontWeight: 600, background: 'var(--amber-bg)', color: 'var(--amber-text)' }}>
                         {isAr ? 'تسليم متأخر' : 'Late Submission'}
                       </span>
                     )}
@@ -516,12 +517,12 @@ export default function DailyReportPage({ onNewVisit, onAddDoctor }: DailyReport
                   </div>
                   {r.summary_notes && <div style={{ fontSize: '13px' }}>{r.summary_notes}</div>}
                   {r.rejection_reason && (
-                    <div style={{ fontSize: '12px', color: '#b91c1c' }}>
+                    <div style={{ fontSize: '12px', color: 'var(--rose-text)' }}>
                       {isAr ? 'سبب الرفض:' : 'Rejection reason:'} {r.rejection_reason}
                     </div>
                   )}
                   {r.admin_correction_reason && (
-                    <div style={{ fontSize: '12px', color: '#6d28d9' }}>
+                    <div style={{ fontSize: '12px', color: 'var(--purple-text)' }}>
                       {isAr ? 'تصحيح إداري:' : 'Admin correction:'} {r.admin_correction_reason}
                     </div>
                   )}
@@ -589,7 +590,7 @@ export default function DailyReportPage({ onNewVisit, onAddDoctor }: DailyReport
       <StandardModal isOpen={Boolean(resubmitTarget)} onClose={() => setResubmitTarget(null)} title={isAr ? 'تعديل وإعادة إرسال التقرير اليومي' : 'Edit & Resubmit Daily Report'}>
         <div style={{ display: 'grid', gap: '12px' }}>
           {resubmitTarget?.status === 'approved' && (
-            <div style={{ padding: '10px 12px', borderRadius: '8px', background: 'rgba(217,119,6,0.1)', border: '1px solid rgba(217,119,6,0.3)', color: '#b45309', fontSize: '12px' }}>
+            <div style={{ padding: '10px 12px', borderRadius: '8px', background: 'var(--amber-bg)', border: '1px solid var(--amber)', color: 'var(--amber-text)', fontSize: '12px' }}>
               {isAr
                 ? 'تعديل تقرير معتمد سيلغي الاعتماد السابق ويعيده إلى حالة قيد المراجعة.'
                 : 'Editing an approved report will invalidate the previous approval and return it to Pending Review.'}
@@ -599,7 +600,7 @@ export default function DailyReportPage({ onNewVisit, onAddDoctor }: DailyReport
             rows={4}
             value={resubmitNotes}
             onChange={(e) => setResubmitNotes(e.target.value)}
-            style={{ padding: '9px 10px', borderRadius: '8px', border: '1px solid var(--border-subtle, #cbd5e1)' }}
+            style={{ padding: '9px 10px', borderRadius: '8px', border: '1px solid var(--border-input)', background: 'var(--input-bg)', color: 'var(--input-text)' }}
           />
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
             <Button variant="secondary" onClick={() => setResubmitTarget(null)} disabled={actionBusy}>{isAr ? 'إلغاء' : 'Cancel'}</Button>
@@ -627,7 +628,8 @@ export default function DailyReportPage({ onNewVisit, onAddDoctor }: DailyReport
                   padding: '10px 12px',
                   borderRadius: '8px',
                   border: '1px solid var(--border-subtle, #e2e8f0)',
-                  background: 'var(--surface-card, #fff)',
+                  background: 'var(--card-bg)',
+                  color: 'var(--card-text)',
                   display: 'grid',
                   gap: '4px',
                   fontSize: '12px',
@@ -641,12 +643,12 @@ export default function DailyReportPage({ onNewVisit, onAddDoctor }: DailyReport
                 <div>{isAr ? 'الزيارات:' : 'Visits:'} {h.total_visits_count} ({isAr ? 'مخططة' : 'Planned'}: {h.planned_visits_count}, {isAr ? 'غير مخططة' : 'Unplanned'}: {h.unplanned_visits_count})</div>
                 {h.summary_notes && <div>{h.summary_notes}</div>}
                 {h.rejection_reason && (
-                  <div style={{ color: '#b91c1c' }}>
+                  <div style={{ color: 'var(--rose-text)' }}>
                     {isAr ? 'سبب الرفض المسجل:' : 'Historical rejection reason:'} {h.rejection_reason}
                   </div>
                 )}
                 {h.correction_reason && (
-                  <div style={{ color: '#6d28d9' }}>
+                  <div style={{ color: 'var(--purple-text)' }}>
                     {isAr ? 'سبب التصحيح:' : 'Correction reason:'} {h.correction_reason}
                   </div>
                 )}
@@ -667,7 +669,7 @@ export default function DailyReportPage({ onNewVisit, onAddDoctor }: DailyReport
               value={rejectReason}
               onChange={(e) => setRejectReason(e.target.value)}
               placeholder={isAr ? 'اكتب سبب الرفض...' : 'Explain what needs to be updated...'}
-              style={{ padding: '9px 10px', borderRadius: '8px', border: '1px solid var(--border-subtle, #cbd5e1)' }}
+              style={{ padding: '9px 10px', borderRadius: '8px', border: '1px solid var(--border-input)', background: 'var(--input-bg)', color: 'var(--input-text)' }}
             />
           </label>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
@@ -685,7 +687,7 @@ export default function DailyReportPage({ onNewVisit, onAddDoctor }: DailyReport
             <select
               value={correctStatus}
               onChange={(e) => setCorrectStatus(e.target.value as any)}
-              style={{ padding: '9px 10px', borderRadius: '8px', border: '1px solid var(--border-subtle, #cbd5e1)' }}
+              style={{ padding: '9px 10px', borderRadius: '8px', border: '1px solid var(--border-input)', background: 'var(--input-bg)', color: 'var(--input-text)' }}
             >
               <option value="submitted">submitted</option>
               <option value="approved">approved</option>
@@ -698,7 +700,7 @@ export default function DailyReportPage({ onNewVisit, onAddDoctor }: DailyReport
               rows={3}
               value={correctNotes}
               onChange={(e) => setCorrectNotes(e.target.value)}
-              style={{ padding: '9px 10px', borderRadius: '8px', border: '1px solid var(--border-subtle, #cbd5e1)' }}
+              style={{ padding: '9px 10px', borderRadius: '8px', border: '1px solid var(--border-input)', background: 'var(--input-bg)', color: 'var(--input-text)' }}
             />
           </label>
           <label style={{ display: 'grid', gap: '4px', fontSize: '13px', fontWeight: 600 }}>
@@ -708,7 +710,7 @@ export default function DailyReportPage({ onNewVisit, onAddDoctor }: DailyReport
               value={correctReason}
               onChange={(e) => setCorrectReason(e.target.value)}
               placeholder={isAr ? 'سبب التصحيح...' : 'Audit reason for correction...'}
-              style={{ padding: '9px 10px', borderRadius: '8px', border: '1px solid var(--border-subtle, #cbd5e1)' }}
+              style={{ padding: '9px 10px', borderRadius: '8px', border: '1px solid var(--border-input)', background: 'var(--input-bg)', color: 'var(--input-text)' }}
             />
           </label>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
