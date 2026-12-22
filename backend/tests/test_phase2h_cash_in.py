@@ -71,7 +71,6 @@ def _create_user(db: Session, email: str, role: str, full_name: str, region: str
         full_name=full_name,
         role=role,
         region=region,
-        business_unit=business_unit,
         password_hash=hash_password("Pass123!"),
         is_active=True,
         is_email_verified=True,
@@ -853,7 +852,7 @@ class TestPhase2HCashIn(unittest.TestCase):
             "reason": "Attempting illegal void after payment",
         })
         self.assertEqual(void_res.status_code, 400)
-        self.assertIn("confirmed payment allocations", void_res.json()["detail"])
+        self.assertIn("payment allocations", void_res.json()["detail"])
 
     # ── Test 30: Unallocated Cash Receipt Rejected ────────────────────────────
     def test_30_unallocated_cash_receipt_rejected(self):

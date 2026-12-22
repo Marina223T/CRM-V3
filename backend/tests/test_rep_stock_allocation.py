@@ -23,7 +23,6 @@ def _mk_user(db, role: str, tag: str, bu: str | None = None, manager_id=None) ->
         password_hash=hash_password("TestPass123!"),
         full_name=f"RSA {role} {tag}",
         role=role,
-        business_unit=bu,
         manager_id=manager_id,
         is_active=True,
         is_email_verified=True,
@@ -122,7 +121,7 @@ def test_rep_stock_allocation_rbac_fefo_validation_and_reconciliation():
         flm_a = _mk_user(db, "first_line_manager", f"fa_{tag}", bu=f"BUA-{tag}", manager_id=bum_a.id)
         flm_other = _mk_user(db, "first_line_manager", f"fo_{tag}", bu=f"BUA-{tag}", manager_id=bum_a.id)
         rep_a = _mk_user(db, "rep", f"ra_{tag}", bu=f"BUA-{tag}", manager_id=flm_a.id)
-        rep_b = _mk_user(db, "rep", f"rb_{tag}", bu=f"BUB-{tag}")
+        rep_b = _mk_user(db, "rep", f"rb_{tag}", bu=f"BUB-{tag}", manager_id=bum_b.id)
         wh, wh2, prod, b_early, b_late, b_exp = _setup_inventory_fixture(db, admin, tag)
 
         # Assign wh to bum_a and flm_a (not bum_b or flm_other)

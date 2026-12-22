@@ -39,7 +39,6 @@ def _auth(u: User):
         is_active=u.is_active,
         is_email_verified=u.is_email_verified,
         approval_status=u.approval_status,
-        business_unit=u.business_unit,
         region=u.region,
     )
 
@@ -50,7 +49,6 @@ def _mk_user(db, role: str, bu: str | None = None, manager_id=None) -> User:
         full_name=f"SPR {role}",
         password_hash="x",
         role=role,
-        business_unit=bu,
         manager_id=manager_id,
         is_active=True,
         is_email_verified=True,
@@ -123,7 +121,7 @@ def test_standalone_eligibility_multi_invoice_allocation_batch_and_permissions()
         bu = f"BU-{uuid.uuid4().hex[:4]}"
         admin = _mk_user(db, "admin")
         bum = _mk_user(db, "business_unit_manager", bu=bu)
-        flm = _mk_user(db, "first_line_manager", bu=bu)
+        flm = _mk_user(db, "first_line_manager", bu=bu, manager_id=bum.id)
         rep = _mk_user(db, "rep", bu=bu, manager_id=flm.id)
         other_rep = _mk_user(db, "rep", bu=f"OTHER-{uuid.uuid4().hex[:4]}")
         mkt = _mk_user(db, "marketing_manager")
@@ -388,7 +386,7 @@ def test_approved_return_does_not_double_subtract_and_pending_cn_reserves_qty():
     try:
         admin = _mk_user(db, "admin")
         bum = _mk_user(db, "business_unit_manager", bu="BU-NODBL")
-        rep = _mk_user(db, "rep", bu="BU-NODBL")
+        rep = _mk_user(db, "rep", bu="BU-NODBL", manager_id=bum.id)
         dist = Distributor(name=f"NoDbl Dist {uuid.uuid4().hex[:6]}", code=f"ND-{uuid.uuid4().hex[:6]}", is_active=True)
         prod = Product(name=f"NoDbl Prod {uuid.uuid4().hex[:6]}", code=f"NP-{uuid.uuid4().hex[:6]}", is_active=True)
         wh = Warehouse(name=f"NoDbl WH {uuid.uuid4().hex[:6]}", code=f"NW-{uuid.uuid4().hex[:6]}", is_active=True)
@@ -476,7 +474,7 @@ def test_multi_invoice_return_scoping_and_all_roles_rbac():
     try:
         admin = _mk_user(db, "admin")
         bum = _mk_user(db, "business_unit_manager", bu="BU-RBAC")
-        flm = _mk_user(db, "first_line_manager")
+        flm = _mk_user(db, "first_line_manager", manager_id=bum.id)
         rep = _mk_user(db, "rep", manager_id=flm.id, bu="BU-RBAC")
         mkt = _mk_user(db, "marketing_manager")  # region=None
 

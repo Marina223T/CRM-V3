@@ -99,7 +99,6 @@ def _create_user(
         full_name=full_name,
         role=role,
         region=region,
-        business_unit=business_unit,
         manager_id=manager_id,
         password_hash=hash_password("Pass123!"),
         is_active=True,

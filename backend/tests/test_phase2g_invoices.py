@@ -82,7 +82,6 @@ def _create_user(db: Session, email: str, role: str, full_name: str, region: str
         full_name=full_name,
         role=role,
         region=region,
-        business_unit=business_unit,
         password_hash=hash_password("Pass123!"),
         is_active=True,
         is_email_verified=True,
@@ -279,7 +278,7 @@ class TestPhase2GInvoices(unittest.TestCase):
         res = self.admin_client.post("/api/v1/invoices", json=payload)
         self.assertEqual(res.status_code, 201, res.text)
         data = res.json()
-        self.assertTrue(data["invoice_number"].startswith("INV-"))
+        self.assertTrue(data["invoice_number"].startswith("DRAFT-"))
         self.assertEqual(data["status"], "draft")
         self.assertEqual(float(data["subtotal"]), 2000.0)  # 10 packs * 200.00 EGP
         self.assertEqual(float(data["total_amount"]), 2000.0)
@@ -403,7 +402,7 @@ class TestPhase2GInvoices(unittest.TestCase):
 
         parsed_uuid = uuid.UUID(inv["id"])
         self.assertIsInstance(parsed_uuid, uuid.UUID)
-        self.assertTrue(inv["invoice_number"].startswith("INV-"))
+        self.assertTrue(inv["invoice_number"].startswith("DRAFT-"))
 
     # ── Test 8: Unique invoice numbering ──────────────────────────────────────
     def test_08_unique_invoice_numbers(self):

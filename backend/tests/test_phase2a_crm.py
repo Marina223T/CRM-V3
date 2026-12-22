@@ -52,7 +52,6 @@ def _make_user(
         registration_source="admin_invitation",
         invitation_accepted_at=datetime.now(timezone.utc),
         manager_id=manager_id,
-        business_unit=business_unit,
         region=region,
     )
     db.add(u)
@@ -109,12 +108,13 @@ class TestPhase2ACRM(unittest.TestCase):
         bootstrap_first_admin("terr_admin@navigen.com", "Terr Admin", "Admin123!", secret=settings.BOOTSTRAP_SECRET)
         self._login("terr_admin@navigen.com")
 
-        # A. Create territory
+        # A. Create territory (governorate)
         res = self.client.post(
             "/api/v1/crm/territories",
             json={
                 "name": "North region",
                 "name_ar": "المنطقة الشمالية",
+                "level": "governorate",
                 "region": "Delta",
                 "target": 120000.00,
                 "target_currency": "EGP",
@@ -126,7 +126,7 @@ class TestPhase2ACRM(unittest.TestCase):
         # B. Duplicate territory name rejected
         res_dup = self.client.post(
             "/api/v1/crm/territories",
-            json={"name": "North region", "target": 50000.00},
+            json={"name": "North region", "level": "governorate", "target": 50000.00},
         )
         self.assertEqual(res_dup.status_code, 409)
 
@@ -153,7 +153,7 @@ class TestPhase2ACRM(unittest.TestCase):
 
         terr_res = self.client.post(
             "/api/v1/crm/territories",
-            json={"name": "Delta Hub", "target": 90000.00},
+            json={"name": "Delta Hub", "level": "governorate", "target": 90000.00},
         )
         self.assertEqual(terr_res.status_code, 201)
         terr_id = terr_res.json()["id"]
@@ -219,7 +219,7 @@ class TestPhase2ACRM(unittest.TestCase):
         self._login("hco_admin@navigen.com")
 
         # Create territory
-        t_res = self.client.post("/api/v1/crm/territories", json={"name": "Cairo Central", "target": 100000.00})
+        t_res = self.client.post("/api/v1/crm/territories", json={"name": "Cairo Central", "level": "governorate", "target": 100000.00})
         t_id = t_res.json()["id"]
 
         # A. Create HCO (Hospital) without HCP classification

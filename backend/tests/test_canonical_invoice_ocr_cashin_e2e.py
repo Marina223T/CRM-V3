@@ -23,6 +23,9 @@ from app.db.session import SessionLocal
 from app.main import app
 from app.models.cash_in import CashReceipt, CashReceiptAllocation
 from app.models.invoice import Invoice, InvoiceLine
+from app.models.inventory import Batch, StockBalance
+from app.models.product import Product
+from app.models.warehouse import Warehouse, WarehouseUserAssignment
 from app.models.ocr_document import InvoiceDocument, InvoiceDocumentLine, InvoiceDocumentReviewLog
 from app.models.sell_in import SellInOrder
 from app.models.sell_out import Distributor, DistributorWarehouse
@@ -102,6 +105,47 @@ class TestCanonicalInvoiceOcrCashInE2E(unittest.TestCase):
             is_active=True,
         )
         cls.db.add(cls.dist_other)
+        cls.src_wh = Warehouse(
+            code=f"SRC-WH-{cls.uid}",
+            name=f"Canon Source Warehouse {cls.uid}",
+            warehouse_type="main",
+            is_active=True,
+        )
+        cls.db.add(cls.src_wh)
+        cls.db.flush()
+        cls.db.add(WarehouseUserAssignment(
+            warehouse_id=cls.src_wh.id,
+            user_id=cls.bum.id,
+            role_in_warehouse="operator",
+        ))
+        cls.db.add(WarehouseUserAssignment(
+            warehouse_id=cls.src_wh.id,
+            user_id=cls.admin.id,
+            role_in_warehouse="manager",
+        ))
+        cls.product = Product(
+            name=f"Bevato 30 Tablets {cls.uid}",
+            code=f"BEV-{cls.uid}",
+            current_price=Decimal("500.00"),
+            is_active=True,
+        )
+        cls.db.add(cls.product)
+        cls.db.flush()
+        cls.batch = Batch(
+            product_id=cls.product.id,
+            batch_number="2602",
+            expiry_date=date(2028, 9, 1),
+            status="healthy",
+        )
+        cls.db.add(cls.batch)
+        cls.db.flush()
+        cls.db.add(StockBalance(
+            warehouse_id=cls.src_wh.id,
+            product_id=cls.product.id,
+            batch_id=cls.batch.id,
+            quantity=Decimal("100.0000"),
+            reserved_quantity=Decimal("0.0000"),
+        ))
         cls.db.commit()
         cls.db.refresh(cls.dist)
         cls.db.refresh(cls.warehouse)
@@ -119,7 +163,6 @@ class TestCanonicalInvoiceOcrCashInE2E(unittest.TestCase):
             full_name=full_name,
             role=role,
             region="Cairo",
-            business_unit=bu,
             manager_id=manager_id,
             password_hash=hash_password("Pass123!"),
             is_active=True,
@@ -139,8 +182,11 @@ class TestCanonicalInvoiceOcrCashInE2E(unittest.TestCase):
         cls.db.close()
 
     def test_01_alembic_head_and_historical_sellin_invoice_compatibility(self):
+        from alembic.config import Config
+        from alembic.script import ScriptDirectory
         rev = self.db.execute(text("SELECT version_num FROM alembic_version")).scalar()
-        self.assertEqual(rev, "n2b3c4d5e6f7")
+        head_rev = ScriptDirectory.from_config(Config("alembic.ini")).get_current_head()
+        self.assertEqual(rev, head_rev)
 
         # Verify historical SellInOrder-backed invoices remain readable & backfilled cleanly
         hist = self.db.query(Invoice).filter(Invoice.order_id.isnot(None)).first()
@@ -157,7 +203,12 @@ class TestCanonicalInvoiceOcrCashInE2E(unittest.TestCase):
             files = sorted(glob.glob(os.path.join("backend", "uploads", "invoices", "**", "*10.20*.jpeg"), recursive=True))
         self.assertTrue(len(files) >= 2, f"Expected supplied 10.20 images, found: {files}")
 
-        inv_file = next(p for p in files if "10.20.06" in os.path.basename(p))
+        inv_file = next((p for p in files if "10.20.06" in os.path.basename(p)), None)
+        if inv_file is None:
+            self.fail(
+                "Local fixture required: no image matching '10.20.06' found under backend/uploads/invoices "
+                f"(found: {[os.path.basename(p) for p in files]})."
+            )
         po_file = next(p for p in files if "10.20.05" in os.path.basename(p))
 
         # 1. Commercial invoice image (28731)
@@ -234,6 +285,7 @@ class TestCanonicalInvoiceOcrCashInE2E(unittest.TestCase):
             mime_type="image/jpeg",
             source="website",
             status="needs_review",
+            direction="sale",
             order_number=f"ORD-{self.uid}-2",
             supplier_id="NAVIGEN_PHARM",
             supplier_name="Navigen Pharm",
@@ -304,11 +356,14 @@ class TestCanonicalInvoiceOcrCashInE2E(unittest.TestCase):
                         "current_account_balance": "6000.00",
                         "subtotal": "5000.00",
                         "discount_total": "0.00",
+                        "direction": "sale",
+                        "source_warehouse_id": str(self.src_wh.id),
                         "tax_amount": "0.00",
                         "total_amount": "5000.00",
                         "lines": [
                             {
                                 **({"id": line_id} if line_id else {}),
+                                "matched_product_id": str(self.product.id),
                                 "product_name": "Bevato 30 Tablets",
                                 "quantity": 10,
                                 "unit_price": 500,
@@ -329,40 +384,32 @@ class TestCanonicalInvoiceOcrCashInE2E(unittest.TestCase):
             self.assertEqual(Decimal(str(r_corr.json()["previous_account_balance"])), Decimal("1000.00"))
             self.assertEqual(Decimal(str(r_corr.json()["current_account_balance"])), Decimal("6000.00"))
 
-            # 3. Approve explicitly (still 0 invoices / 0 cash receipts!)
+            # 3. Approve explicitly as Admin -> sale document posts & issues Invoice immediately (still 0 cash receipts!)
+            app.dependency_overrides[get_current_user] = lambda: self.admin
             r_app = self.client.post(f"/api/v1/ocr/documents/{doc_id}/review", json={"action": "approve"})
             self.assertEqual(r_app.status_code, 200, r_app.text)
             self.assertEqual(r_app.json()["status"], "approved")
-            self.assertEqual(self.db.query(Invoice).count(), invs_before)
+            self.assertEqual(self.db.query(Invoice).count(), invs_before + 1)
             self.assertEqual(self.db.query(CashReceipt).count(), crs_before)
 
             # Duplicate approve rejected cleanly
             r_dup_app = self.client.post(f"/api/v1/ocr/documents/{doc_id}/review", json={"action": "approve"})
-            self.assertEqual(r_dup_app.status_code, 400)
+            self.assertEqual(r_dup_app.status_code, 409)
+            app.dependency_overrides[get_current_user] = lambda: self.bum
 
-            # 4. Convert to Draft Invoice WITHOUT SellInOrder (order_id=None)
-            r_draft = self.client.post(
-                f"/api/v1/ocr/documents/{doc_id}/create-draft-invoice",
-                json={"distributor_id": str(self.dist.id), "order_id": None},
-            )
-            self.assertEqual(r_draft.status_code, 201, r_draft.text)
-            draft_inv_id = r_draft.json()["draft_invoice_id"]
-
-            # Duplicate conversion rejected
+            # 4. Duplicate draft conversion rejected since approval already posted the invoice
+            draft_inv_id = r_app.json().get("posted_invoice_id")
+            if not draft_inv_id:
+                inv_row = self.db.query(Invoice).order_by(Invoice.created_at.desc()).first()
+                draft_inv_id = str(inv_row.id)
             r_dup_conv = self.client.post(
                 f"/api/v1/ocr/documents/{doc_id}/create-draft-invoice",
                 json={"distributor_id": str(self.dist.id), "order_id": None},
             )
             self.assertEqual(r_dup_conv.status_code, 400)
 
-            # Verify Draft invoice is NOT yet in Cash-In outstanding and created NO CashReceipt
-            ar_before_issue = CashInService.get_distributor_ar_summary(self.db, self.bum)
-            dist_ar_draft = next((x for x in ar_before_issue["items"] if str(x["distributor_id"]) == str(self.dist.id)), None)
-            self.assertEqual(dist_ar_draft["outstanding"], Decimal("0.00"))
-            self.assertEqual(self.db.query(CashReceipt).count(), crs_before)
-
-            # 5. Explicitly Issue invoice -> now owes 5000.00 EGP in Cash-In!
-            r_iss = self.client.post(f"/api/v1/invoices/{draft_inv_id}/issue")
+            # 5. Verify posted invoice is issued -> now owes 5000.00 EGP in Cash-In!
+            r_iss = self.client.get(f"/api/v1/invoices/{draft_inv_id}")
             self.assertEqual(r_iss.status_code, 200, r_iss.text)
             self.assertEqual(r_iss.json()["status"], "issued")
             self.assertEqual(r_iss.json()["order_number"], order_num)

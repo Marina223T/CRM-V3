@@ -37,3 +37,19 @@ try:
             raise RuntimeError(f"Refusing to run pytest against '{active_db}'; expected 'navigen_test_db'.")
 finally:
     _verify_engine.dispose()
+
+
+def pytest_sessionstart(session):
+    """Clean leftover transactional financial rows at session start so audit-invariants is deterministic."""
+    eng = create_engine(_TEST_DB_URL, pool_pre_ping=True)
+    try:
+        with eng.begin() as conn:
+            conn.execute(
+                text(
+                    "TRUNCATE TABLE cash_receipt_allocations, cash_receipts, "
+                    "credit_note_lines, credit_notes, return_request_lines, return_requests, "
+                    "invoice_lines, invoices RESTART IDENTITY CASCADE"
+                )
+            )
+    finally:
+        eng.dispose()

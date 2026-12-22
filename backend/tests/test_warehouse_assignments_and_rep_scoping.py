@@ -58,7 +58,6 @@ def _auth_user(u: User):
         is_active=u.is_active,
         is_email_verified=u.is_email_verified,
         approval_status=u.approval_status,
-        business_unit=u.business_unit,
     )
 
 

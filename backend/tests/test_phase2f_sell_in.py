@@ -80,7 +80,6 @@ def _create_user(db: Session, email: str, role: str, full_name: str, region: str
         full_name=full_name,
         role=role,
         region=region,
-        business_unit=business_unit,
         password_hash=hash_password("Pass123!"),
         is_active=True,
         is_email_verified=True,

@@ -53,7 +53,7 @@ from app.services.inventory_service import InventoryService
 from app.schemas.inventory import StockMovementReceiptCreate
 
 
-def _create_user(db: Session, email: str, role: str, full_name: str, region: str = "Cairo", business_unit: str = "Pharma") -> User:
+def _create_user(db: Session, email: str, role: str, full_name: str, region: str = "Cairo", business_unit: str = "Pharma", manager_id=None) -> User:
     existing = db.query(User).filter(User.email == email).first()
     if existing:
         return existing
@@ -62,7 +62,7 @@ def _create_user(db: Session, email: str, role: str, full_name: str, region: str
         full_name=full_name,
         role=role,
         region=region,
-        business_unit=business_unit,
+        manager_id=manager_id,
         password_hash=hash_password("Pass123!"),
         is_active=True,
         is_email_verified=True,
@@ -89,10 +89,10 @@ class TestPhase2ESellOut(unittest.TestCase):
         cls.bum_email = f"bum_p2e_{suffix}@navigen.com"
 
         cls.admin = _create_user(cls.db, cls.admin_email, role="admin", full_name="Admin Phase2E")
-        cls.rep1 = _create_user(cls.db, cls.rep1_email, role="rep", full_name="Rep One", region="Cairo", business_unit="Pharma")
-        cls.rep2 = _create_user(cls.db, cls.rep2_email, role="rep", full_name="Rep Two", region="Alexandria", business_unit="Pharma")
-        cls.flm = _create_user(cls.db, cls.flm_email, role="first_line_manager", full_name="FLM Cairo", region="Cairo", business_unit="Pharma")
         cls.bum = _create_user(cls.db, cls.bum_email, role="business_unit_manager", full_name="BUM Pharma", region="Cairo", business_unit="Pharma")
+        cls.flm = _create_user(cls.db, cls.flm_email, role="first_line_manager", full_name="FLM Cairo", region="Cairo", business_unit="Pharma", manager_id=cls.bum.id)
+        cls.rep1 = _create_user(cls.db, cls.rep1_email, role="rep", full_name="Rep One", region="Cairo", business_unit="Pharma", manager_id=cls.flm.id)
+        cls.rep2 = _create_user(cls.db, cls.rep2_email, role="rep", full_name="Rep Two", region="Alexandria", business_unit="Pharma")
         cls.db.commit()
 
         # Territory

@@ -27,7 +27,9 @@ from app.models.visit import Visit
 class TestDashboardIntegrationAudit(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        from app.core.rate_limiter import limiter
         assert "test" in settings.DATABASE_URL.lower(), "Must run against test DB"
+        limiter.reset()
         cls.engine = create_engine(settings.DATABASE_URL, pool_pre_ping=True)
         Base.metadata.create_all(cls.engine)
         cls.client = TestClient(app)
@@ -37,6 +39,8 @@ class TestDashboardIntegrationAudit(unittest.TestCase):
         cls.engine.dispose()
 
     def setUp(self):
+        from app.core.rate_limiter import limiter
+        limiter.reset()
         self.db: Session = SessionLocal()
         with self.db.begin():
             self.db.execute(
@@ -62,7 +66,6 @@ class TestDashboardIntegrationAudit(unittest.TestCase):
             full_name="Cardio BUM",
             password_hash=hash_password("Password123!"),
             role="business_unit_manager",
-            business_unit="Cardio-Metabolic",
             region="Central",
             is_active=True,
             is_email_verified=True,
@@ -74,7 +77,7 @@ class TestDashboardIntegrationAudit(unittest.TestCase):
             full_name="Cardio Rep 1",
             password_hash=hash_password("Password123!"),
             role="rep",
-            business_unit="Cardio-Metabolic",
+            manager_id=self.bum.id,
             region="Central",
             is_active=True,
             is_email_verified=True,
@@ -86,7 +89,6 @@ class TestDashboardIntegrationAudit(unittest.TestCase):
             full_name="Respiratory Rep 2",
             password_hash=hash_password("Password123!"),
             role="rep",
-            business_unit="Respiratory",
             region="Delta",
             is_active=True,
             is_email_verified=True,
@@ -325,7 +327,7 @@ class TestDashboardIntegrationAudit(unittest.TestCase):
         rep_data = rep_res.json()
         self.assertEqual([r["name"] for r in rep_data["reps"]], ["Cardio Rep 1"])
         self.assertEqual(rep_data["flms"], [])
-        self.assertEqual(rep_data["businessUnits"], ["Cardio-Metabolic"])
+        self.assertEqual(rep_data["bums"], [])
 
         # BUM receives ONLY Cardio-Metabolic subordinate reps & BU (never Respiratory Rep 2)
         bum_cookies = self._login("bum_cardio@navigen.com")
@@ -333,7 +335,7 @@ class TestDashboardIntegrationAudit(unittest.TestCase):
         self.assertEqual(bum_res.status_code, 200, bum_res.text)
         bum_data = bum_res.json()
         self.assertEqual([r["name"] for r in bum_data["reps"]], ["Cardio Rep 1"])
-        self.assertEqual(bum_data["businessUnits"], ["Cardio-Metabolic"])
+        self.assertEqual([b["name"] for b in bum_data["bums"]], ["Cardio BUM"])
 
         # Marketing manager -> 403 Forbidden
         mm = User(

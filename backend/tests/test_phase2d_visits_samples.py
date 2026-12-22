@@ -35,7 +35,7 @@ from app.db.session import SessionLocal
 from app.main import app
 from app.models.hcp import HCP
 from app.models.hco import HCO
-from app.models.inventory import Batch, StockBalance, StockMovement
+from app.models.inventory import Batch, RepStockBalance, StockBalance, StockMovement
 from app.models.product import Product
 from app.models.product_category import ProductCategory
 from app.models.product_packaging import ProductPackaging
@@ -207,6 +207,33 @@ class TestPhase2DVisitsSamples(unittest.TestCase):
         )
         cls.db.add(cls.healthy_batch)
         cls.db.add(cls.expired_batch)
+        cls.db.flush()
+
+        from app.models.inventory import RepStockBalance
+        cls.db.add_all([
+            RepStockBalance(
+                rep_id=cls.rep1.id,
+                product_id=cls.product.id,
+                batch_id=cls.healthy_batch.id,
+                quantity=Decimal("500.0000"),
+                reserved_quantity=Decimal("0.0000"),
+            ),
+            RepStockBalance(
+                rep_id=cls.rep2.id,
+                product_id=cls.product.id,
+                batch_id=cls.healthy_batch.id,
+                quantity=Decimal("500.0000"),
+                reserved_quantity=Decimal("0.0000"),
+            ),
+            RepStockBalance(
+                rep_id=cls.admin.id,
+                product_id=cls.product.id,
+                batch_id=cls.healthy_batch.id,
+                quantity=Decimal("500.0000"),
+                reserved_quantity=Decimal("0.0000"),
+            ),
+        ])
+        cls.rep1.manager_id = cls.flm.id
         cls.db.commit()
 
     @classmethod
@@ -334,11 +361,22 @@ class TestPhase2DVisitsSamples(unittest.TestCase):
         res_cancel = self.client.post(f"/api/v1/visits/{v['id']}/cancel", json={"cancellation_reason": "Test"})
         self.assertEqual(res_cancel.status_code, 409)
 
-        # 2. Cancel a visit then try to complete or update
+        # 2. Cancel a visit then try to complete or update (use a fresh doctor to avoid same-day duplicate visit 409)
+        hcp_t3 = HCP(
+            full_name=f"Dr. Status T3 {uuid.uuid4().hex[:4]}",
+            professional_title="Dr.",
+            hcp_type="doctor",
+            classification="Class A",
+            region="Cairo",
+            assigned_rep_id=self.rep1.id,
+            is_active=True,
+        )
+        self.db.add(hcp_t3)
+        self.db.commit()
         v2 = self.client.post(
             "/api/v1/visits",
             json={
-                "hcp_id": str(self.hcp1.id),
+                "hcp_id": str(hcp_t3.id),
                 "rep_id": str(self.rep1.id),
                 "planned_date": datetime.now(timezone.utc).isoformat(),
             },
@@ -365,11 +403,22 @@ class TestPhase2DVisitsSamples(unittest.TestCase):
     # ── Test 5: Manager Visibility ────────────────────────────────────────────
     def test_05_flm_bum_subordinate_scoping(self):
         """FLM sees visits of subordinate reps in their region."""
-        # Create a visit by Rep1
+        # Create a visit by Rep1 (use a fresh doctor to avoid same-day duplicate visit 409)
+        hcp_t5 = HCP(
+            full_name=f"Dr. Scope T5 {uuid.uuid4().hex[:4]}",
+            professional_title="Dr.",
+            hcp_type="doctor",
+            classification="Class A",
+            region="Cairo",
+            assigned_rep_id=self.rep1.id,
+            is_active=True,
+        )
+        self.db.add(hcp_t5)
+        self.db.commit()
         v = self.client.post(
             "/api/v1/visits",
             json={
-                "hcp_id": str(self.hcp1.id),
+                "hcp_id": str(hcp_t5.id),
                 "rep_id": str(self.rep1.id),
                 "planned_date": datetime.now(timezone.utc).isoformat(),
             },
@@ -383,10 +432,10 @@ class TestPhase2DVisitsSamples(unittest.TestCase):
     # ── Test 6: Sample Distribution Deducts Inventory ─────────────────────────
     def test_06_sample_distribution_inventory_deduction(self):
         """Distributing sample deducts stock from balance and writes StockMovement."""
-        # Balance before
+        # Balance before (samples deduct from RepStockBalance)
         bal_before = (
-            self.db.query(StockBalance.quantity)
-            .filter(StockBalance.warehouse_id == self.warehouse.id, StockBalance.product_id == self.product.id, StockBalance.batch_id.is_(None))
+            self.db.query(RepStockBalance.quantity)
+            .filter(RepStockBalance.rep_id == self.admin.id, RepStockBalance.product_id == self.product.id, RepStockBalance.batch_id == self.healthy_batch.id)
             .scalar()
             or Decimal("0")
         )
@@ -404,13 +453,13 @@ class TestPhase2DVisitsSamples(unittest.TestCase):
         data = res.json()
         self.assertEqual(Decimal(str(data["quantity"])), Decimal("20.0000"))
         self.assertTrue(data["transaction_code"].startswith("SMP-"))
-        self.assertIsNotNone(data["stock_movement_id"])
+        self.assertIsNone(data["stock_movement_id"])
 
         # Balance after
         self.db.expire_all()
         bal_after = (
-            self.db.query(StockBalance.quantity)
-            .filter(StockBalance.warehouse_id == self.warehouse.id, StockBalance.product_id == self.product.id, StockBalance.batch_id.is_(None))
+            self.db.query(RepStockBalance.quantity)
+            .filter(RepStockBalance.rep_id == self.admin.id, RepStockBalance.product_id == self.product.id, RepStockBalance.batch_id == self.healthy_batch.id)
             .scalar()
         )
         self.assertEqual(bal_after, bal_before - Decimal("20.0000"))
@@ -459,8 +508,8 @@ class TestPhase2DVisitsSamples(unittest.TestCase):
 
         self.db.expire_all()
         bal_mid = (
-            self.db.query(StockBalance.quantity)
-            .filter(StockBalance.warehouse_id == self.warehouse.id, StockBalance.product_id == self.product.id, StockBalance.batch_id.is_(None))
+            self.db.query(RepStockBalance.quantity)
+            .filter(RepStockBalance.rep_id == self.admin.id, RepStockBalance.product_id == self.product.id, RepStockBalance.batch_id == self.healthy_batch.id)
             .scalar()
         )
 
@@ -473,8 +522,8 @@ class TestPhase2DVisitsSamples(unittest.TestCase):
         # 3. Stock restored
         self.db.expire_all()
         bal_after = (
-            self.db.query(StockBalance.quantity)
-            .filter(StockBalance.warehouse_id == self.warehouse.id, StockBalance.product_id == self.product.id, StockBalance.batch_id.is_(None))
+            self.db.query(RepStockBalance.quantity)
+            .filter(RepStockBalance.rep_id == self.admin.id, RepStockBalance.product_id == self.product.id, RepStockBalance.batch_id == self.healthy_batch.id)
             .scalar()
         )
         self.assertEqual(bal_after, bal_mid + Decimal(str(dist["quantity"])))

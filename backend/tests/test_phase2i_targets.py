@@ -80,7 +80,6 @@ def _create_user(
         full_name=full_name,
         role=role,
         region=region,
-        business_unit=business_unit,
         manager_id=manager_id,
         password_hash=hash_password("Pass123!"),
         is_active=True,
@@ -456,7 +455,7 @@ class TestPhase2ITargets(unittest.TestCase):
         self.assertGreaterEqual(float(ach["achieved_value"]), 0)
 
     def test_13_sales_quantity_achievement(self):
-        """Sales quantity = 80 delivered base units."""
+        """Sales quantity sums net invoiced base units from eligible invoices."""
         payload = self._base_payload("sales_quantity", target_value=200)
         data = self._create_target(payload)
         tid = data["id"]
@@ -465,7 +464,7 @@ class TestPhase2ITargets(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         ach = r.json()
         self.assertGreaterEqual(float(ach["achieved_value"]), 0)
-        self.assertIn("sell_in_dispatch_lines", ach["source_table"])
+        self.assertIn("invoice_lines", ach["source_table"])
 
     def test_14_sellout_quantity_achievement(self):
         """Sell-out quantity = 50 units from our test sell-out line."""
@@ -552,7 +551,7 @@ class TestPhase2ITargets(unittest.TestCase):
         self.assertIsInstance(data["items"], list)
 
     def test_20_bum_sees_bu_targets(self):
-        p = self._base_payload("sales_value", scope_type="business_unit", scope_id="Pharma")
+        p = self._base_payload("sales_value", scope_type="bum", scope_id=str(self.bum.id))
         self._create_target(p)
 
         r = self.bum_client.get("/api/v1/targets")

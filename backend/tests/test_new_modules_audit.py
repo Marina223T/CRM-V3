@@ -24,7 +24,6 @@ def _mk_user(db, role: str, tag: str, manager_id=None, bu="Pharma"):
         password_hash=hash_password("Pass123!"),
         full_name=f"NM {role} {tag}",
         role=role,
-        business_unit=bu,
         manager_id=manager_id,
         is_active=True,
         is_email_verified=True,
@@ -289,7 +288,7 @@ def test_03b_visit_plan_admin_company_wide_queue_bum_scope_and_edit_reset():
         admin = _mk_user(db, "admin", tag)
         bum_a = _mk_user(db, "business_unit_manager", f"ba_{tag}", bu=f"BUA-{tag}")
         bum_b = _mk_user(db, "business_unit_manager", f"bb_{tag}", bu=f"BUB-{tag}")
-        rep_a = _mk_user(db, "rep", f"ra_{tag}", bu=f"BUA-{tag}")  # no manager_id
+        rep_a = _mk_user(db, "rep", f"ra_{tag}", manager_id=bum_a.id, bu=f"BUA-{tag}")  # direct rep under BUM-A
         hcp = HCP(full_name=f"Dr. VPScope {tag}", is_active=True)
         db.add(hcp)
         db.commit()
@@ -442,11 +441,11 @@ def test_04_budgets_expenses_void_override_and_concurrency():
             "scope_type": "rep", "scope_id": str(rep.id), "category": "Travel", "amount_allocated": "100.00",
         }).status_code == 403
 
-        # BUM creates BU budget
-        app.dependency_overrides[get_current_user] = lambda: bum
+        # Admin creates BU (bum) budget; BUM logs expenses against it
+        app.dependency_overrides[get_current_user] = lambda: admin
         r_b = client.post("/api/v1/budgets", json={
             "name": f"Promo {tag}", "period_start": p_start, "period_end": p_end,
-            "scope_type": "business_unit", "scope_id": f"BU-{tag}", "category": "Events", "amount_allocated": "100.00",
+            "scope_type": "bum", "scope_id": str(bum.id), "category": "Events", "amount_allocated": "100.00",
         })
         assert r_b.status_code == 201, r_b.text
         bid = r_b.json()["id"]
@@ -454,8 +453,9 @@ def test_04_budgets_expenses_void_override_and_concurrency():
         # Overlapping active budget for same scope + category rejected
         assert client.post("/api/v1/budgets", json={
             "name": "Dup", "period_start": p_start, "period_end": p_end,
-            "scope_type": "business_unit", "scope_id": f"BU-{tag}", "category": "Events", "amount_allocated": "50.00",
+            "scope_type": "bum", "scope_id": str(bum.id), "category": "Events", "amount_allocated": "50.00",
         }).status_code == 409
+        app.dependency_overrides[get_current_user] = lambda: bum
 
         # Concurrent overspend protection: 2 threads try to spend 70.00 each from 100.00
         def _spend_70(_):

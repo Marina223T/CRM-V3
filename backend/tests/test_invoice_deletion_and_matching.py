@@ -53,7 +53,6 @@ def _make_user(
         full_name=full_name,
         role=role,
         region="Cairo",
-        business_unit=business_unit,
         manager_id=manager_id,
         password_hash=hash_password("Pass123!"),
         is_active=True,

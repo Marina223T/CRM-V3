@@ -855,12 +855,23 @@ def test_13_per_rep_visibility_and_bu_manager_scoping():
     db = SessionLocal()
     try:
         bu_name = f"BU-{uuid.uuid4().hex[:6]}"
+        bum = User(
+            email=f"bum_{uuid.uuid4().hex[:6]}@test.local",
+            full_name="BUM",
+            password_hash="x",
+            role="business_unit_manager",
+            is_active=True,
+            is_email_verified=True,
+            approval_status="approved",
+        )
+        db.add(bum)
+        db.flush()
         rep_a = User(
             email=f"rep_a_{uuid.uuid4().hex[:6]}@test.local",
             full_name="Rep A",
             password_hash="x",
             role="rep",
-            business_unit=bu_name,
+            manager_id=bum.id,
             is_active=True,
             is_email_verified=True,
             approval_status="approved",
@@ -870,22 +881,12 @@ def test_13_per_rep_visibility_and_bu_manager_scoping():
             full_name="Rep B",
             password_hash="x",
             role="rep",
-            business_unit=bu_name,
+            manager_id=bum.id,
             is_active=True,
             is_email_verified=True,
             approval_status="approved",
         )
-        bum = User(
-            email=f"bum_{uuid.uuid4().hex[:6]}@test.local",
-            full_name="BUM",
-            password_hash="x",
-            role="business_unit_manager",
-            business_unit=bu_name,
-            is_active=True,
-            is_email_verified=True,
-            approval_status="approved",
-        )
-        db.add_all([rep_a, rep_b, bum])
+        db.add_all([rep_a, rep_b])
         db.commit()
 
         doc_a = _make_sale_doc(db, rep_a, None, None, total_amount=Decimal("100.00"), lines_spec=[{"quantity": Decimal("1"), "unit_price": Decimal("100.00"), "line_total": Decimal("100.00")}])
@@ -1138,40 +1139,43 @@ def test_18_canonical_manager_roles_and_removed_aliases():
         region = f"Reg-{tag}"
         bu = f"BU-{tag}"
 
-        flm_user = User(
-            email=f"canon_flm_{tag}@navigen.com",
-            password_hash=hash_password("Pass123!"),
-            full_name="Canon FLM",
-            role="first_line_manager",
-            region=region,
-            business_unit=bu,
-            is_active=True,
-            is_email_verified=True,
-            approval_status="approved",
-        )
         bum_user = User(
             email=f"canon_bum_{tag}@navigen.com",
             password_hash=hash_password("Pass123!"),
             full_name="Canon BUM",
             role="business_unit_manager",
             region=region,
-            business_unit=bu,
             is_active=True,
             is_email_verified=True,
             approval_status="approved",
         )
+        db.add(bum_user)
+        db.flush()
+        flm_user = User(
+            email=f"canon_flm_{tag}@navigen.com",
+            password_hash=hash_password("Pass123!"),
+            full_name="Canon FLM",
+            role="first_line_manager",
+            region=region,
+            manager_id=bum_user.id,
+            is_active=True,
+            is_email_verified=True,
+            approval_status="approved",
+        )
+        db.add(flm_user)
+        db.flush()
         rep_user = User(
             email=f"canon_rep_{tag}@navigen.com",
             password_hash=hash_password("Pass123!"),
             full_name="Canon Rep",
             role="rep",
             region=region,
-            business_unit=bu,
+            manager_id=flm_user.id,
             is_active=True,
             is_email_verified=True,
             approval_status="approved",
         )
-        db.add_all([flm_user, bum_user, rep_user])
+        db.add(rep_user)
         db.flush()
 
         dist = Distributor(
@@ -1376,27 +1380,28 @@ def test_19_rep_submission_notifies_flm_and_bum_once(monkeypatch, tmp_path):
         tag = uuid.uuid4().hex[:6]
         bu = f"BU-Notif-{tag}"
 
-        flm = User(
-            email=f"flm_notif_{tag}@navigen.com",
-            password_hash=hash_password("Pass123!"),
-            full_name="FLM Notif",
-            role="first_line_manager",
-            business_unit=bu,
-            is_active=True,
-            is_email_verified=True,
-            approval_status="approved",
-        )
         bum = User(
             email=f"bum_notif_{tag}@navigen.com",
             password_hash=hash_password("Pass123!"),
             full_name="BUM Notif",
             role="business_unit_manager",
-            business_unit=bu,
             is_active=True,
             is_email_verified=True,
             approval_status="approved",
         )
-        db.add_all([flm, bum])
+        db.add(bum)
+        db.flush()
+        flm = User(
+            email=f"flm_notif_{tag}@navigen.com",
+            password_hash=hash_password("Pass123!"),
+            full_name="FLM Notif",
+            role="first_line_manager",
+            manager_id=bum.id,
+            is_active=True,
+            is_email_verified=True,
+            approval_status="approved",
+        )
+        db.add(flm)
         db.flush()
 
         rep = User(
@@ -1405,7 +1410,6 @@ def test_19_rep_submission_notifies_flm_and_bum_once(monkeypatch, tmp_path):
             full_name="Rep Notif",
             role="rep",
             manager_id=flm.id,
-            business_unit=bu,
             is_active=True,
             is_email_verified=True,
             approval_status="approved",
@@ -1477,7 +1481,6 @@ def test_20_manager_notification_negative_cases(monkeypatch, caplog):
             full_name="Orphan Rep",
             role="rep",
             manager_id=None,
-            business_unit=None,
             is_active=True,
             is_email_verified=True,
             approval_status="approved",
@@ -1886,6 +1889,16 @@ def test_22e_gps_impossible_speed_400km_3min_flagged():
         tag = uuid.uuid4().hex[:6]
         rep, hcp, hco1 = _setup_visit_actors(db, tag, pharm_lat=30.0444000, pharm_lon=31.2357000)
         from app.models.hco import HCO
+        from app.models.hcp import HCP
+        hcp2 = HCP(
+            full_name=f"Dr. Far {tag}",
+            professional_title="Dr.",
+            hcp_type="doctor",
+            classification="Class A",
+            assigned_rep_id=rep.id,
+            is_active=True,
+        )
+        db.add(hcp2)
         # Alexandria/Asyut ~360-400km away
         hco2 = HCO(
             name=f"Pharmacy Far {tag}",
@@ -1896,6 +1909,7 @@ def test_22e_gps_impossible_speed_400km_3min_flagged():
         )
         db.add(hco2)
         db.commit()
+        db.refresh(hcp2)
         db.refresh(hco2)
 
         client = TestClient(app)
@@ -1903,7 +1917,7 @@ def test_22e_gps_impossible_speed_400km_3min_flagged():
         t2 = datetime.now(timezone.utc).isoformat()
 
         _create_and_complete_visit(client, rep, hcp, hco1, lat=30.0445000, lon=31.2357000, acc=10, ts_iso=t1)
-        res2 = _create_and_complete_visit(client, rep, hcp, hco2, lat=26.5591000, lon=31.6957000, acc=10, ts_iso=t2)
+        res2 = _create_and_complete_visit(client, rep, hcp2, hco2, lat=26.5591000, lon=31.6957000, acc=10, ts_iso=t2)
 
         assert res2["gps_verdict"] == "flagged"
         assert res2["gps_verified"] is False
@@ -1923,6 +1937,16 @@ def test_22f_gps_genuine_visit_passes_and_missing_pharmacy_coords_unverifiable()
         tag = uuid.uuid4().hex[:6]
         rep, hcp, hco_with_coords = _setup_visit_actors(db, tag, pharm_lat=30.0444000, pharm_lon=31.2357000)
         from app.models.hco import HCO
+        from app.models.hcp import HCP
+        hcp2 = HCP(
+            full_name=f"Dr. NoCoords {tag}",
+            professional_title="Dr.",
+            hcp_type="doctor",
+            classification="Class A",
+            assigned_rep_id=rep.id,
+            is_active=True,
+        )
+        db.add(hcp2)
         hco_no_coords = HCO(
             name=f"Pharmacy NoCoords {tag}",
             hco_type="pharmacy",
@@ -1932,6 +1956,7 @@ def test_22f_gps_genuine_visit_passes_and_missing_pharmacy_coords_unverifiable()
         )
         db.add(hco_no_coords)
         db.commit()
+        db.refresh(hcp2)
         db.refresh(hco_no_coords)
 
         client = TestClient(app)
@@ -1949,7 +1974,7 @@ def test_22f_gps_genuine_visit_passes_and_missing_pharmacy_coords_unverifiable()
         # Client spoofs gps_verified=True when pharmacy has no coords -> server marks unverifiable
         jitter2 = (uuid.uuid4().int % 800 + 1100) * 1e-6
         res_unv = _create_and_complete_visit(
-            client, rep, hcp, hco_no_coords,
+            client, rep, hcp2, hco_no_coords,
             lat=round(30.0444000 + jitter2, 7), lon=round(31.2357000 + jitter2, 7), acc=12,
             ts_iso=datetime.now(timezone.utc).isoformat(),
             client_spoof_verified=True,
