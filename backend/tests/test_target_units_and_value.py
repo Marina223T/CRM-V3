@@ -348,3 +348,217 @@ def test_summary_by_type_mixed_and_product_groups():
         db.query(User).filter(User.id.in_([admin.id, rep.id, rep2.id])).delete(synchronize_session=False)
         db.commit()
         db.close()
+
+
+def test_sales_quantity_counts_eligible_invoices_net_of_credits_not_dispatches():
+    """
+    sales_quantity must:
+    - count issued invoice with 50 units -> 50
+    - reduce by credited_quantity on credited lines
+    - ignore draft invoices
+    - ignore delivered dispatches with no invoice
+    - count two invoices once each
+    - rep-scoped target only counts that rep's invoices
+    """
+    from datetime import date, timedelta
+    from app.models.inventory import Batch
+    from app.models.sell_in import SellInDispatch, SellInDispatchLine, SellInOrder, SellInOrderLine
+    from app.models.sell_out import DistributorWarehouse
+    from app.models.warehouse import Warehouse
+
+    db = SessionLocal()
+    admin = _mk_user(db, "admin")
+    rep1 = _mk_user(db, "rep")
+    rep2 = _mk_user(db, "rep")
+    dist = Distributor(
+        name=f"Qty Dist {uuid.uuid4().hex[:6]}",
+        code=f"QD-{uuid.uuid4().hex[:6]}",
+        is_active=True,
+    )
+    prod = Product(
+        name=f"Qty Prod {uuid.uuid4().hex[:6]}",
+        code=f"QP-{uuid.uuid4().hex[:6]}",
+        current_price=Decimal("10.00"),
+        is_active=True,
+    )
+    wh = Warehouse(name=f"WH-{uuid.uuid4().hex[:5]}", code=f"WH-{uuid.uuid4().hex[:5]}", is_active=True)
+    db.add_all([dist, prod, wh])
+    db.commit()
+    db.refresh(dist)
+    db.refresh(prod)
+    db.refresh(wh)
+    dist_wh = DistributorWarehouse(
+        distributor_id=dist.id,
+        name=f"Dist WH {uuid.uuid4().hex[:6]}",
+        code=f"DWH-{uuid.uuid4().hex[:6]}",
+        is_active=True,
+    )
+    batch = Batch(
+        product_id=prod.id,
+        batch_number=f"B-{uuid.uuid4().hex[:5]}",
+        expiry_date=date.today() + timedelta(days=180),
+        status="healthy",
+    )
+    db.add_all([dist_wh, batch])
+    db.commit()
+    db.refresh(dist_wh)
+    db.refresh(batch)
+
+    target_ids: list = []
+    inv_ids: list = []
+    order_ids: list = []
+    disp_ids: list = []
+    try:
+        p_start = datetime(2026, 11, 1, 0, 0, 0, tzinfo=timezone.utc)
+        p_end = datetime(2026, 11, 30, 23, 59, 59, tzinfo=timezone.utc)
+        issue_dt = date(2026, 11, 15)
+
+        t = target_service.create_target(
+            db,
+            TargetCreate(
+                name=f"Qty Inv {uuid.uuid4().hex[:5]}",
+                target_type="sales_quantity",
+                scope_type="rep",
+                scope_id=str(rep1.id),
+                product_id=prod.id,
+                period_type="monthly",
+                period_start=p_start,
+                period_end=p_end,
+                target_value=Decimal("100"),
+            ),
+            admin,
+        )
+        tid = uuid.UUID(str(t["id"]))
+        target_ids.append(tid)
+
+        def _add_inv(rep_id, inv_status, qty, credited_qty=Decimal("0.0000")):
+            inv = Invoice(
+                invoice_number=f"INV-Q-{uuid.uuid4().hex[:6]}",
+                supplier_id="NAVIGEN_PHARM",
+                supplier_name="Navigen Pharm",
+                employee_id=rep_id,
+                distributor_id=dist.id,
+                issue_date=issue_dt,
+                currency="EGP",
+                status=inv_status,
+                subtotal=qty * Decimal("10.00"),
+                discount_amount=Decimal("0.00"),
+                taxable_amount=qty * Decimal("10.00"),
+                tax_amount=Decimal("0.00"),
+                total_amount=qty * Decimal("10.00"),
+                credited_amount=credited_qty * Decimal("10.00"),
+                remaining_receivable=(qty - credited_qty) * Decimal("10.00"),
+                created_by_id=admin.id,
+            )
+            db.add(inv)
+            db.flush()
+            inv_ids.append(inv.id)
+            db.add(
+                InvoiceLine(
+                    invoice_id=inv.id,
+                    product_id=prod.id,
+                    product_name=prod.name,
+                    invoiced_package_quantity=qty,
+                    invoiced_quantity=qty,
+                    base_unit="unit",
+                    unit_price=Decimal("10.00"),
+                    line_subtotal=qty * Decimal("10.00"),
+                    line_discount=Decimal("0.00"),
+                    tax_amount=Decimal("0.00"),
+                    line_total=qty * Decimal("10.00"),
+                    credited_quantity=credited_qty,
+                    credited_amount=credited_qty * Decimal("10.00"),
+                )
+            )
+            return inv
+
+        # 1. Issued invoice with 50 units -> 50
+        _add_inv(rep1.id, "issued", Decimal("50.0000"))
+        db.commit()
+        ach1 = target_service.get_target_achievement(db, tid, admin)
+        assert Decimal(str(ach1["achieved_value"])) == Decimal("50")
+        assert "invoice_lines" in ach1["source_table"]
+        assert "invoiced_quantity - invoice_lines.credited_quantity" in ach1["formula"]
+
+        # 2. Delivered dispatch with NO invoice -> must NOT count (still 50)
+        order = SellInOrder(
+            order_code=f"ORD-Q-{uuid.uuid4().hex[:6]}",
+            distributor_id=dist.id,
+            distributor_warehouse_id=dist_wh.id,
+            rep_id=rep1.id,
+            status="approved",
+            created_by_id=admin.id,
+        )
+        db.add(order)
+        db.flush()
+        order_ids.append(order.id)
+        ol = SellInOrderLine(
+            order_id=order.id,
+            product_id=prod.id,
+            ordered_package_quantity=Decimal("30"),
+            ordered_quantity=Decimal("30"),
+            base_unit="unit",
+            unit_price=Decimal("10.00"),
+            line_total=Decimal("300.00"),
+        )
+        db.add(ol)
+        db.flush()
+        disp = SellInDispatch(
+            dispatch_code=f"DSP-Q-{uuid.uuid4().hex[:6]}",
+            order_id=order.id,
+            source_warehouse_id=wh.id,
+            destination_distributor_warehouse_id=dist_wh.id,
+            dispatched_by_id=admin.id,
+            status="delivered",
+            dispatch_date=datetime(2026, 11, 15, 12, 0, tzinfo=timezone.utc),
+        )
+        db.add(disp)
+        db.flush()
+        disp_ids.append(disp.id)
+        db.add(
+            SellInDispatchLine(
+                dispatch_id=disp.id,
+                order_line_id=ol.id,
+                product_id=prod.id,
+                batch_id=batch.id,
+                package_quantity=Decimal("30"),
+                quantity=Decimal("30"),
+                delivered_quantity=Decimal("30"),
+                base_unit="unit",
+            )
+        )
+        db.commit()
+        ach2 = target_service.get_target_achievement(db, tid, admin)
+        assert Decimal(str(ach2["achieved_value"])) == Decimal("50")
+
+        # 3. Draft invoice (20 units) -> must NOT count (still 50)
+        _add_inv(rep1.id, "draft", Decimal("20.0000"))
+        # 4. Other rep's issued invoice (40 units) -> must NOT count (still 50)
+        _add_inv(rep2.id, "issued", Decimal("40.0000"))
+        # 5. Second eligible invoice for rep1 (30 units, 5 credited) -> +25 => 75
+        _add_inv(rep1.id, "partially_credited", Decimal("30.0000"), credited_qty=Decimal("5.0000"))
+        db.commit()
+
+        ach3 = target_service.get_target_achievement(db, tid, admin)
+        assert Decimal(str(ach3["achieved_value"])) == Decimal("75")
+    finally:
+        for did in disp_ids:
+            db.query(SellInDispatchLine).filter(SellInDispatchLine.dispatch_id == did).delete(synchronize_session=False)
+            db.query(SellInDispatch).filter(SellInDispatch.id == did).delete(synchronize_session=False)
+        for oid in order_ids:
+            db.query(SellInOrderLine).filter(SellInOrderLine.order_id == oid).delete(synchronize_session=False)
+            db.query(SellInOrder).filter(SellInOrder.id == oid).delete(synchronize_session=False)
+        for iid in inv_ids:
+            db.query(InvoiceLine).filter(InvoiceLine.invoice_id == iid).delete(synchronize_session=False)
+            db.query(Invoice).filter(Invoice.id == iid).delete(synchronize_session=False)
+        for tid in target_ids:
+            db.query(TargetAuditLog).filter(TargetAuditLog.target_id == tid).delete(synchronize_session=False)
+            db.query(Target).filter(Target.id == tid).delete(synchronize_session=False)
+        db.query(Batch).filter(Batch.id == batch.id).delete(synchronize_session=False)
+        db.query(DistributorWarehouse).filter(DistributorWarehouse.id == dist_wh.id).delete(synchronize_session=False)
+        db.query(Warehouse).filter(Warehouse.id == wh.id).delete(synchronize_session=False)
+        db.query(Product).filter(Product.id == prod.id).delete(synchronize_session=False)
+        db.query(Distributor).filter(Distributor.id == dist.id).delete(synchronize_session=False)
+        db.query(User).filter(User.id.in_([admin.id, rep1.id, rep2.id])).delete(synchronize_session=False)
+        db.commit()
+        db.close()

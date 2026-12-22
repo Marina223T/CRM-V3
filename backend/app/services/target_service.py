@@ -123,6 +123,29 @@ def _get_subordinate_rep_ids(db: Session, manager_id: uuid.UUID) -> List[uuid.UU
     return list(rows)
 
 
+def _resolve_territory_ids(db: Session, territory_id_str: Optional[str]) -> List[uuid.UUID]:
+    """Resolve a territory UUID to itself plus all descendant territories (e.g. governorate -> bricks)."""
+    tid = _safe_uuid(territory_id_str)
+    if not tid:
+        return []
+    all_terrs = db.scalars(select(Territory)).all()
+    children_by_parent: dict[uuid.UUID, List[uuid.UUID]] = {}
+    for t in all_terrs:
+        if t.parent_id is not None:
+            children_by_parent.setdefault(t.parent_id, []).append(t.id)
+    result: List[uuid.UUID] = []
+    seen: set[uuid.UUID] = set()
+    stack = [tid]
+    while stack:
+        cur = stack.pop()
+        if cur in seen:
+            continue
+        seen.add(cur)
+        result.append(cur)
+        stack.extend(children_by_parent.get(cur, []))
+    return result
+
+
 def _resolve_scope_rep_ids(db: Session, target: Target) -> Optional[List[uuid.UUID]]:
     """
     Returns a list of rep UUIDs when the scope can be narrowed to reps.
@@ -256,11 +279,11 @@ def _calc_sales_value(db: Session, target: Target) -> Tuple[Decimal, str, str, d
     }
 
     if target.scope_type == "territory":
-        tid = _safe_uuid(target.scope_id)
-        if not tid:
+        tids = _resolve_territory_ids(db, target.scope_id)
+        if not tids:
             return Decimal("0.0000"), formula, source_tbl, filters_applied
         q = q.outerjoin(Distributor, Distributor.id == Invoice.distributor_id).outerjoin(HCO, HCO.id == Invoice.hco_id).where(
-            or_(Distributor.territory_id == tid, HCO.territory_id == tid)
+            or_(Distributor.territory_id.in_(tids), HCO.territory_id.in_(tids))
         )
         filters_applied["territory_id"] = target.scope_id
     elif target.scope_type == "distributor":
@@ -283,94 +306,71 @@ def _calc_sales_value(db: Session, target: Target) -> Tuple[Decimal, str, str, d
 
 
 def _calc_sales_quantity(db: Session, target: Target) -> Tuple[Decimal, str, str, dict]:
-    """SUM(delivered_quantity in base units) for delivered dispatches in period."""
+    """
+    SUM(net invoiced quantity in base units) from confirmed invoices (net of credit notes) in period.
+    Eligible statuses: issued, partially_credited, fully_credited, partially_paid, fully_paid.
+    scope: rep/territory/distributor/flm_team/business_unit/company
+    """
+    from app.models.invoice import Invoice, InvoiceLine
+    from app.models.hco import HCO
+
+    ELIGIBLE = ("issued", "partially_credited", "fully_credited", "partially_paid", "fully_paid")
+    p_start_date = target.period_start.astimezone(_CAIRO_TZ).date()
+    p_end_date = target.period_end.astimezone(_CAIRO_TZ).date()
     rep_ids = _resolve_scope_rep_ids(db, target)
+
+    source_tbl = "invoice_lines ⋈ invoices"
+    formula = "SUM(invoice_lines.invoiced_quantity - invoice_lines.credited_quantity) WHERE invoice.status IN eligible"
 
     q = (
         select(
             func.coalesce(
-                func.sum(SellInDispatchLine.delivered_quantity),
+                func.sum(InvoiceLine.invoiced_quantity - InvoiceLine.credited_quantity),
                 Decimal("0.0000"),
             )
         )
-        .select_from(SellInDispatchLine)
-        .join(SellInDispatch, SellInDispatch.id == SellInDispatchLine.dispatch_id)
-        .join(SellInOrder, SellInOrder.id == SellInDispatch.order_id)
-        .where(
-            and_(
-                SellInDispatch.status.in_(["delivered", "partially_delivered"]),
-                SellInDispatch.dispatch_date >= target.period_start,
-                SellInDispatch.dispatch_date <= target.period_end,
-            )
-        )
-    )
-
-    filters_applied: dict = {
-        "dispatch.status": "delivered|partially_delivered",
-        "dispatch.dispatch_date": f"{target.period_start}..{target.period_end}",
-    }
-
-    if target.scope_type == "territory":
-        tid = _safe_uuid(target.scope_id)
-        if not tid:
-            return Decimal("0.0000"), "SUM(dispatch_line.delivered_quantity) WHERE dispatch.status IN (delivered, partially_delivered)", "sell_in_dispatch_lines ⋈ sell_in_dispatches ⋈ sell_in_orders", filters_applied
-        q = q.where(SellInOrder.territory_id == tid)
-        filters_applied["order.territory_id"] = target.scope_id
-    elif target.scope_type == "distributor":
-        did = _safe_uuid(target.scope_id)
-        if not did:
-            return Decimal("0.0000"), "SUM(dispatch_line.delivered_quantity) WHERE dispatch.status IN (delivered, partially_delivered)", "sell_in_dispatch_lines ⋈ sell_in_dispatches ⋈ sell_in_orders", filters_applied
-        q = q.where(SellInOrder.distributor_id == did)
-        filters_applied["order.distributor_id"] = target.scope_id
-    elif rep_ids is not None:
-        q = q.where(SellInOrder.rep_id.in_(rep_ids))
-        filters_applied["order.rep_id"] = [str(r) for r in rep_ids]
-
-    if target.product_id:
-        q = q.where(SellInDispatchLine.product_id == target.product_id)
-        filters_applied["product_id"] = str(target.product_id)
-
-    result = db.execute(q).scalar() or Decimal("0.0000")
-
-    # Also include issued OCR invoices (source_ocr_document_id IS NOT NULL) so they are counted without double-counting Sell-In dispatches
-    from app.models.invoice import Invoice, InvoiceLine
-    from app.models.hco import HCO
-    ELIGIBLE = ("issued", "partially_credited", "fully_credited", "partially_paid", "fully_paid")
-    p_start_date = target.period_start.astimezone(_CAIRO_TZ).date()
-    p_end_date = target.period_end.astimezone(_CAIRO_TZ).date()
-    q_ocr = (
-        select(func.coalesce(func.sum(InvoiceLine.invoiced_quantity - InvoiceLine.credited_quantity), Decimal("0.0000")))
         .select_from(InvoiceLine)
         .join(Invoice, Invoice.id == InvoiceLine.invoice_id)
         .where(
             and_(
-                Invoice.source_ocr_document_id.isnot(None),
                 Invoice.status.in_(ELIGIBLE),
                 Invoice.issue_date >= p_start_date,
                 Invoice.issue_date <= p_end_date,
             )
         )
     )
+
+    filters_applied: dict = {
+        "invoice.status": "|".join(ELIGIBLE),
+        "invoice.issue_date": f"{p_start_date}..{p_end_date}",
+    }
+
     if target.scope_type == "territory":
-        tid = _safe_uuid(target.scope_id)
-        if tid:
-            q_ocr = q_ocr.outerjoin(Distributor, Distributor.id == Invoice.distributor_id).outerjoin(HCO, HCO.id == Invoice.hco_id).where(
-                or_(Distributor.territory_id == tid, HCO.territory_id == tid)
-            )
-        else:
-            q_ocr = None
+        tids = _resolve_territory_ids(db, target.scope_id)
+        if not tids:
+            return Decimal("0.0000"), formula, source_tbl, filters_applied
+        q = q.outerjoin(Distributor, Distributor.id == Invoice.distributor_id).outerjoin(HCO, HCO.id == Invoice.hco_id).where(
+            or_(Distributor.territory_id.in_(tids), HCO.territory_id.in_(tids))
+        )
+        filters_applied["territory_id"] = target.scope_id
     elif target.scope_type == "distributor":
         did = _safe_uuid(target.scope_id)
-        q_ocr = q_ocr.where(Invoice.distributor_id == did) if did else None
-    elif rep_ids is not None:
-        q_ocr = q_ocr.where(Invoice.employee_id.in_(rep_ids))
-    if q_ocr is not None and target.product_id:
-        q_ocr = q_ocr.where(InvoiceLine.product_id == target.product_id)
-    ocr_qty = (db.execute(q_ocr).scalar() or Decimal("0.0000")) if q_ocr is not None else Decimal("0.0000")
+        if not did:
+            return Decimal("0.0000"), formula, source_tbl, filters_applied
+        q = q.where(Invoice.distributor_id == did)
+        filters_applied["invoice.distributor_id"] = target.scope_id
+    if rep_ids is not None:
+        q = q.outerjoin(SellInOrder, SellInOrder.id == Invoice.order_id).where(
+            func.coalesce(Invoice.employee_id, SellInOrder.rep_id).in_(rep_ids)
+        )
+        filters_applied["rep_id"] = [str(r) for r in rep_ids]
 
-    total_qty = Decimal(str(result)) + Decimal(str(ocr_qty))
-    formula = "SUM(dispatch_line.delivered_quantity) WHERE dispatch.status IN (delivered, partially_delivered)"
-    return total_qty, formula, "sell_in_dispatch_lines ⋈ sell_in_dispatches ⋈ sell_in_orders", filters_applied
+    if target.product_id:
+        q = q.where(InvoiceLine.product_id == target.product_id)
+        filters_applied["product_id"] = str(target.product_id)
+
+    result = db.execute(q).scalar() or Decimal("0.0000")
+    return Decimal(str(result)), formula, source_tbl, filters_applied
 
 
 def _calc_sellout_quantity(db: Session, target: Target) -> Tuple[Decimal, str, str, dict]:
@@ -406,10 +406,10 @@ def _calc_sellout_quantity(db: Session, target: Target) -> Tuple[Decimal, str, s
     }
 
     if target.scope_type == "territory":
-        tid = _safe_uuid(target.scope_id)
-        if not tid:
+        tids = _resolve_territory_ids(db, target.scope_id)
+        if not tids:
             return Decimal("0.0000"), "SUM(sell_out_line.quantity) WHERE transaction.transaction_type='sale'", "sell_out_lines ⋈ sell_out_transactions", filters_applied
-        q = q.where(SellOutTransaction.territory_id == tid)
+        q = q.where(SellOutTransaction.territory_id.in_(tids))
         filters_applied["transaction.territory_id"] = target.scope_id
     elif target.scope_type == "distributor":
         did = _safe_uuid(target.scope_id)
@@ -450,7 +450,17 @@ def _calc_visit_count(db: Session, target: Target) -> Tuple[Decimal, str, str, d
         "visit.actual_date": f"{target.period_start}..{target.period_end}",
     }
 
-    if rep_ids is not None:
+    if target.scope_type == "territory":
+        from app.models.hco import HCO
+        from app.models.hcp import HCP
+        tids = _resolve_territory_ids(db, target.scope_id)
+        if not tids:
+            return Decimal("0"), "COUNT(visits) WHERE status='completed'", "visits", filters_applied
+        q = q.outerjoin(HCO, HCO.id == Visit.hco_id).outerjoin(HCP, HCP.id == Visit.hcp_id).where(
+            or_(HCO.territory_id.in_(tids), HCP.territory_id.in_(tids))
+        )
+        filters_applied["territory_id"] = target.scope_id
+    elif rep_ids is not None:
         q = q.where(Visit.rep_id.in_(rep_ids))
         filters_applied["visit.rep_id"] = [str(r) for r in rep_ids]
 
@@ -482,7 +492,17 @@ def _calc_sample_quantity(db: Session, target: Target) -> Tuple[Decimal, str, st
         "visit.actual_date": f"{target.period_start}..{target.period_end}",
     }
 
-    if rep_ids is not None:
+    if target.scope_type == "territory":
+        from app.models.hco import HCO
+        from app.models.hcp import HCP
+        tids = _resolve_territory_ids(db, target.scope_id)
+        if not tids:
+            return Decimal("0"), "COUNT(visits) WHERE status='completed'", "visits", filters_applied
+        q = q.outerjoin(HCO, HCO.id == Visit.hco_id).outerjoin(HCP, HCP.id == Visit.hcp_id).where(
+            or_(HCO.territory_id.in_(tids), HCP.territory_id.in_(tids))
+        )
+        filters_applied["territory_id"] = target.scope_id
+    elif rep_ids is not None:
         q = q.where(Visit.rep_id.in_(rep_ids))
         filters_applied["visit.rep_id"] = [str(r) for r in rep_ids]
 
@@ -525,10 +545,10 @@ def _calc_collection_value(db: Session, target: Target) -> Tuple[Decimal, str, s
         q = q.where(Invoice.distributor_id == did)
         filters_applied["invoice.distributor_id"] = target.scope_id
     elif target.scope_type == "territory":
-        tid = _safe_uuid(target.scope_id)
-        if not tid:
+        tids = _resolve_territory_ids(db, target.scope_id)
+        if not tids:
             return Decimal("0.0000"), "SUM(cash_receipt_allocations.allocated_amount) WHERE receipt.status='confirmed'", "cash_receipt_allocations ⋈ cash_receipts ⋈ invoices", filters_applied
-        q = q.where(SellInOrder.territory_id == tid)
+        q = q.where(SellInOrder.territory_id.in_(tids))
         filters_applied["order.territory_id"] = target.scope_id
     elif rep_ids is not None:
         q = q.where(SellInOrder.rep_id.in_(rep_ids))
@@ -624,10 +644,10 @@ def _calc_sellout_monetary_value(db: Session, target: Target) -> Decimal:
         )
     )
     if target.scope_type == "territory":
-        tid = _safe_uuid(target.scope_id)
-        if not tid:
+        tids = _resolve_territory_ids(db, target.scope_id)
+        if not tids:
             return Decimal("0.00")
-        q = q.where(SellOutTransaction.territory_id == tid)
+        q = q.where(SellOutTransaction.territory_id.in_(tids))
     elif target.scope_type == "distributor":
         did = _safe_uuid(target.scope_id)
         if not did:
