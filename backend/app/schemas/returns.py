@@ -36,7 +36,7 @@ class ReturnReceiveLineInput(BaseModel):
 
 
 class ReturnReceiveCreate(BaseModel):
-    warehouse_id: uuid.UUID
+    warehouse_id: Optional[uuid.UUID] = None
     received_date: Optional[date] = None
     notes: Optional[str] = None
     idempotency_key: Optional[str] = Field(None, max_length=128)

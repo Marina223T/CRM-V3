@@ -917,6 +917,236 @@ class ReturnService:
                 detail=f"Cannot receive goods for a '{ret.status}' return request.",
             )
 
+        from app.core.config import settings
+        from app.models.inventory import RepStockDeduction
+        from app.services.inventory_service import RepAllocationService
+
+        invoice_ids: set[uuid.UUID] = set()
+        if ret.invoice_id:
+            invoice_ids.add(ret.invoice_id)
+        for rl in ret.lines or []:
+            if rl.invoice_line and rl.invoice_line.invoice_id:
+                invoice_ids.add(rl.invoice_line.invoice_id)
+
+        rep_deductions: list[RepStockDeduction] = []
+        if settings.SALE_STOCK_SOURCE == "rep" and invoice_ids:
+            rep_deductions = (
+                db.query(RepStockDeduction)
+                .filter(
+                    RepStockDeduction.invoice_id.in_(list(invoice_ids)),
+                    RepStockDeduction.is_reversed.is_(False),
+                )
+                .order_by(RepStockDeduction.created_at.asc(), RepStockDeduction.id.asc())
+                .all()
+            )
+
+        if settings.SALE_STOCK_SOURCE == "rep" and not rep_deductions:
+            # Old data check: if the invoice/return is clearly warehouse-sourced and a warehouse was supplied, keep warehouse path
+            is_old_warehouse = False
+            if payload.warehouse_id is not None:
+                if ret.receiving_warehouse_id is not None:
+                    is_old_warehouse = True
+                elif invoice_ids:
+                    invs = db.query(Invoice).filter(Invoice.id.in_(list(invoice_ids))).all()
+                    if any(i.source_warehouse_id is not None or i.order_id is not None for i in invs):
+                        is_old_warehouse = True
+
+            if not is_old_warehouse:
+                now_mr = datetime.now(timezone.utc)
+                ret.inspection_status = "pending_inspection"
+                mr_note = "Manual review required: original rep owner or deducted batch could not be determined; no stock balance created."
+                ret.notes = f"{ret.notes}\n{mr_note}".strip() if ret.notes else mr_note
+                ret.updated_at = now_mr
+                log_action(
+                    db=db,
+                    action="RETURN_MANUAL_REVIEW",
+                    actor_id=actor.id,
+                    target_type="ReturnRequest",
+                    target_id=str(ret.id),
+                    new_value={"return_number": ret.return_number, "reason": mr_note},
+                    ip_address=ip,
+                )
+                db.commit()
+                db.refresh(ret)
+                return ReturnService._enrich_return(ret)
+
+        if settings.SALE_STOCK_SOURCE == "rep" and rep_deductions:
+            owner_rep_id = rep_deductions[0].rep_id
+            now = datetime.now(timezone.utc)
+            rcpt = ReturnReceipt(
+                id=uuid.uuid4(),
+                receipt_number=_next_receipt_number(db),
+                return_request_id=ret.id,
+                warehouse_id=None,
+                rep_id=owner_rep_id,
+                received_date=payload.received_date or now.date(),
+                received_by_id=actor.id,
+                notes=payload.notes.strip() if payload.notes else None,
+                idempotency_key=payload.idempotency_key,
+                created_at=now,
+            )
+            db.add(rcpt)
+            db.flush()
+
+            # Track already received per (invoice_id, product_id, batch_id) across prior receipts
+            prior_received_by_batch: dict[tuple[uuid.UUID, uuid.UUID, uuid.UUID], Decimal] = {}
+            for existing_rcpt in ret.receipts or []:
+                for existing_rl in existing_rcpt.lines or []:
+                    if existing_rl.batch_id is None:
+                        continue
+                    req_l = next((x for x in (ret.lines or []) if x.id == existing_rl.return_request_line_id), None)
+                    inv_id = req_l.invoice_line.invoice_id if (req_l and req_l.invoice_line) else ret.invoice_id
+                    if inv_id:
+                        k = (inv_id, existing_rl.product_id, existing_rl.batch_id)
+                        prior_received_by_batch[k] = prior_received_by_batch.get(k, Decimal("0")) + Decimal(str(existing_rl.received_quantity))
+
+            for line_in in payload.lines:
+                req_line = (
+                    db.query(ReturnRequestLine)
+                    .filter(
+                        ReturnRequestLine.id == line_in.return_request_line_id,
+                        ReturnRequestLine.return_request_id == ret.id,
+                    )
+                    .with_for_update()
+                    .first()
+                )
+                if not req_line:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail=f"Return line {line_in.return_request_line_id} not found on this return request.",
+                    )
+
+                factor = (
+                    req_line.requested_quantity / req_line.requested_package_quantity
+                    if req_line.requested_package_quantity > 0
+                    else Decimal("1")
+                )
+                recv_base_qty = (line_in.received_package_quantity * factor).quantize(Decimal("0.0001"))
+                remaining_to_receive = req_line.requested_quantity - req_line.received_quantity
+                if recv_base_qty > remaining_to_receive + Decimal("0.0001"):
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"Received quantity ({recv_base_qty}) exceeds remaining unreceived quantity ({remaining_to_receive}).",
+                    )
+
+                line_inv_id = req_line.invoice_line.invoice_id if req_line.invoice_line else ret.invoice_id
+                matching_deds = [
+                    d for d in rep_deductions
+                    if d.product_id == req_line.product_id and (line_inv_id is None or d.invoice_id == line_inv_id)
+                ]
+                if not matching_deds:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Cannot receive rep return: no deducted batches found on the original invoice for this product.",
+                    )
+
+                requested_batch_id: Optional[uuid.UUID] = line_in.batch_id or req_line.batch_id
+                if not requested_batch_id and line_in.batch_number and line_in.batch_number.strip():
+                    b_match = (
+                        db.query(Batch)
+                        .filter(
+                            Batch.product_id == req_line.product_id,
+                            func.lower(Batch.batch_number) == line_in.batch_number.strip().lower(),
+                        )
+                        .first()
+                    )
+                    if not b_match:
+                        raise HTTPException(
+                            status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=f"Batch '{line_in.batch_number}' not found for this product.",
+                        )
+                    requested_batch_id = b_match.id
+
+                resolved_batch_id: Optional[uuid.UUID] = None
+                if requested_batch_id is not None:
+                    ded_for_batch = [d for d in matching_deds if d.batch_id == requested_batch_id]
+                    if not ded_for_batch:
+                        raise HTTPException(
+                            status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="Selected batch was not deducted on the original rep sale invoice.",
+                        )
+                    sold_batch_qty = sum(Decimal(str(d.quantity)) for d in ded_for_batch)
+                    already_batch_qty = prior_received_by_batch.get((line_inv_id, req_line.product_id, requested_batch_id), Decimal("0"))
+                    if recv_base_qty > (sold_batch_qty - already_batch_qty) + Decimal("0.0001"):
+                        raise HTTPException(
+                            status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=f"Received quantity ({recv_base_qty}) exceeds quantity sold from this batch on the original invoice.",
+                        )
+                    resolved_batch_id = requested_batch_id
+                else:
+                    for d in matching_deds:
+                        b_sold = sum(Decimal(str(x.quantity)) for x in matching_deds if x.batch_id == d.batch_id)
+                        b_used = prior_received_by_batch.get((line_inv_id, req_line.product_id, d.batch_id), Decimal("0"))
+                        if (b_sold - b_used) + Decimal("0.0001") >= recv_base_qty:
+                            resolved_batch_id = d.batch_id
+                            break
+                    if resolved_batch_id is None:
+                        raise HTTPException(
+                            status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="Received quantity spans multiple deducted batches; specify batch_id per line.",
+                        )
+
+                prior_received_by_batch[(line_inv_id, req_line.product_id, resolved_batch_id)] = (
+                    prior_received_by_batch.get((line_inv_id, req_line.product_id, resolved_batch_id), Decimal("0")) + recv_base_qty
+                )
+
+                rep_bal = RepAllocationService.lock_and_get_rep_balance(
+                    db=db,
+                    rep_id=owner_rep_id,
+                    product_id=req_line.product_id,
+                    batch_id=resolved_batch_id,
+                    base_unit=req_line.base_unit,
+                    create_if_missing=True,
+                )
+                rep_bal.quarantine_quantity = Decimal(str(rep_bal.quarantine_quantity)) + recv_base_qty
+                rep_bal.updated_at = now
+
+                rcpt_line = ReturnReceiptLine(
+                    id=uuid.uuid4(),
+                    receipt_id=rcpt.id,
+                    return_request_line_id=req_line.id,
+                    product_id=req_line.product_id,
+                    batch_id=resolved_batch_id,
+                    received_package_quantity=line_in.received_package_quantity,
+                    received_quantity=recv_base_qty,
+                    base_unit=req_line.base_unit,
+                    inspection_status="quarantine",
+                    quarantine_quantity=recv_base_qty,
+                    receipt_movement_id=None,
+                    created_at=now,
+                )
+                db.add(rcpt_line)
+
+                req_line.received_quantity += recv_base_qty
+                req_line.quarantine_quantity += recv_base_qty
+
+            all_received = all(l.received_quantity >= l.requested_quantity - Decimal("0.0001") for l in ret.lines)
+            ret.receiving_status = "received" if all_received else "partially_received"
+            if ret.inspection_status in ("not_started", "pending_inspection"):
+                ret.inspection_status = "in_quarantine"
+            if ret.status not in ("approved",):
+                ret.status = "received" if all_received else "partially_received"
+            ret.updated_at = now
+
+            log_action(
+                db=db,
+                action="RETURN_GOODS_RECEIVED_REP_QUARANTINE",
+                actor_id=actor.id,
+                target_type="ReturnRequest",
+                target_id=str(ret.id),
+                new_value={"receipt_number": rcpt.receipt_number, "rep_id": str(owner_rep_id)},
+                ip_address=ip,
+            )
+            db.commit()
+            db.refresh(ret)
+            return ReturnService._enrich_return(ret)
+
+        if payload.warehouse_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Warehouse (warehouse_id) is required to receive warehouse-sourced returned goods.",
+            )
+
         wh = ReturnService._ensure_warehouse_receive_access(db, payload.warehouse_id, actor)
         now = datetime.now(timezone.utc)
         rcpt_id = uuid.uuid4()
@@ -1126,7 +1356,8 @@ class ReturnService:
                     detail=f"Receipt line {item.receipt_line_id} not found on this return request.",
                 )
 
-            ReturnService._ensure_warehouse_receive_access(db, rcpt_line.receipt.warehouse_id, actor)
+            if rcpt_line.receipt.rep_id is None:
+                ReturnService._ensure_warehouse_receive_access(db, rcpt_line.receipt.warehouse_id, actor)
 
             total_split = item.saleable_quantity + item.quarantine_quantity + item.damaged_quantity
             if abs(total_split - rcpt_line.received_quantity) > Decimal("0.0001"):
@@ -1150,68 +1381,84 @@ class ReturnService:
             delta_quarantine = item.quarantine_quantity - rcpt_line.quarantine_quantity
             delta_damaged = item.damaged_quantity - rcpt_line.damaged_quantity
 
-            wh_id = rcpt_line.receipt.warehouse_id
-            balance = InventoryService.lock_and_get_balance(
-                db, wh_id, rcpt_line.product_id, batch_id=rcpt_line.batch_id, create_if_missing=True
-            )
-            balance.quantity += delta_saleable
-            balance.quarantine_quantity += delta_quarantine
-            balance.damaged_quantity += delta_damaged
-            balance.updated_at = now
+            if rcpt_line.receipt.rep_id is not None:
+                from app.services.inventory_service import RepAllocationService
 
-            if rcpt_line.batch_id is not None:
-                tot_balance = InventoryService.lock_and_get_balance(
-                    db, wh_id, rcpt_line.product_id, batch_id=None, create_if_missing=True
-                )
-                tot_balance.quantity += delta_saleable
-                tot_balance.quarantine_quantity += delta_quarantine
-                tot_balance.damaged_quantity += delta_damaged
-                tot_balance.updated_at = now
-
-            if delta_saleable != Decimal("0.0000"):
-                mv = StockMovement(
-                    movement_type="return_release_saleable",
+                rep_bal = RepAllocationService.lock_and_get_rep_balance(
+                    db=db,
+                    rep_id=rcpt_line.receipt.rep_id,
                     product_id=rcpt_line.product_id,
                     batch_id=rcpt_line.batch_id,
-                    source_warehouse_id=wh_id if delta_saleable < 0 else None,
-                    destination_warehouse_id=wh_id if delta_saleable > 0 else None,
-                    package_quantity=delta_saleable,
-                    quantity=delta_saleable,
                     base_unit=rcpt_line.base_unit,
-                    reference_number=rcpt_line.receipt.receipt_number,
-                    reason=(
-                        f"Return Inspection Release ({ret.return_number}): "
-                        f"saleable={item.saleable_quantity}, quarantine={item.quarantine_quantity}, damaged={item.damaged_quantity}"
-                    ),
-                    notes=item.inspection_notes,
-                    actor_id=actor.id,
+                    create_if_missing=True,
                 )
-                db.add(mv)
-                db.flush()
-                rcpt_line.disposition_movement_id = mv.id
+                rep_bal.quantity = Decimal(str(rep_bal.quantity)) + delta_saleable
+                rep_bal.quarantine_quantity = Decimal(str(rep_bal.quarantine_quantity)) + delta_quarantine
+                rep_bal.damaged_quantity = Decimal(str(rep_bal.damaged_quantity)) + delta_damaged
+                rep_bal.updated_at = now
+            else:
+                wh_id = rcpt_line.receipt.warehouse_id
+                balance = InventoryService.lock_and_get_balance(
+                    db, wh_id, rcpt_line.product_id, batch_id=rcpt_line.batch_id, create_if_missing=True
+                )
+                balance.quantity += delta_saleable
+                balance.quarantine_quantity += delta_quarantine
+                balance.damaged_quantity += delta_damaged
+                balance.updated_at = now
 
-            if delta_damaged != Decimal("0.0000"):
-                dmg_mv = StockMovement(
-                    movement_type="return_damaged",
-                    product_id=rcpt_line.product_id,
-                    batch_id=rcpt_line.batch_id,
-                    source_warehouse_id=None,
-                    destination_warehouse_id=wh_id,
-                    package_quantity=delta_damaged,
-                    quantity=delta_damaged,
-                    base_unit=rcpt_line.base_unit,
-                    reference_number=rcpt_line.receipt.receipt_number,
-                    reason=(
-                        f"Return Inspection Damaged ({ret.return_number}): "
-                        f"damaged={item.damaged_quantity}"
-                    ),
-                    notes=item.inspection_notes,
-                    actor_id=actor.id,
-                )
-                db.add(dmg_mv)
-                db.flush()
-                if not rcpt_line.disposition_movement_id:
-                    rcpt_line.disposition_movement_id = dmg_mv.id
+                if rcpt_line.batch_id is not None:
+                    tot_balance = InventoryService.lock_and_get_balance(
+                        db, wh_id, rcpt_line.product_id, batch_id=None, create_if_missing=True
+                    )
+                    tot_balance.quantity += delta_saleable
+                    tot_balance.quarantine_quantity += delta_quarantine
+                    tot_balance.damaged_quantity += delta_damaged
+                    tot_balance.updated_at = now
+
+                if delta_saleable != Decimal("0.0000"):
+                    mv = StockMovement(
+                        movement_type="return_release_saleable",
+                        product_id=rcpt_line.product_id,
+                        batch_id=rcpt_line.batch_id,
+                        source_warehouse_id=wh_id if delta_saleable < 0 else None,
+                        destination_warehouse_id=wh_id if delta_saleable > 0 else None,
+                        package_quantity=delta_saleable,
+                        quantity=delta_saleable,
+                        base_unit=rcpt_line.base_unit,
+                        reference_number=rcpt_line.receipt.receipt_number,
+                        reason=(
+                            f"Return Inspection Release ({ret.return_number}): "
+                            f"saleable={item.saleable_quantity}, quarantine={item.quarantine_quantity}, damaged={item.damaged_quantity}"
+                        ),
+                        notes=item.inspection_notes,
+                        actor_id=actor.id,
+                    )
+                    db.add(mv)
+                    db.flush()
+                    rcpt_line.disposition_movement_id = mv.id
+
+                if delta_damaged != Decimal("0.0000"):
+                    dmg_mv = StockMovement(
+                        movement_type="return_damaged",
+                        product_id=rcpt_line.product_id,
+                        batch_id=rcpt_line.batch_id,
+                        source_warehouse_id=None,
+                        destination_warehouse_id=wh_id,
+                        package_quantity=delta_damaged,
+                        quantity=delta_damaged,
+                        base_unit=rcpt_line.base_unit,
+                        reference_number=rcpt_line.receipt.receipt_number,
+                        reason=(
+                            f"Return Inspection Damaged ({ret.return_number}): "
+                            f"damaged={item.damaged_quantity}"
+                        ),
+                        notes=item.inspection_notes,
+                        actor_id=actor.id,
+                    )
+                    db.add(dmg_mv)
+                    db.flush()
+                    if not rcpt_line.disposition_movement_id:
+                        rcpt_line.disposition_movement_id = dmg_mv.id
 
             if req_line:
                 req_line.saleable_quantity += delta_saleable

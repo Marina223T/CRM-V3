@@ -239,7 +239,13 @@ class ReturnReceipt(Base):
     warehouse_id = Column(
         UUID(as_uuid=True),
         ForeignKey("warehouses.id", ondelete="RESTRICT"),
-        nullable=False,
+        nullable=True,
+        index=True,
+    )
+    rep_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=True,
         index=True,
     )
     received_date = Column(Date, nullable=False, default=lambda: datetime.now(timezone.utc).date())
