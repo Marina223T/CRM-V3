@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session
 from app.models.cash_in import CashReceipt, CashReceiptAllocation
 from app.models.hco import HCO
 from app.models.hcp import HCP
-from app.models.inventory import Batch, StockBalance, StockMovement
+from app.models.inventory import Batch, BumStockBalance, RepStockBalance, StockBalance, StockMovement, StockRelease
 from app.models.invoice import CreditNote, CreditNoteLine, Invoice, InvoiceLine
 from app.models.product import Product
 from app.models.report import ReportExportLog
@@ -669,29 +669,15 @@ def get_inventory_report(
 ) -> InventoryReportResponse:
     _assert_report_access(current_user, "inventory")
 
-    # Balances with batch expiry info
-    q = (
-        select(
-            Warehouse.name.label("warehouse_name"),
-            Product.name.label("product_name"),
-            Batch.batch_number,
-            Batch.expiry_date,
-            StockBalance.quantity,
-            StockBalance.base_unit,
+    is_global = current_user.role in ("admin", "marketing_manager")
+    is_bum = current_user.role == "business_unit_manager"
+    is_rep = current_user.role == "rep"
+    scoped_reps = _resolve_authorized_rep_ids(db, current_user, params.rep_id)
+    if params.rep_id is not None and scoped_reps is not None and params.rep_id not in scoped_reps:
+        raise HTTPException(
+            status_code=403,
+            detail="Access denied: representative is outside your organizational scope.",
         )
-        .select_from(StockBalance)
-        .join(Warehouse, Warehouse.id == StockBalance.warehouse_id)
-        .join(Product, Product.id == StockBalance.product_id)
-        .outerjoin(Batch, Batch.id == StockBalance.batch_id)
-        .where(StockBalance.batch_id.isnot(None))  # Detail balances with batch
-    )
-
-    if params.warehouse_id:
-        q = q.where(StockBalance.warehouse_id == params.warehouse_id)
-    if params.product_id:
-        q = q.where(StockBalance.product_id == params.product_id)
-
-    rows = db.execute(q).all()
 
     today = date.today()
     near_expiry_cutoff = today + timedelta(days=90)
@@ -704,17 +690,18 @@ def get_inventory_report(
     balance_items: List[StockBalanceItem] = []
     seen_batches = set()
 
-    for r in rows:
-        qty = Decimal(str(r.quantity or 0))
+    def _append_balance(level: str, owner_name: str, warehouse_name: str, product_name: str, batch_number: Optional[str], expiry_date: Optional[date], raw_qty: Any, base_unit: str) -> None:
+        nonlocal total_stock, healthy_stock, near_expiry_stock, expired_stock
+        qty = Decimal(str(raw_qty or 0))
         total_stock += qty
 
-        exp = r.expiry_date
-        if exp:
-            seen_batches.add(r.batch_number)
-            if exp <= today:
+        if expiry_date:
+            if batch_number:
+                seen_batches.add(batch_number)
+            if expiry_date <= today:
                 status_str = "expired"
                 expired_stock += qty
-            elif exp <= near_expiry_cutoff:
+            elif expiry_date <= near_expiry_cutoff:
                 status_str = "near_expiry"
                 near_expiry_stock += qty
             else:
@@ -726,65 +713,207 @@ def get_inventory_report(
 
         balance_items.append(
             StockBalanceItem(
-                warehouse_name=r.warehouse_name,
-                product_name=r.product_name,
-                batch_number=r.batch_number,
-                expiry_date=r.expiry_date,
+                level=level,
+                owner_name=owner_name,
+                warehouse_name=warehouse_name,
+                product_name=product_name,
+                batch_number=batch_number,
+                expiry_date=expiry_date,
                 quantity=qty,
-                base_unit=r.base_unit,
+                base_unit=base_unit,
                 expiry_status=status_str,
             )
         )
 
-    # Active warehouses count
-    active_wh_count = db.execute(
-        select(func.count(Warehouse.id)).where(Warehouse.status == "active")
-    ).scalar() or 0
+    # 1. Main Warehouse level (Admin / Marketing Manager only, unless filtering by rep_id)
+    if is_global and not params.rep_id:
+        q = (
+            select(
+                Warehouse.name.label("warehouse_name"),
+                Product.name.label("product_name"),
+                Batch.batch_number,
+                Batch.expiry_date,
+                StockBalance.quantity,
+                StockBalance.base_unit,
+            )
+            .select_from(StockBalance)
+            .join(Warehouse, Warehouse.id == StockBalance.warehouse_id)
+            .join(Product, Product.id == StockBalance.product_id)
+            .outerjoin(Batch, Batch.id == StockBalance.batch_id)
+            .where(StockBalance.batch_id.isnot(None))
+        )
+        if params.warehouse_id:
+            q = q.where(StockBalance.warehouse_id == params.warehouse_id)
+        if params.product_id:
+            q = q.where(StockBalance.product_id == params.product_id)
 
-    # Recent movements
-    wh_id_col = func.coalesce(StockMovement.destination_warehouse_id, StockMovement.source_warehouse_id)
-    mv_q = (
+        for r in db.execute(q).all():
+            _append_balance("warehouse", r.warehouse_name, r.warehouse_name, r.product_name, r.batch_number, r.expiry_date, r.quantity, r.base_unit)
+
+    # 2. BUM level (Admin / Marketing Manager see all BUMs; BUM sees only own balance)
+    if (is_global or is_bum) and not params.warehouse_id and not params.rep_id:
+        bq = (
+            select(
+                User.full_name.label("bum_name"),
+                Product.name.label("product_name"),
+                Batch.batch_number,
+                Batch.expiry_date,
+                BumStockBalance.quantity,
+                BumStockBalance.base_unit,
+            )
+            .select_from(BumStockBalance)
+            .join(User, User.id == BumStockBalance.bum_id)
+            .join(Product, Product.id == BumStockBalance.product_id)
+            .join(Batch, Batch.id == BumStockBalance.batch_id)
+        )
+        if is_bum:
+            bq = bq.where(BumStockBalance.bum_id == current_user.id)
+        if params.product_id:
+            bq = bq.where(BumStockBalance.product_id == params.product_id)
+
+        for r in db.execute(bq).all():
+            _append_balance("bum", r.bum_name, f"BUM: {r.bum_name}", r.product_name, r.batch_number, r.expiry_date, r.quantity, r.base_unit)
+
+    # 3. Rep level (Admin / Marketing Manager see all reps unless rep_id filtered; BUM/FLM see scoped reps; Rep sees own)
+    if not params.warehouse_id:
+        if scoped_reps is None or len(scoped_reps) > 0:
+            rq = (
+                select(
+                    User.full_name.label("rep_name"),
+                    Product.name.label("product_name"),
+                    Batch.batch_number,
+                    Batch.expiry_date,
+                    RepStockBalance.quantity,
+                    RepStockBalance.base_unit,
+                )
+                .select_from(RepStockBalance)
+                .join(User, User.id == RepStockBalance.rep_id)
+                .join(Product, Product.id == RepStockBalance.product_id)
+                .join(Batch, Batch.id == RepStockBalance.batch_id)
+            )
+            if scoped_reps is not None:
+                rq = rq.where(RepStockBalance.rep_id.in_(scoped_reps))
+            if params.product_id:
+                rq = rq.where(RepStockBalance.product_id == params.product_id)
+
+            for r in db.execute(rq).all():
+                _append_balance("rep", r.rep_name, f"Rep: {r.rep_name}", r.product_name, r.batch_number, r.expiry_date, r.quantity, r.base_unit)
+
+    # Active warehouses count (only for global viewers)
+    active_wh_count = 0
+    if is_global:
+        active_wh_count = db.execute(
+            select(func.count(Warehouse.id)).where(Warehouse.status == "active")
+        ).scalar() or 0
+
+    # Internal stock releases (warehouse->BUM and BUM->rep) always appear as transfers
+    rel_q = (
         select(
-            func.coalesce(StockMovement.reference_number, func.substr(cast(StockMovement.id, String), 1, 8)).label("movement_code"),
-            StockMovement.movement_type,
-            func.coalesce(Warehouse.name, "—").label("warehouse_name"),
+            StockRelease.release_number.label("movement_code"),
+            StockRelease.direction,
+            StockRelease.from_warehouse_id,
+            StockRelease.from_user_id,
+            StockRelease.to_user_id,
+            StockRelease.stock_movement_id,
+            func.coalesce(Warehouse.name, "Internal Transfer").label("warehouse_name"),
             Product.name.label("product_name"),
             Batch.batch_number,
-            StockMovement.quantity,
-            case(
-                (StockMovement.destination_warehouse_id.isnot(None), "in"),
-                else_="out",
-            ).label("direction"),
-            StockMovement.created_at,
-            StockMovement.reason,
+            StockRelease.quantity,
+            StockRelease.created_at,
+            StockRelease.reason,
         )
-        .select_from(StockMovement)
-        .outerjoin(Warehouse, Warehouse.id == wh_id_col)
-        .join(Product, Product.id == StockMovement.product_id)
-        .outerjoin(Batch, Batch.id == StockMovement.batch_id)
-        .order_by(StockMovement.created_at.desc())
+        .select_from(StockRelease)
+        .outerjoin(Warehouse, Warehouse.id == StockRelease.from_warehouse_id)
+        .join(Product, Product.id == StockRelease.product_id)
+        .outerjoin(Batch, Batch.id == StockRelease.batch_id)
+        .order_by(StockRelease.created_at.desc())
         .limit(100)
     )
     if params.warehouse_id:
-        mv_q = mv_q.where(or_(StockMovement.destination_warehouse_id == params.warehouse_id, StockMovement.source_warehouse_id == params.warehouse_id))
+        rel_q = rel_q.where(StockRelease.from_warehouse_id == params.warehouse_id)
     if params.product_id:
-        mv_q = mv_q.where(StockMovement.product_id == params.product_id)
+        rel_q = rel_q.where(StockRelease.product_id == params.product_id)
+    if is_bum:
+        bum_scopes = [StockRelease.from_user_id == current_user.id, StockRelease.to_user_id == current_user.id]
+        if scoped_reps:
+            bum_scopes.append(StockRelease.to_user_id.in_(scoped_reps))
+        rel_q = rel_q.where(or_(*bum_scopes))
+    elif is_rep:
+        rel_q = rel_q.where(StockRelease.to_user_id == current_user.id)
+    elif scoped_reps is not None:
+        if scoped_reps:
+            rel_q = rel_q.where(StockRelease.to_user_id.in_(scoped_reps))
+        else:
+            rel_q = rel_q.where(text("1 = 0"))
 
-    mv_rows = db.execute(mv_q).all()
-    recent_movements = [
+    rel_rows = db.execute(rel_q).all()
+    linked_sm_ids = [r.stock_movement_id for r in rel_rows if r.stock_movement_id is not None]
+
+    recent_movements: List[StockMovementItem] = [
         StockMovementItem(
-            movement_code=m.movement_code,
-            movement_type=m.movement_type,
-            warehouse_name=m.warehouse_name,
-            product_name=m.product_name,
-            batch_number=m.batch_number,
-            quantity=Decimal(str(m.quantity)),
-            direction=m.direction,
-            created_at=m.created_at,
-            reason=m.reason,
+            movement_code=r.movement_code,
+            movement_type="transfer",
+            warehouse_name=r.warehouse_name,
+            product_name=r.product_name,
+            batch_number=r.batch_number,
+            quantity=Decimal(str(r.quantity)),
+            direction="transfer",
+            created_at=r.created_at,
+            reason=r.reason,
         )
-        for m in mv_rows
+        for r in rel_rows
     ]
+
+    # Warehouse movements (global viewers only; exclude movements already represented by StockRelease transfers)
+    if is_global and not params.rep_id:
+        wh_id_col = func.coalesce(StockMovement.destination_warehouse_id, StockMovement.source_warehouse_id)
+        mv_q = (
+            select(
+                func.coalesce(StockMovement.reference_number, func.substr(cast(StockMovement.id, String), 1, 8)).label("movement_code"),
+                StockMovement.movement_type,
+                func.coalesce(Warehouse.name, "—").label("warehouse_name"),
+                Product.name.label("product_name"),
+                Batch.batch_number,
+                StockMovement.quantity,
+                case(
+                    (StockMovement.movement_type == "transfer", "transfer"),
+                    (StockMovement.destination_warehouse_id.isnot(None), "in"),
+                    else_="out",
+                ).label("direction"),
+                StockMovement.created_at,
+                StockMovement.reason,
+            )
+            .select_from(StockMovement)
+            .outerjoin(Warehouse, Warehouse.id == wh_id_col)
+            .join(Product, Product.id == StockMovement.product_id)
+            .outerjoin(Batch, Batch.id == StockMovement.batch_id)
+            .order_by(StockMovement.created_at.desc())
+            .limit(100)
+        )
+        if linked_sm_ids:
+            mv_q = mv_q.where(~StockMovement.id.in_(linked_sm_ids))
+        if params.warehouse_id:
+            mv_q = mv_q.where(or_(StockMovement.destination_warehouse_id == params.warehouse_id, StockMovement.source_warehouse_id == params.warehouse_id))
+        if params.product_id:
+            mv_q = mv_q.where(StockMovement.product_id == params.product_id)
+
+        for m in db.execute(mv_q).all():
+            recent_movements.append(
+                StockMovementItem(
+                    movement_code=m.movement_code,
+                    movement_type=m.movement_type,
+                    warehouse_name=m.warehouse_name,
+                    product_name=m.product_name,
+                    batch_number=m.batch_number,
+                    quantity=Decimal(str(m.quantity)),
+                    direction=m.direction,
+                    created_at=m.created_at,
+                    reason=m.reason,
+                )
+            )
+
+    recent_movements.sort(key=lambda x: x.created_at, reverse=True)
+    recent_movements = recent_movements[:100]
 
     kpis = InventoryKPIs(
         total_stock_base_units=total_stock,
@@ -1217,10 +1346,20 @@ def log_export(
     row_count: int,
 ) -> ReportExportLog:
     """Audit every report export transaction."""
+    safe_filters = {
+        k: (
+            v.isoformat()
+            if isinstance(v, (date, datetime))
+            else str(v)
+            if isinstance(v, (uuid.UUID, Decimal))
+            else v
+        )
+        for k, v in (filters_applied or {}).items()
+    }
     log_entry = ReportExportLog(
         report_type=report_type,
         export_format=export_format,
-        filters_applied=filters_applied,
+        filters_applied=safe_filters,
         row_count=row_count,
         exported_by_id=current_user.id,
     )

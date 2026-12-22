@@ -74,7 +74,7 @@ export function StockExpiryReport({ filters }: StockExpiryReportProps) {
         <div className="panel" style={{ padding: '20px 24px', borderRadius: '20px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--card-bg, #fff)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--sky, #0284c7)' }}>
             <Warehouse size={16} />
-            <span style={{ fontSize: '12px', fontWeight: 600 }}>{lang === 'ar' ? 'إجمالي المخزون' : 'Total Warehouse Stock'}</span>
+            <span style={{ fontSize: '12px', fontWeight: 600 }}>{lang === 'ar' ? 'إجمالي المخزون' : 'Total Stock'}</span>
           </div>
           <div style={{ fontSize: '26px', fontWeight: 800, color: 'var(--heading-text)', marginTop: '6px' }}>
             {totalStock.toLocaleString()}
@@ -127,13 +127,14 @@ export function StockExpiryReport({ filters }: StockExpiryReportProps) {
       {/* Stock Balances with Batch FEFO Expiry Status Table */}
       <div className="panel" style={{ padding: '20px', borderRadius: '18px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--card-bg, #fff)' }}>
         <h3 style={{ fontSize: '15px', fontWeight: 700, margin: '0 0 16px', color: 'var(--heading-text)' }}>
-          {lang === 'ar' ? 'أرصدة المستودعات وصلاحية التشغيلات (FEFO)' : 'Warehouse Stock Balances & Batch Expiry'}
+          {lang === 'ar' ? 'أرصدة المخزون حسب المستوى وصلاحية التشغيلات (FEFO)' : 'Stock Balances by Level & Batch Expiry'}
         </h3>
         <div style={{ overflowX: 'auto' }}>
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
             <thead>
               <tr style={{ borderBottom: '1.5px solid var(--border-subtle, #e2e8f0)', textAlign: 'start' }}>
-                <th style={{ padding: '10px 12px' }}>{lang === 'ar' ? 'المستودع' : 'Warehouse'}</th>
+                <th style={{ padding: '10px 12px' }}>{lang === 'ar' ? 'المستوى' : 'Level'}</th>
+                <th style={{ padding: '10px 12px' }}>{lang === 'ar' ? 'المالك / المستودع' : 'Owner / Warehouse'}</th>
                 <th style={{ padding: '10px 12px' }}>{lang === 'ar' ? 'المنتج' : 'Product'}</th>
                 <th style={{ padding: '10px 12px' }}>{lang === 'ar' ? 'رقم التشغيلة' : 'Batch #'}</th>
                 <th style={{ padding: '10px 12px' }}>{lang === 'ar' ? 'تاريخ الانتهاء' : 'Expiry Date'}</th>
@@ -144,14 +145,17 @@ export function StockExpiryReport({ filters }: StockExpiryReportProps) {
             <tbody>
               {data?.stock_balances.length === 0 ? (
                 <tr>
-                  <td colSpan={6} style={{ padding: '24px', textAlign: 'center', color: 'var(--muted-text)' }}>
+                  <td colSpan={7} style={{ padding: '24px', textAlign: 'center', color: 'var(--muted-text)' }}>
                     {lang === 'ar' ? 'لا توجد أرصدة مخزون مسجلة' : 'No inventory records found'}
                   </td>
                 </tr>
               ) : (
                 data?.stock_balances.map((s, idx) => (
-                  <tr key={`${s.warehouse_name}-${s.batch_number}-${idx}`} style={{ borderBottom: '1px solid var(--border-subtle, #f1f5f9)' }}>
-                    <td style={{ padding: '12px', fontWeight: 600 }}>{s.warehouse_name}</td>
+                  <tr key={`${s.level || 'warehouse'}-${s.owner_name || s.warehouse_name}-${s.batch_number}-${idx}`} style={{ borderBottom: '1px solid var(--border-subtle, #f1f5f9)' }}>
+                    <td style={{ padding: '12px', textTransform: 'uppercase', fontSize: '11px', fontWeight: 700, color: 'var(--muted-text)' }}>
+                      {s.level === 'bum' ? 'BUM' : s.level === 'rep' ? 'Rep' : 'Warehouse'}
+                    </td>
+                    <td style={{ padding: '12px', fontWeight: 600 }}>{s.owner_name || s.warehouse_name}</td>
                     <td style={{ padding: '12px' }}>{s.product_name}</td>
                     <td style={{ padding: '12px', fontFamily: 'monospace' }}>{s.batch_number || '—'}</td>
                     <td style={{ padding: '12px' }}>{s.expiry_date || '—'}</td>

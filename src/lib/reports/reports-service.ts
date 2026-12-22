@@ -188,6 +188,8 @@ export interface VisitsMedicalReport {
 // ─── Types: Inventory ─────────────────────────────────────────────────────────
 
 export interface StockBalanceItem {
+  level?: 'warehouse' | 'bum' | 'rep' | string
+  owner_name?: string | null
   warehouse_name: string
   product_name: string
   batch_number: string | null

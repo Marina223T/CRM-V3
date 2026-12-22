@@ -73,7 +73,7 @@ DEFAULT_ROLE_PERMISSIONS: Dict[str, Dict[str, Any]] = {
         "can_delete_data": False,
         "can_transfer_doctor": True,
         "pages": [
-            "Dashboard", "Clients", "Visits", "Visit plan", "Daily Report",
+            "Dashboard", "Clients", "Stock", "Visits", "Visit plan", "Daily Report",
             "Sell-out", "Performance Analytics", "Targets", "Budgets",
             "Reports", "Territories",
         ],
@@ -85,7 +85,7 @@ DEFAULT_ROLE_PERMISSIONS: Dict[str, Dict[str, Any]] = {
         "can_delete_data": False,
         "can_transfer_doctor": True,
         "pages": [
-            "Dashboard", "Clients", "Visits", "Visit plan", "Daily Report",
+            "Dashboard", "Clients", "Stock", "Visits", "Visit plan", "Daily Report",
             "Sell-out", "Performance Analytics", "Targets", "Budgets",
             "Reports", "Territories",
         ],

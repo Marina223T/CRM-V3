@@ -183,6 +183,8 @@ class InventoryKPIs(BaseModel):
 
 
 class StockBalanceItem(BaseModel):
+    level: str = "warehouse"  # warehouse | bum | rep
+    owner_name: Optional[str] = None
     warehouse_name: str
     product_name: str
     batch_number: Optional[str]

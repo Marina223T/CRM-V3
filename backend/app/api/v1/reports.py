@@ -230,7 +230,8 @@ def export_report(
         sheet_title = "Inventory & Stock"
         data = report_service.get_inventory_report(db, current_user, params)
         headers = [
-            "Warehouse",
+            "Level",
+            "Owner / Warehouse",
             "Product",
             "Batch Number",
             "Expiry Date",
@@ -240,7 +241,8 @@ def export_report(
         ]
         for it in data.stock_balances:
             rows.append([
-                it.warehouse_name,
+                it.level,
+                it.owner_name or it.warehouse_name,
                 it.product_name,
                 it.batch_number or "",
                 str(it.expiry_date or ""),
