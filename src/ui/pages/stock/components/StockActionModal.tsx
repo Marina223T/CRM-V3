@@ -5,6 +5,10 @@ import { StandardModal } from '@/ui/design-system/components/Modal'
 import { useT } from '@/lib/i18n'
 import { inventoryClient, warehouseClient, type StockBalanceItem, type WarehouseItem } from '@/lib/inventory/inventory-service'
 import { productService, type ProductItem } from '@/lib/products/product-service'
+import {
+  resolveDefaultTransferWarehouses,
+  validateTransferWarehouses,
+} from './stock-action-helpers'
 
 export type StockActionType = 'receive' | 'adjustment' | 'transfer'
 
@@ -53,13 +57,11 @@ export function StockActionModal({
         if (isMounted) {
           setProducts(prodRes.items)
           setWarehouses(whRes.items)
-          if (prodRes.items.length > 0) setSelectedProductId(prodRes.items[0].id)
-          if (whRes.items.length > 0) {
-            setSelectedWarehouseId(whRes.items[0].id)
-            if (whRes.items.length > 1) {
-              setDestinationWarehouseId(whRes.items[1].id)
-            }
-          }
+          setSelectedProductId(prodRes.items[0]?.id || '')
+          const defaults = resolveDefaultTransferWarehouses(whRes.items)
+          setSelectedWarehouseId(defaults.sourceWarehouseId)
+          setDestinationWarehouseId(defaults.destinationWarehouseId)
+          setErrorMsg(null)
         }
       } catch (err: any) {
         console.error('Failed to load products/warehouses', err)
@@ -200,13 +202,12 @@ export function StockActionModal({
 
       // 3. WAREHOUSE TRANSFER
       if (actionType === 'transfer') {
-        if (!selectedWarehouseId || !destinationWarehouseId) {
-          setErrorMsg('Both source and destination warehouses are required')
-          setSaving(false)
-          return
-        }
-        if (selectedWarehouseId === destinationWarehouseId) {
-          setErrorMsg('Source and destination warehouses cannot be the same')
+        const transferCheck = validateTransferWarehouses(
+          selectedWarehouseId,
+          destinationWarehouseId,
+        )
+        if (!transferCheck.valid) {
+          setErrorMsg(transferCheck.error || 'Invalid warehouse selection')
           setSaving(false)
           return
         }
@@ -277,7 +278,10 @@ export function StockActionModal({
             <label style={{ fontSize: '13px', fontWeight: 600 }}>Product</label>
             <select
               value={selectedProductId}
-              onChange={(e) => setSelectedProductId(e.target.value)}
+              onChange={(e) => {
+                setSelectedProductId(e.target.value)
+                setErrorMsg(null)
+              }}
               disabled={saving}
               className="input-select"
               style={{
@@ -307,7 +311,10 @@ export function StockActionModal({
             </label>
             <select
               value={selectedWarehouseId}
-              onChange={(e) => setSelectedWarehouseId(e.target.value)}
+              onChange={(e) => {
+                setSelectedWarehouseId(e.target.value)
+                setErrorMsg(null)
+              }}
               disabled={saving}
               className="input-select"
               style={{
@@ -332,7 +339,10 @@ export function StockActionModal({
               <label style={{ fontSize: '13px', fontWeight: 600 }}>Destination Warehouse</label>
               <select
                 value={destinationWarehouseId}
-                onChange={(e) => setDestinationWarehouseId(e.target.value)}
+                onChange={(e) => {
+                  setDestinationWarehouseId(e.target.value)
+                  setErrorMsg(null)
+                }}
                 disabled={saving}
                 className="input-select"
                 style={{
@@ -343,13 +353,14 @@ export function StockActionModal({
                   color: 'var(--body-text)',
                 }}
               >
-                {warehouses
-                  .filter((w) => w.id !== selectedWarehouseId)
-                  .map((w) => (
-                    <option key={w.id} value={w.id}>
-                      {w.name} ({w.code})
-                    </option>
-                  ))}
+                {!destinationWarehouseId && (
+                  <option value="">Select destination warehouse...</option>
+                )}
+                {warehouses.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.name} ({w.code})
+                  </option>
+                ))}
               </select>
             </div>
           )}
@@ -362,7 +373,10 @@ export function StockActionModal({
               </label>
               <select
                 value={selectedBatchId}
-                onChange={(e) => setSelectedBatchId(e.target.value)}
+                onChange={(e) => {
+                  setSelectedBatchId(e.target.value)
+                  setErrorMsg(null)
+                }}
                 disabled={saving}
                 className="input-select"
                 style={{
@@ -392,7 +406,10 @@ export function StockActionModal({
                   type="text"
                   placeholder="e.g. BV-2026-01"
                   value={batchNo}
-                  onChange={(e) => setBatchNo(e.target.value)}
+                  onChange={(e) => {
+                    setBatchNo(e.target.value)
+                    setErrorMsg(null)
+                  }}
                   disabled={saving}
                   style={{
                     padding: '10px 12px',
@@ -409,7 +426,10 @@ export function StockActionModal({
                 <input
                   type="date"
                   value={expiryDate}
-                  onChange={(e) => setExpiryDate(e.target.value)}
+                  onChange={(e) => {
+                    setExpiryDate(e.target.value)
+                    setErrorMsg(null)
+                  }}
                   disabled={saving}
                   style={{
                     padding: '10px 12px',
@@ -433,7 +453,10 @@ export function StockActionModal({
               min={actionType === 'adjustment' ? '0' : '1'}
               step="1"
               value={qty}
-              onChange={(e) => setQty(Number(e.target.value))}
+              onChange={(e) => {
+                setQty(Number(e.target.value))
+                setErrorMsg(null)
+              }}
               disabled={saving}
               style={{
                 padding: '10px 12px',
@@ -458,7 +481,10 @@ export function StockActionModal({
                   : 'Optional note or reference'
               }
               value={reason}
-              onChange={(e) => setReason(e.target.value)}
+              onChange={(e) => {
+                setReason(e.target.value)
+                setErrorMsg(null)
+              }}
               disabled={saving}
               style={{
                 padding: '10px 12px',

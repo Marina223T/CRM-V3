@@ -207,7 +207,10 @@ export function RepAllocationModal({
             data-testid="rep-allocation-rep-select"
             value={repId}
             disabled={refsLoading}
-            onChange={(e) => setRepId(e.target.value)}
+            onChange={(e) => {
+              setRepId(e.target.value)
+              setSubmitError(null)
+            }}
           >
             <option value="">
               {refsLoading
@@ -233,6 +236,7 @@ export function RepAllocationModal({
             onChange={(e) => {
               setWarehouseId(e.target.value)
               setBatchId('')
+              setSubmitError(null)
             }}
           >
             <option value="">
@@ -255,6 +259,7 @@ export function RepAllocationModal({
             onChange={(e) => {
               setProductId(e.target.value)
               setBatchId('')
+              setSubmitError(null)
             }}
           >
             <option value="">
@@ -274,7 +279,10 @@ export function RepAllocationModal({
             data-testid="rep-allocation-batch-select"
             value={batchId}
             disabled={!warehouseId || !productId || batchesLoading}
-            onChange={(e) => setBatchId(e.target.value)}
+            onChange={(e) => {
+              setBatchId(e.target.value)
+              setSubmitError(null)
+            }}
           >
             {batchesLoading ? (
               <option value="">Loading eligible batches...</option>
@@ -304,7 +312,10 @@ export function RepAllocationModal({
             step="1"
             data-testid="rep-allocation-qty-input"
             value={quantityInput}
-            onChange={(e) => setQuantityInput(e.target.value)}
+            onChange={(e) => {
+              setQuantityInput(e.target.value)
+              setSubmitError(null)
+            }}
           />
           <span style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
             Available: {selectedBatchAvailable.toLocaleString()} units
@@ -317,7 +328,10 @@ export function RepAllocationModal({
             type="text"
             data-testid="rep-allocation-reason-input"
             value={reason}
-            onChange={(e) => setReason(e.target.value)}
+            onChange={(e) => {
+              setReason(e.target.value)
+              setSubmitError(null)
+            }}
           />
         </label>
 
@@ -326,7 +340,10 @@ export function RepAllocationModal({
           <textarea
             rows={2}
             value={notes}
-            onChange={(e) => setNotes(e.target.value)}
+            onChange={(e) => {
+              setNotes(e.target.value)
+              setSubmitError(null)
+            }}
             placeholder="Optional notes for audit trail..."
           />
         </label>
