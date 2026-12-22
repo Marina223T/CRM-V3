@@ -91,3 +91,21 @@ GRANT ALL PRIVILEGES ON DATABASE navigen_prod TO navigen_app;
   1. Checkout previous verified Git tag/commit in `/opt/navigen`.
   2. If a migration must be reverted: `docker exec -it navigen-api alembic downgrade -1` (only if safe/additive) or restore pre-deploy PostgreSQL backup (see `BACKUP_AND_RECOVERY.md`).
   3. Rebuild/restart: `docker compose -f /opt/navigen/deploy/vps/docker-compose.prod.yml up -d --build`.
+
+---
+
+## 8. Automated Backups & Off-Site Copy
+> **Warning:** A backup stored on the same disk as the database and uploads is **not** a backup. If the VPS disk fails, both live data and local backups are lost together. Always configure off-site replication.
+
+- **Cron schedule (02:00 UTC daily):**
+  ```cron
+  0 2 * * * BACKUP_DIR=/var/backups/navigen RETENTION_COUNT=14 /opt/navigen/deploy/vps/backup_navigen.sh
+  ```
+- **Environment variables** (read from `backend/.env` or process env):
+  - `DATABASE_URL`: PostgreSQL connection URL (SQLAlchemy `+psycopg` suffix is stripped automatically).
+  - `BACKUP_DIR`: Local staging directory (default `/var/backups/navigen`).
+  - `RETENTION_COUNT`: Number of recent backup sets to keep after checksum verification (default `14`).
+  - `PG_CONTAINER`: Optional PostgreSQL container name for `docker exec` (falls back to host `pg_dump` / `pg_restore` / `psql` when unset or not running).
+  - `UPLOAD_DIR` / `UPLOAD_ROOT_DIR`: Uploads path (defaults to `/var/lib/navigen/uploads` if present, else `backend/uploads/invoices`).
+  - `OFFSITE_SYNC_ENABLED`: `false` by default. Set to `true` with `OFFSITE_REMOTE=remote:navigen-backups` (rclone / S3-compatible) to copy dumps, archives, and `.sha256` files off-site.
+- **Restore:** See `BACKUP_AND_RECOVERY.md` for `deploy/vps/restore_navigen.sh --dump ... --uploads ... --confirm`.
