@@ -320,3 +320,216 @@ class TestTerritoriesHierarchyAndOwnership(unittest.TestCase):
         self.assertEqual(ci.parent_id, g_id)
         self.assertEqual(d.parent_id, g_id)
         self.assertEqual(a.parent_id, g_id)
+
+    def test_orphan_brick_migration_and_strict_parent_rules(self):
+        import importlib
+        from alembic.runtime.migration import MigrationContext
+        from alembic.operations import Operations
+
+        uid = uuid.uuid4().hex[:6]
+        admin_cookies = self._login("admin_terr@navigen.com")
+        csrf_hdr = {"X-CSRF-Token": admin_cookies.get("navigen_csrf", "")}
+
+        # 1. Brick cannot be created without a parent
+        r_no_parent = self.client.post(
+            "/api/v1/crm/territories",
+            json={"name": f"Orphan Brick {uid}", "level": "brick"},
+            cookies=admin_cookies,
+            headers=csrf_hdr,
+        )
+        self.assertEqual(r_no_parent.status_code, 400)
+
+        # 2. Governorate cannot be given a parent
+        g1 = self.client.post(
+            "/api/v1/crm/territories",
+            json={"name": f"Gov A {uid}", "level": "governorate"},
+            cookies=admin_cookies,
+            headers=csrf_hdr,
+        )
+        self.assertEqual(g1.status_code, 201, g1.text)
+        g1_id = g1.json()["id"]
+
+        r_gov_parent = self.client.post(
+            "/api/v1/crm/territories",
+            json={"name": f"Gov B {uid}", "level": "governorate", "parent_id": g1_id},
+            cookies=admin_cookies,
+            headers=csrf_hdr,
+        )
+        self.assertEqual(r_gov_parent.status_code, 400)
+
+        # 3. Valid brick under governorate succeeds, and cannot be updated to null parent
+        b1 = self.client.post(
+            "/api/v1/crm/territories",
+            json={"name": f"Brick A {uid}", "level": "brick", "parent_id": g1_id},
+            cookies=admin_cookies,
+            headers=csrf_hdr,
+        )
+        self.assertEqual(b1.status_code, 201, b1.text)
+        b1_id = b1.json()["id"]
+
+        r_clear = self.client.put(
+            f"/api/v1/crm/territories/{b1_id}",
+            json={"clear_parent": True},
+            cookies=admin_cookies,
+            headers=csrf_hdr,
+        )
+        self.assertEqual(r_clear.status_code, 400)
+
+        # 4. Migration q7r8s9t0u1v2 re-parents orphaned brick by region match and leaves unmatched alone (idempotent)
+        mig_orphan = importlib.import_module("migrations.versions.q7r8s9t0u1v2_reparent_orphaned_bricks_by_region")
+        gov_m_id, brick_match_id, brick_unmatched_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+        gov_m_name = f"Dakahlia {uid}"
+        self.db.execute(
+            text(
+                "INSERT INTO territories (id, name, level, parent_id, region, target, target_currency, is_active, created_at, updated_at) VALUES "
+                "(:g, :gname, 'governorate', NULL, NULL, 0, 'EGP', true, now(), now()), "
+                "(:bm, :bmname, 'brick', NULL, :breg, 0, 'EGP', true, now(), now()), "
+                "(:bu, :buname, 'brick', NULL, 'no_such_gov_xyz', 0, 'EGP', true, now(), now())"
+            ),
+            {
+                "g": gov_m_id,
+                "gname": gov_m_name,
+                "bm": brick_match_id,
+                "bmname": f"Mansoura {uid}",
+                "breg": f"  {gov_m_name.lower()}  ",
+                "bu": brick_unmatched_id,
+                "buname": f"Unknown Brick {uid}",
+            },
+        )
+        self.db.commit()
+
+        with self.engine.begin() as conn:
+            ctx = MigrationContext.configure(conn)
+            with Operations.context(ctx):
+                mig_orphan.upgrade()
+                mig_orphan.upgrade()  # idempotent
+
+        self.db.expire_all()
+        self.assertEqual(self.db.get(Territory, brick_match_id).parent_id, gov_m_id)
+        self.assertIsNone(self.db.get(Territory, brick_unmatched_id).parent_id)
+
+    def test_territory_scoped_targets_expand_governorate_to_bricks_without_double_counting(self):
+        from datetime import date, datetime, timezone
+        from decimal import Decimal
+        from app.models.invoice import Invoice, InvoiceLine
+        from app.models.product import Product
+        from app.models.sell_out import Distributor
+        from app.schemas.target import TargetCreate
+        from app.services import target_service
+
+        uid = uuid.uuid4().hex[:6]
+        gov = Territory(name=f"Target Gov {uid}", level="governorate", parent_id=None, is_active=True)
+        self.db.add(gov)
+        self.db.flush()
+        brick1 = Territory(name=f"Target Brick 1 {uid}", level="brick", parent_id=gov.id, is_active=True)
+        brick2 = Territory(name=f"Target Brick 2 {uid}", level="brick", parent_id=gov.id, is_active=True)
+        self.db.add_all([brick1, brick2])
+        self.db.flush()
+
+        dist_b1 = Distributor(name=f"Dist B1 {uid}", code=f"DB1-{uid}", territory_id=brick1.id, is_active=True)
+        dist_gov = Distributor(name=f"Dist Gov {uid}", code=f"DG-{uid}", territory_id=gov.id, is_active=True)
+        prod = Product(name=f"Prod T {uid}", code=f"PT-{uid}", current_price=Decimal("20.00"), is_active=True)
+        self.db.add_all([dist_b1, dist_gov, prod])
+        self.db.flush()
+
+        issue_dt = date(2026, 10, 15)
+        p_start = datetime(2026, 10, 1, 0, 0, 0, tzinfo=timezone.utc)
+        p_end = datetime(2026, 10, 31, 23, 59, 59, tzinfo=timezone.utc)
+
+        def _make_inv(dist_id, qty, total):
+            inv = Invoice(
+                invoice_number=f"INV-T-{uuid.uuid4().hex[:6]}",
+                supplier_id="NAVIGEN_PHARM",
+                supplier_name="Navigen Pharm",
+                distributor_id=dist_id,
+                issue_date=issue_dt,
+                currency="EGP",
+                status="issued",
+                subtotal=total,
+                discount_amount=Decimal("0.00"),
+                taxable_amount=total,
+                tax_amount=Decimal("0.00"),
+                total_amount=total,
+                credited_amount=Decimal("0.00"),
+                remaining_receivable=total,
+                created_by_id=self.admin.id,
+            )
+            self.db.add(inv)
+            self.db.flush()
+            self.db.add(
+                InvoiceLine(
+                    invoice_id=inv.id,
+                    product_id=prod.id,
+                    product_name=prod.name,
+                    invoiced_package_quantity=qty,
+                    invoiced_quantity=qty,
+                    base_unit="unit",
+                    unit_price=Decimal("20.00"),
+                    line_subtotal=total,
+                    line_discount=Decimal("0.00"),
+                    tax_amount=Decimal("0.00"),
+                    line_total=total,
+                    credited_quantity=Decimal("0.0000"),
+                    credited_amount=Decimal("0.00"),
+                )
+            )
+
+        # Invoice on child brick1: 10 units = 200.00; Invoice directly on governorate: 5 units = 100.00
+        _make_inv(dist_b1.id, Decimal("10"), Decimal("200.00"))
+        _make_inv(dist_gov.id, Decimal("5"), Decimal("100.00"))
+        self.db.commit()
+
+        t_gov_val = target_service.create_target(
+            self.db,
+            TargetCreate(
+                name=f"Gov Val {uid}",
+                target_type="sales_value",
+                scope_type="territory",
+                scope_id=str(gov.id),
+                period_type="monthly",
+                period_start=p_start,
+                period_end=p_end,
+                target_value=Decimal("1000"),
+            ),
+            self.admin,
+        )
+        t_gov_qty = target_service.create_target(
+            self.db,
+            TargetCreate(
+                name=f"Gov Qty {uid}",
+                target_type="sales_quantity",
+                scope_type="territory",
+                scope_id=str(gov.id),
+                product_id=prod.id,
+                period_type="monthly",
+                period_start=p_start,
+                period_end=p_end,
+                target_value=Decimal("50"),
+            ),
+            self.admin,
+        )
+        t_b1_qty = target_service.create_target(
+            self.db,
+            TargetCreate(
+                name=f"B1 Qty {uid}",
+                target_type="sales_quantity",
+                scope_type="territory",
+                scope_id=str(brick1.id),
+                product_id=prod.id,
+                period_type="monthly",
+                period_start=p_start,
+                period_end=p_end,
+                target_value=Decimal("50"),
+            ),
+            self.admin,
+        )
+
+        ach_gov_val = target_service.get_target_achievement(self.db, uuid.UUID(str(t_gov_val["id"])), self.admin)
+        ach_gov_qty = target_service.get_target_achievement(self.db, uuid.UUID(str(t_gov_qty["id"])), self.admin)
+        ach_b1_qty = target_service.get_target_achievement(self.db, uuid.UUID(str(t_b1_qty["id"])), self.admin)
+
+        # Governorate target includes child brick1 (200) + direct governorate (100) = 300, no double-counting
+        self.assertEqual(Decimal(str(ach_gov_val["achieved_value"])), Decimal("300.00"))
+        self.assertEqual(Decimal(str(ach_gov_qty["achieved_value"])), Decimal("15"))
+        # Brick-scoped target counts only brick1 (10)
+        self.assertEqual(Decimal(str(ach_b1_qty["achieved_value"])), Decimal("10"))

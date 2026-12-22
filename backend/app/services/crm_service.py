@@ -121,7 +121,6 @@ def _validate_territory_parent_and_level(
     territory_id: Optional[uuid.UUID],
     level: str,
     parent_id: Optional[uuid.UUID],
-    allow_legacy_root_brick: bool = False,
 ) -> Optional[Territory]:
     if level not in _VALID_PARENT_LEVELS:
         raise HTTPException(
@@ -164,8 +163,6 @@ def _validate_territory_parent_and_level(
                 detail=f"A '{level}' location cannot be placed under a '{parent.level}' parent.",
             )
     else:
-        if level == "brick" and allow_legacy_root_brick:
-            return None
         if None not in _VALID_PARENT_LEVELS[level]:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -309,7 +306,6 @@ def create_territory(db: Session, payload: TerritoryCreate, user: User) -> Terri
         territory_id=None,
         level=payload.level,
         parent_id=payload.parent_id,
-        allow_legacy_root_brick=False,
     )
     _validate_primary_manager(db, payload.primary_manager_id)
     _check_duplicate_under_parent(db, clean_name, payload.parent_id)
@@ -380,7 +376,6 @@ def update_territory(db: Session, territory_id: uuid.UUID, payload: TerritoryUpd
             territory_id=terr.id,
             level=eff_level,
             parent_id=eff_parent_id,
-            allow_legacy_root_brick=(terr.parent_id is None and eff_parent_id is None and eff_level == "brick"),
         )
         terr.level = eff_level
         terr.parent_id = eff_parent_id

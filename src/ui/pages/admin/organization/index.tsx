@@ -36,15 +36,15 @@ function countSubordinates(node: HierarchyNode): number {
 function roleBadgeStyle(role: string) {
   switch (role) {
     case 'admin':
-      return { bg: 'rgba(124, 58, 237, 0.12)', fg: '#6d28d9', label: 'Admin' }
+      return { bg: 'rgba(192, 132, 252, 0.14)', fg: 'var(--purple-text)', label: 'Admin' }
     case 'business_unit_manager':
-      return { bg: 'rgba(37, 99, 235, 0.12)', fg: '#1d4ed8', label: 'BUM' }
+      return { bg: 'rgba(128, 170, 211, 0.16)', fg: 'var(--link-text)', label: 'BUM' }
     case 'first_line_manager':
-      return { bg: 'rgba(13, 148, 136, 0.12)', fg: '#0f766e', label: 'FLM' }
+      return { bg: 'var(--green-bg)', fg: 'var(--green-text)', label: 'FLM' }
     case 'marketing_manager':
-      return { bg: 'rgba(217, 119, 6, 0.12)', fg: '#b45309', label: 'Marketing' }
+      return { bg: 'var(--amber-bg)', fg: 'var(--amber-text)', label: 'Marketing' }
     default:
-      return { bg: 'rgba(71, 85, 105, 0.12)', fg: '#334155', label: 'Rep' }
+      return { bg: 'var(--input-bg)', fg: 'var(--text-secondary)', label: 'Rep' }
   }
 }
 
@@ -221,8 +221,8 @@ export default function AdminOrganizationPage() {
             gap: '12px',
             padding: '12px 16px',
             borderRadius: '10px',
-            border: '1px solid var(--border-subtle, #e2e8f0)',
-            background: node.is_active ? 'var(--surface-card, #ffffff)' : 'var(--surface-muted, #f8fafc)',
+            border: '1px solid var(--border-subtle)',
+            background: node.is_active ? 'var(--card-bg)' : 'var(--input-bg)',
             opacity: node.is_active ? 1 : 0.72,
           }}
         >
@@ -355,25 +355,25 @@ export default function AdminOrganizationPage() {
       )}
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px', marginBottom: '20px' }}>
-        <div style={{ padding: '14px 16px', borderRadius: '10px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--surface-card, #fff)' }}>
+        <div style={{ padding: '14px 16px', borderRadius: '10px', border: '1px solid var(--border-subtle)', background: 'var(--card-bg)', color: 'var(--card-text)' }}>
           <div style={{ fontSize: '12px', color: 'var(--text-muted, #64748b)' }}>{isAr ? 'مديرو الوحدات (BUM)' : 'Business Unit Managers'}</div>
           <div style={{ fontSize: '22px', fontWeight: 700, marginTop: '4px' }}>
             {users.filter((u) => u.role === 'business_unit_manager' && u.status === 'active').length}
           </div>
         </div>
-        <div style={{ padding: '14px 16px', borderRadius: '10px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--surface-card, #fff)' }}>
+        <div style={{ padding: '14px 16px', borderRadius: '10px', border: '1px solid var(--border-subtle)', background: 'var(--card-bg)', color: 'var(--card-text)' }}>
           <div style={{ fontSize: '12px', color: 'var(--text-muted, #64748b)' }}>{isAr ? 'مديرو الخط الأول (FLM)' : 'First Line Managers'}</div>
           <div style={{ fontSize: '22px', fontWeight: 700, marginTop: '4px' }}>
             {users.filter((u) => u.role === 'first_line_manager' && u.status === 'active').length}
           </div>
         </div>
-        <div style={{ padding: '14px 16px', borderRadius: '10px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--surface-card, #fff)' }}>
+        <div style={{ padding: '14px 16px', borderRadius: '10px', border: '1px solid var(--border-subtle)', background: 'var(--card-bg)', color: 'var(--card-text)' }}>
           <div style={{ fontSize: '12px', color: 'var(--text-muted, #64748b)' }}>{isAr ? 'المندوبون النشطون' : 'Active Reps'}</div>
           <div style={{ fontSize: '22px', fontWeight: 700, marginTop: '4px' }}>
             {users.filter((u) => u.role === 'rep' && u.status === 'active').length}
           </div>
         </div>
-        <div style={{ padding: '14px 16px', borderRadius: '10px', border: '1px solid var(--border-subtle, #e2e8f0)', background: 'var(--surface-card, #fff)' }}>
+        <div style={{ padding: '14px 16px', borderRadius: '10px', border: '1px solid var(--border-subtle)', background: 'var(--card-bg)', color: 'var(--card-text)' }}>
           <div style={{ fontSize: '12px', color: 'var(--text-muted, #64748b)' }}>{isAr ? 'حسابات معطلة' : 'Deactivated Users'}</div>
           <div style={{ fontSize: '22px', fontWeight: 700, marginTop: '4px' }}>{inactiveUsers.length}</div>
         </div>
@@ -384,7 +384,7 @@ export default function AdminOrganizationPage() {
           {isAr ? 'جاري تحميل الهيكل التنظيمي...' : 'Loading organizational hierarchy...'}
         </div>
       ) : hierarchyFailed ? (
-        <div style={{ padding: '40px', textAlign: 'center', border: '1px dashed rgba(220, 38, 38, 0.35)', borderRadius: '12px', color: '#b91c1c' }}>
+        <div style={{ padding: '40px', textAlign: 'center', border: '1px dashed var(--rose)', borderRadius: '12px', color: 'var(--rose-text)' }}>
           <AlertTriangle style={{ width: '28px', height: '28px', margin: '0 auto 8px', opacity: 0.8 }} />
           <div>{isAr ? 'تعذر تحميل الهيكل التنظيمي.' : 'Unable to load organizational hierarchy.'}</div>
         </div>
@@ -415,8 +415,8 @@ export default function AdminOrganizationPage() {
                     justifyContent: 'space-between',
                     padding: '10px 14px',
                     borderRadius: '10px',
-                    border: '1px solid var(--border-subtle, #e2e8f0)',
-                    background: 'var(--surface-muted, #f8fafc)',
+                    border: '1px solid var(--border-subtle)',
+                    background: 'var(--input-bg)',
                   }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
@@ -454,7 +454,7 @@ export default function AdminOrganizationPage() {
               <select
                 value={selectedManagerId}
                 onChange={(e) => setSelectedManagerId(e.target.value)}
-                style={{ padding: '10px', borderRadius: '8px', border: '1px solid var(--border-subtle, #cbd5e1)' }}
+                style={{ padding: '10px', borderRadius: '8px', border: '1px solid var(--border-input)', background: 'var(--input-bg)', color: 'var(--input-text)' }}
               >
                 <option value="">{isAr ? '— بدون مدير —' : '— No direct manager —'}</option>
                 {eligibleManagers.map((m) => (
