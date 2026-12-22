@@ -81,6 +81,12 @@ def _check_document_scoping(document: InvoiceDocument, current_user: User, db: S
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Access denied: Document submitter is outside your organizational scope.",
             )
+        return
+
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Access denied: unrecognized or unauthorized role.",
+    )
 
 
 def _ensure_ocr_enabled() -> None:

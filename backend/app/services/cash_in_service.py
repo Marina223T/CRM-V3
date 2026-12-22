@@ -744,8 +744,14 @@ class CashInService:
         hco_ids = hco_ids_from_inv | hco_ids_from_rcp
         if hco_ids:
             hco_q = db.query(HCO).filter(HCO.id.in_(hco_ids)).order_by(HCO.name.asc())
-            if current_user.role == "rep":
-                hco_q = hco_q.filter(HCO.assigned_rep_id == current_user.id)
+            if current_user.role != "admin":
+                if current_user.role in ("business_unit_manager", "first_line_manager", "rep"):
+                    from app.services.org_scope import get_scoped_rep_ids
+
+                    scoped_reps = get_scoped_rep_ids(db, current_user) or set()
+                    hco_q = hco_q.filter(HCO.assigned_rep_id.in_(scoped_reps)) if scoped_reps else hco_q.filter(False)
+                else:
+                    hco_q = hco_q.filter(False)
             for hco in hco_q.all():
                 balances = FinancialReconciliationService.get_hco_balances(db, hco.id)
                 invoices = (

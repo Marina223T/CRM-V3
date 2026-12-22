@@ -1158,6 +1158,7 @@ class InvoiceService:
                                 created_at=now,
                             )
                         )
+                        sm.is_reversed = True
                 if doc.created_draft_invoice_id == inv.id:
                     doc.created_draft_invoice_id = None
                 if doc.status in ("approved", "confirmed"):
