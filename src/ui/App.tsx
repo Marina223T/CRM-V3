@@ -466,6 +466,7 @@ function AppContent() {
           {active === 'Products & Batches' && canAccessPage('Products & Batches', role, user) && <AdminPage initialSubpage="products" role={role} />}
           {active === 'Territories' && canAccessPage('Territories', role, user) && <AdminPage initialSubpage="territories" role={role} />}
           {active === 'Audit log' && canAccessPage('Audit log', role, user) && <AdminPage initialSubpage="audit-log" />}
+          {active === 'Export logs' && canAccessPage('Export logs', role, user) && <AdminPage initialSubpage="export-logs" />}
           {active === 'Settings' && (canAccessPage('Settings', role, user) ? (
             <AdminPage
               initialSubpage="settings"

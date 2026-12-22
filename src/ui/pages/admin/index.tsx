@@ -8,6 +8,7 @@ import AdminOrganizationPage from './organization'
 import AdminProductsPage from './products'
 import AdminTerritoriesPage from './territories'
 import AdminAuditLogPage from './audit-log'
+import AdminExportLogsPage from './export-logs'
 import AdminSettingsPage from './settings'
 
 import { canAccessPage, useAuth } from '@/lib/auth'
@@ -93,6 +94,15 @@ export default function AdminPage({
       <div>
         {backToAdminButton}
         <AdminAuditLogPage />
+      </div>
+    )
+  }
+
+  if (selected === 'export-logs' && canAccessPage('Export logs', effectiveRole, user)) {
+    return (
+      <div>
+        {backToAdminButton}
+        <AdminExportLogsPage />
       </div>
     )
   }

@@ -19,6 +19,7 @@ export const ALL_STANDARD_PAGES = [
   'Daily Report',
   'Budgets',
   'Reports',
+  'Export logs',
 ]
 
 export const ALL_ADMIN_PAGES = [
@@ -49,6 +50,7 @@ export const ROLE_ALLOWED_PAGES: Record<UserRole, string[]> = {
     'Targets',
     'Budgets',
     'Reports',
+    'Export logs',
     'Territories',
   ],
   business_unit_manager: [
@@ -63,6 +65,7 @@ export const ROLE_ALLOWED_PAGES: Record<UserRole, string[]> = {
     'Targets',
     'Budgets',
     'Reports',
+    'Export logs',
     'Territories',
   ],
   marketing_manager: [

@@ -339,9 +339,12 @@ def get_export_logs(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    from app.services.org_scope import get_scoped_user_ids
+
     q = select(ReportExportLog)
-    if current_user.role != "admin":
-        q = q.where(ReportExportLog.exported_by_id == current_user.id)
+    scoped_ids = get_scoped_user_ids(db, current_user, include_inactive=True)
+    if scoped_ids is not None:
+        q = q.where(ReportExportLog.exported_by_id.in_(scoped_ids))
     q = q.order_by(ReportExportLog.created_at.desc()).limit(limit)
     logs = db.execute(q).scalars().all()
 

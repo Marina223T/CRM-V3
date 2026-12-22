@@ -308,6 +308,23 @@ export interface TargetsPerformanceReport {
   filters_applied: Record<string, unknown>
 }
 
+export interface ReportExportLogItem {
+  id: string
+  report_type: string
+  export_format: string
+  row_count: number
+  filters_applied: Record<string, unknown>
+  exported_by_id: string | null
+  exported_by_name: string | null
+  created_at: string
+}
+
+export interface ExportLogsQueryParams {
+  limit?: number
+  report_type?: string
+  export_format?: string
+}
+
 // ─── API Client Methods ───────────────────────────────────────────────────────
 
 export const reportsApi = {
@@ -329,6 +346,10 @@ export const reportsApi = {
 
   getTargetsPerformance(params: ReportQueryParams = {}): Promise<TargetsPerformanceReport> {
     return apiFetch(`/reports/targets-performance${buildQuery(params as Record<string, string | number | undefined | null>)}`)
+  },
+
+  getExportLogs(params: ExportLogsQueryParams = {}): Promise<ReportExportLogItem[]> {
+    return apiFetch(`/reports/export-logs${buildQuery(params as Record<string, string | number | undefined | null>)}`)
   },
 
   /**
