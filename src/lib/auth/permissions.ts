@@ -57,6 +57,7 @@ export const ROLE_ALLOWED_PAGES: Record<UserRole, string[]> = {
     'Dashboard',
     'Home',
     'Clients',
+    'Stock',
     'Visits',
     'Visit plan',
     'Daily Report',

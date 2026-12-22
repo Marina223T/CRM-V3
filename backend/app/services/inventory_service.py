@@ -12,10 +12,13 @@ from sqlalchemy.orm import Session, aliased, selectinload
 from app.models.audit_log import AuditLog
 from app.models.inventory import (
     Batch,
+    BumStockBalance,
     RepStockAllocation,
     RepStockBalance,
+    RepStockDeduction,
     StockBalance,
     StockMovement,
+    StockRelease,
     WarehouseTransfer,
 )
 from app.models.product import Product
@@ -24,6 +27,8 @@ from app.models.user import User
 from app.models.warehouse import Warehouse, WarehouseUserAssignment
 from app.schemas.inventory import (
     BatchCreate,
+    BumStockReleaseCreate,
+    BumToRepReleaseCreate,
     RepStockAllocationCreate,
     StockMovementAdjustmentCreate,
     StockMovementIssueCreate,
@@ -1673,3 +1678,625 @@ class RepAllocationService:
             db.rollback()
 
         return created_allocs
+
+    @staticmethod
+    def lock_and_get_rep_balance(
+        db: Session,
+        rep_id: uuid.UUID,
+        product_id: uuid.UUID,
+        batch_id: uuid.UUID,
+        base_unit: str = "unit",
+        create_if_missing: bool = True,
+    ) -> Optional[RepStockBalance]:
+        bal = (
+            db.query(RepStockBalance)
+            .filter(
+                RepStockBalance.rep_id == rep_id,
+                RepStockBalance.product_id == product_id,
+                RepStockBalance.batch_id == batch_id,
+            )
+            .with_for_update()
+            .first()
+        )
+        if bal is None and create_if_missing:
+            bal = RepStockBalance(
+                rep_id=rep_id,
+                product_id=product_id,
+                batch_id=batch_id,
+                quantity=Decimal("0.0000"),
+                reserved_quantity=Decimal("0.0000"),
+                quarantine_quantity=Decimal("0.0000"),
+                damaged_quantity=Decimal("0.0000"),
+                base_unit=base_unit or "unit",
+            )
+            db.add(bal)
+            db.flush()
+        return bal
+
+    @staticmethod
+    def deduct_rep_stock_for_sale(
+        db: Session,
+        rep_id: Optional[uuid.UUID],
+        items: list[tuple[int, Optional[uuid.UUID], str, Decimal]],
+        reference_label: str,
+        actor: User,
+        invoice_id: Optional[uuid.UUID] = None,
+        ocr_document_id: Optional[uuid.UUID] = None,
+    ) -> list[RepStockDeduction]:
+        """
+        Deduct sold quantities from a representative's RepStockBalance using FEFO
+        across healthy, unexpired batches inside the caller's transaction.
+
+        Locks all candidate RepStockBalance rows with FOR UPDATE, validates total
+        available quantity for every product before mutating any row (no partial
+        deductions), and raises HTTP 400 naming the rep and quantities on shortfall.
+        """
+        if not rep_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot deduct rep stock: selling representative (employee_id) is required.",
+            )
+
+        rep = db.query(User).filter(User.id == rep_id).first()
+        if not rep:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot deduct rep stock: selling representative not found.",
+            )
+
+        if not items:
+            return []
+
+        def _fmt_qty(val: Decimal) -> str:
+            s = f"{Decimal(val):f}"
+            return s.rstrip("0").rstrip(".") if "." in s else s
+
+        req_by_product: dict[uuid.UUID, Decimal] = {}
+        first_line_by_product: dict[uuid.UUID, tuple[int, str]] = {}
+        for line_num, product_id, product_name, qty in items:
+            if product_id is None:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Cannot deduct rep stock for representative {rep.full_name}: line {line_num} ('{product_name}') has no matched product.",
+                )
+            dec_qty = Decimal(str(qty))
+            if dec_qty <= Decimal("0"):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Cannot deduct rep stock for representative {rep.full_name}: line {line_num} ('{product_name}') has invalid quantity {_fmt_qty(dec_qty)}.",
+                )
+            req_by_product[product_id] = req_by_product.get(product_id, Decimal("0")) + dec_qty
+            if product_id not in first_line_by_product:
+                first_line_by_product[product_id] = (line_num, product_name or "Product")
+
+        today = date.today()
+        product_ids = list(req_by_product.keys())
+        balances = (
+            db.query(RepStockBalance)
+            .join(Batch, RepStockBalance.batch_id == Batch.id)
+            .filter(
+                RepStockBalance.rep_id == rep.id,
+                RepStockBalance.product_id.in_(product_ids),
+                RepStockBalance.quantity > Decimal("0"),
+                Batch.status == "healthy",
+                Batch.expiry_date > today,
+            )
+            .order_by(Batch.expiry_date.asc(), RepStockBalance.id.asc())
+            .with_for_update(of=RepStockBalance)
+            .all()
+        )
+
+        rows_by_product: dict[uuid.UUID, list[RepStockBalance]] = {pid: [] for pid in product_ids}
+        avail_by_product: dict[uuid.UUID, Decimal] = {pid: Decimal("0") for pid in product_ids}
+        for bal in balances:
+            rows_by_product[bal.product_id].append(bal)
+            avail_by_product[bal.product_id] += Decimal(str(bal.quantity))
+
+        for pid, needed in req_by_product.items():
+            available = avail_by_product.get(pid, Decimal("0"))
+            if available < needed:
+                line_num, prod_name = first_line_by_product[pid]
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        f"Insufficient rep stock for {rep.full_name}: "
+                        f"line {line_num} ({prod_name}) requires {_fmt_qty(needed)}, "
+                        f"but only {_fmt_qty(available)} available."
+                    ),
+                )
+
+        now = datetime.now(timezone.utc)
+        deductions: list[RepStockDeduction] = []
+        for pid, needed in req_by_product.items():
+            remaining = needed
+            for bal in rows_by_product[pid]:
+                if remaining <= Decimal("0"):
+                    break
+                bal_qty = Decimal(str(bal.quantity))
+                if bal_qty <= Decimal("0"):
+                    continue
+                take = min(bal_qty, remaining)
+                bal.quantity = bal_qty - take
+                bal.updated_at = now
+                remaining -= take
+                ded = RepStockDeduction(
+                    invoice_id=invoice_id,
+                    ocr_document_id=ocr_document_id,
+                    rep_id=rep.id,
+                    product_id=pid,
+                    batch_id=bal.batch_id,
+                    quantity=take,
+                    base_unit=bal.base_unit or "unit",
+                    reference_number=reference_label,
+                    is_reversed=False,
+                    actor_id=actor.id,
+                    created_at=now,
+                )
+                db.add(ded)
+                deductions.append(ded)
+
+        db.flush()
+        return deductions
+
+    @staticmethod
+    def reverse_rep_stock_deductions(
+        db: Session,
+        actor: User,
+        reversal_reference: str,
+        invoice_id: Optional[uuid.UUID] = None,
+        ocr_document_id: Optional[uuid.UUID] = None,
+        reference_number: Optional[str] = None,
+    ) -> int:
+        """
+        Restore exact deducted batch quantities to the rep's RepStockBalance.
+        Uses FOR UPDATE and is_reversed flag so each deduction is restored at most once.
+        """
+        filters = []
+        if invoice_id is not None:
+            filters.append(RepStockDeduction.invoice_id == invoice_id)
+        if ocr_document_id is not None:
+            filters.append(RepStockDeduction.ocr_document_id == ocr_document_id)
+        if reference_number:
+            filters.append(RepStockDeduction.reference_number == reference_number)
+        if not filters:
+            return 0
+
+        deductions = (
+            db.query(RepStockDeduction)
+            .filter(or_(*filters), RepStockDeduction.is_reversed.is_(False))
+            .order_by(RepStockDeduction.id.asc())
+            .with_for_update()
+            .all()
+        )
+        if not deductions:
+            return 0
+
+        now = datetime.now(timezone.utc)
+        reversed_count = 0
+        for ded in deductions:
+            bal = RepAllocationService.lock_and_get_rep_balance(
+                db=db,
+                rep_id=ded.rep_id,
+                product_id=ded.product_id,
+                batch_id=ded.batch_id,
+                base_unit=ded.base_unit,
+                create_if_missing=True,
+            )
+            bal.quantity = Decimal(str(bal.quantity)) + Decimal(str(ded.quantity))
+            bal.updated_at = now
+            ded.is_reversed = True
+            ded.reversed_at = now
+            ded.reversed_by_id = actor.id
+            ded.reversal_reference = reversal_reference
+            reversed_count += 1
+
+        db.flush()
+        return reversed_count
+
+
+class StockReleaseService:
+    """Three-level stock release service: Admin -> BUM and BUM -> Rep."""
+
+    @staticmethod
+    def visible_bum_ids(db: Session, actor: User) -> Optional[set[uuid.UUID]]:
+        if actor.role == "admin":
+            return None
+        if actor.role == "business_unit_manager":
+            return {actor.id}
+        return set()
+
+    @staticmethod
+    def _lock_or_create_bum_balance(
+        db: Session,
+        bum_id: uuid.UUID,
+        product_id: uuid.UUID,
+        batch_id: uuid.UUID,
+        base_unit: str,
+    ) -> BumStockBalance:
+        bal = (
+            db.query(BumStockBalance)
+            .filter(
+                BumStockBalance.bum_id == bum_id,
+                BumStockBalance.product_id == product_id,
+                BumStockBalance.batch_id == batch_id,
+            )
+            .with_for_update()
+            .first()
+        )
+        if not bal:
+            bal = BumStockBalance(
+                bum_id=bum_id,
+                product_id=product_id,
+                batch_id=batch_id,
+                quantity=Decimal("0.0000"),
+                reserved_quantity=Decimal("0.0000"),
+                base_unit=base_unit or "unit",
+            )
+            db.add(bal)
+            db.flush()
+            bal = (
+                db.query(BumStockBalance)
+                .filter(BumStockBalance.id == bal.id)
+                .with_for_update()
+                .first()
+            )
+        return bal
+
+    @staticmethod
+    def _validate_healthy_batch(db: Session, product_id: uuid.UUID, batch_id: uuid.UUID) -> Batch:
+        batch = db.query(Batch).filter(Batch.id == batch_id, Batch.product_id == product_id).first()
+        if not batch:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Selected batch is invalid for this product.")
+        if batch.expiry_date <= date.today():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Cannot release expired batch (expired on {batch.expiry_date}).",
+            )
+        if batch.status != "healthy":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Cannot release batch '{batch.batch_number}' with status '{batch.status}'.",
+            )
+        return batch
+
+    @staticmethod
+    def _convert_once(
+        db: Session,
+        product_id: uuid.UUID,
+        packaging_id: Optional[uuid.UUID],
+        entered_qty: Decimal,
+    ) -> Tuple[Decimal, str, str, Decimal]:
+        """Convert entered quantity to base units exactly once, returning (base_qty, base_unit, entered_unit, factor)."""
+        base_qty, base_unit = InventoryService.convert_to_base_units(
+            db, product_id, packaging_id, entered_qty
+        )
+        if base_qty <= 0 or base_qty != base_qty.to_integral_value():
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Converted release quantity must be a positive whole integer in base units.",
+            )
+        entered_unit = base_unit or "unit"
+        if packaging_id is not None:
+            pkg = db.query(ProductPackaging).filter(ProductPackaging.id == packaging_id).first()
+            if pkg and pkg.package_type:
+                entered_unit = pkg.package_type
+        else:
+            default_pkg = db.query(ProductPackaging).filter(
+                ProductPackaging.product_id == product_id,
+                ProductPackaging.is_default.is_(True),
+            ).first()
+            if default_pkg and default_pkg.package_type:
+                entered_unit = default_pkg.package_type
+        factor = base_qty / entered_qty
+        return base_qty, base_unit or "unit", entered_unit, factor
+
+    @staticmethod
+    def _format_entered_qty(qty: Decimal) -> str:
+        norm = qty.normalize()
+        txt = format(norm, "f")
+        return txt.rstrip("0").rstrip(".") if "." in txt else txt
+
+    @staticmethod
+    def release_to_bum(
+        db: Session,
+        data: BumStockReleaseCreate,
+        actor: User,
+        ip: Optional[str] = None,
+    ) -> StockRelease:
+        if actor.role != "admin":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only Administrators can release stock from warehouses to Business Unit Managers.",
+            )
+        if data.idempotency_key:
+            existing = db.query(StockRelease).filter(StockRelease.idempotency_key == data.idempotency_key).first()
+            if existing:
+                return existing
+
+        bum = db.query(User).filter(User.id == data.bum_id).first()
+        if not bum:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target Business Unit Manager not found.")
+        if bum.role != "business_unit_manager" or not bum.is_active or bum.approval_status != "approved":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Target must be an active, approved Business Unit Manager.",
+            )
+
+        wh = db.query(Warehouse).filter(Warehouse.id == data.source_warehouse_id).first()
+        if not wh or not wh.is_active:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Source warehouse is invalid or inactive.")
+
+        product = db.query(Product).filter(Product.id == data.product_id).first()
+        if not product or not product.is_active:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Product is invalid or inactive.")
+
+        batch = StockReleaseService._validate_healthy_batch(db, product.id, data.batch_id)
+        entered_qty = Decimal(str(data.quantity))
+        base_qty, base_unit, entered_unit, factor = StockReleaseService._convert_once(
+            db, product.id, data.packaging_id, entered_qty
+        )
+
+        # Fixed lock order: StockBalance (batch then aggregate) -> BumStockBalance
+        src_bal = InventoryService.lock_and_get_balance(
+            db, wh.id, product.id, batch_id=batch.id, create_if_missing=False
+        )
+        if not src_bal:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Insufficient available stock in source warehouse (0 {entered_unit} available, requested {StockReleaseService._format_entered_qty(entered_qty)} {entered_unit}).",
+            )
+        tot_balance = InventoryService.lock_and_get_balance(
+            db, wh.id, product.id, batch_id=None, create_if_missing=False
+        )
+        bum_bal = StockReleaseService._lock_or_create_bum_balance(
+            db, bum.id, product.id, batch.id, base_unit
+        )
+
+        avail = src_bal.quantity - src_bal.reserved_quantity
+        if avail < base_qty:
+            avail_entered = avail / factor
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"Insufficient available stock in source warehouse "
+                    f"({StockReleaseService._format_entered_qty(avail_entered)} {entered_unit} available, "
+                    f"requested {StockReleaseService._format_entered_qty(entered_qty)} {entered_unit})."
+                ),
+            )
+
+        now = datetime.now(timezone.utc)
+        src_bal.quantity -= base_qty
+        src_bal.updated_at = now
+        if tot_balance is not None:
+            tot_balance.quantity = max(Decimal("0.0000"), tot_balance.quantity - base_qty)
+            tot_balance.updated_at = now
+
+        bum_bal.quantity += base_qty
+        bum_bal.base_unit = base_unit
+        bum_bal.updated_at = now
+
+        rel_num = f"BREL-{now.strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
+        mv = StockMovement(
+            movement_type="bum_release",
+            product_id=product.id,
+            batch_id=batch.id,
+            packaging_id=data.packaging_id,
+            source_warehouse_id=wh.id,
+            destination_warehouse_id=None,
+            package_quantity=-entered_qty,
+            quantity=-base_qty,
+            base_unit=base_unit,
+            reference_number=rel_num,
+            idempotency_key=f"mv:{data.idempotency_key}" if data.idempotency_key else None,
+            reason=data.reason.strip(),
+            notes=data.notes,
+            actor_id=actor.id,
+        )
+        db.add(mv)
+        db.flush()
+
+        rel = StockRelease(
+            release_number=rel_num,
+            direction="warehouse_to_bum",
+            actor_id=actor.id,
+            from_party_type="warehouse",
+            from_warehouse_id=wh.id,
+            from_user_id=None,
+            to_party_type="bum",
+            to_user_id=bum.id,
+            product_id=product.id,
+            batch_id=batch.id,
+            packaging_id=data.packaging_id,
+            entered_quantity=entered_qty,
+            entered_unit=entered_unit,
+            quantity=base_qty,
+            base_unit=base_unit,
+            month=data.month,
+            reference=rel_num,
+            reason=data.reason.strip(),
+            notes=data.notes,
+            stock_movement_id=mv.id,
+            idempotency_key=data.idempotency_key,
+        )
+        db.add(rel)
+        db.flush()
+
+        log_action(
+            db=db,
+            action="BUM_STOCK_RELEASE",
+            actor_id=actor.id,
+            target_type="stock_release",
+            target_id=str(rel.id),
+            new_value={
+                "release_number": rel_num,
+                "direction": "warehouse_to_bum",
+                "from_warehouse_id": str(wh.id),
+                "to_bum_id": str(bum.id),
+                "product_id": str(product.id),
+                "batch_id": str(batch.id),
+                "entered_quantity": str(entered_qty),
+                "entered_unit": entered_unit,
+                "quantity": str(base_qty),
+                "base_unit": base_unit,
+                "month": data.month,
+                "reason": data.reason.strip(),
+            },
+            ip_address=ip,
+        )
+
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            if data.idempotency_key:
+                existing = db.query(StockRelease).filter(StockRelease.idempotency_key == data.idempotency_key).first()
+                if existing:
+                    return existing
+            raise
+        db.refresh(rel)
+        return rel
+
+    @staticmethod
+    def release_bum_to_rep(
+        db: Session,
+        data: BumToRepReleaseCreate,
+        actor: User,
+        ip: Optional[str] = None,
+    ) -> StockRelease:
+        if actor.role != "business_unit_manager":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only Business Unit Managers can release stock from their own balance to representatives.",
+            )
+        if data.idempotency_key:
+            existing = db.query(StockRelease).filter(StockRelease.idempotency_key == data.idempotency_key).first()
+            if existing:
+                return existing
+
+        rep = db.query(User).filter(User.id == data.rep_id).first()
+        if not rep:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Recipient representative not found.")
+        if rep.role != "rep" or not rep.is_active or rep.approval_status != "approved":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Recipient must be an active, approved Medical Representative.",
+            )
+
+        from app.services.org_scope import is_rep_in_scope
+        if not is_rep_in_scope(db, actor, rep.id, include_inactive=False):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: recipient representative is outside your organizational scope.",
+            )
+
+        product = db.query(Product).filter(Product.id == data.product_id).first()
+        if not product or not product.is_active:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Product is invalid or inactive.")
+
+        batch = StockReleaseService._validate_healthy_batch(db, product.id, data.batch_id)
+        entered_qty = Decimal(str(data.quantity))
+        base_qty, base_unit, entered_unit, factor = StockReleaseService._convert_once(
+            db, product.id, data.packaging_id, entered_qty
+        )
+
+        # Fixed lock order: BumStockBalance (caller) -> RepStockBalance (target rep)
+        bum_bal = (
+            db.query(BumStockBalance)
+            .filter(
+                BumStockBalance.bum_id == actor.id,
+                BumStockBalance.product_id == product.id,
+                BumStockBalance.batch_id == batch.id,
+            )
+            .with_for_update()
+            .first()
+        )
+        if not bum_bal:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Insufficient available BUM stock balance (0 {entered_unit} available, requested {StockReleaseService._format_entered_qty(entered_qty)} {entered_unit}).",
+            )
+        rep_bal = RepAllocationService._lock_or_create_rep_balance(
+            db, rep.id, product.id, batch.id, base_unit
+        )
+
+        avail = bum_bal.quantity - bum_bal.reserved_quantity
+        if avail < base_qty:
+            avail_entered = avail / factor
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"Insufficient available BUM stock balance "
+                    f"({StockReleaseService._format_entered_qty(avail_entered)} {entered_unit} available, "
+                    f"requested {StockReleaseService._format_entered_qty(entered_qty)} {entered_unit})."
+                ),
+            )
+
+        now = datetime.now(timezone.utc)
+        bum_bal.quantity -= base_qty
+        bum_bal.updated_at = now
+
+        rep_bal.quantity += base_qty
+        rep_bal.base_unit = base_unit
+        rep_bal.updated_at = now
+
+        rel_num = f"RREL-{now.strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
+        rel = StockRelease(
+            release_number=rel_num,
+            direction="bum_to_rep",
+            actor_id=actor.id,
+            from_party_type="bum",
+            from_warehouse_id=None,
+            from_user_id=actor.id,
+            to_party_type="rep",
+            to_user_id=rep.id,
+            product_id=product.id,
+            batch_id=batch.id,
+            packaging_id=data.packaging_id,
+            entered_quantity=entered_qty,
+            entered_unit=entered_unit,
+            quantity=base_qty,
+            base_unit=base_unit,
+            month=data.month,
+            reference=rel_num,
+            reason=data.reason.strip(),
+            notes=data.notes,
+            stock_movement_id=None,
+            idempotency_key=data.idempotency_key,
+        )
+        db.add(rel)
+        db.flush()
+
+        log_action(
+            db=db,
+            action="BUM_TO_REP_STOCK_RELEASE",
+            actor_id=actor.id,
+            target_type="stock_release",
+            target_id=str(rel.id),
+            new_value={
+                "release_number": rel_num,
+                "direction": "bum_to_rep",
+                "from_bum_id": str(actor.id),
+                "to_rep_id": str(rep.id),
+                "product_id": str(product.id),
+                "batch_id": str(batch.id),
+                "entered_quantity": str(entered_qty),
+                "entered_unit": entered_unit,
+                "quantity": str(base_qty),
+                "base_unit": base_unit,
+                "month": data.month,
+                "reason": data.reason.strip(),
+            },
+            ip_address=ip,
+        )
+
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            if data.idempotency_key:
+                existing = db.query(StockRelease).filter(StockRelease.idempotency_key == data.idempotency_key).first()
+                if existing:
+                    return existing
+            raise
+        db.refresh(rel)
+        return rel

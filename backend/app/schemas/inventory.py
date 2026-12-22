@@ -411,3 +411,99 @@ class RepStockAllocationListResponse(BaseModel):
     page: int
     page_size: int
     total_pages: int
+
+
+# ── Three-Level Stock Release (Warehouse -> BUM -> Rep) ──────────────────────
+
+class BumStockReleaseCreate(BaseModel):
+    bum_id: uuid.UUID
+    source_warehouse_id: uuid.UUID
+    product_id: uuid.UUID
+    batch_id: uuid.UUID
+    packaging_id: Optional[uuid.UUID] = None
+    quantity: Decimal = Field(..., gt=0)
+    month: str = Field(..., pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
+    reason: str = Field(..., min_length=2, max_length=500)
+    notes: Optional[str] = Field(None, max_length=1000)
+    idempotency_key: Optional[str] = Field(None, max_length=100)
+
+
+class BumToRepReleaseCreate(BaseModel):
+    rep_id: uuid.UUID
+    product_id: uuid.UUID
+    batch_id: uuid.UUID
+    packaging_id: Optional[uuid.UUID] = None
+    quantity: Decimal = Field(..., gt=0)
+    month: str = Field(..., pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
+    reason: str = Field(..., min_length=2, max_length=500)
+    notes: Optional[str] = Field(None, max_length=1000)
+    idempotency_key: Optional[str] = Field(None, max_length=100)
+
+
+class BumStockBalanceItem(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    bum_id: uuid.UUID
+    bum_name: Optional[str] = None
+    bum_email: Optional[str] = None
+    product_id: uuid.UUID
+    product_name: Optional[str] = None
+    product_code: Optional[str] = None
+    batch_id: uuid.UUID
+    batch_number: Optional[str] = None
+    expiry_date: Optional[date] = None
+    quantity: Decimal
+    reserved_quantity: Decimal
+    available_quantity: Decimal
+    base_unit: str
+    updated_at: datetime
+
+
+class BumStockBalanceListResponse(BaseModel):
+    items: List[BumStockBalanceItem]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+
+
+class StockReleaseItem(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    release_number: str
+    direction: str
+    actor_id: uuid.UUID
+    actor_name: Optional[str] = None
+    from_party_type: str
+    from_party_id: Optional[uuid.UUID] = None
+    from_party_name: Optional[str] = None
+    to_party_type: str
+    to_party_id: uuid.UUID
+    to_party_name: Optional[str] = None
+    product_id: uuid.UUID
+    product_name: Optional[str] = None
+    product_code: Optional[str] = None
+    batch_id: uuid.UUID
+    batch_number: Optional[str] = None
+    expiry_date: Optional[date] = None
+    packaging_id: Optional[uuid.UUID] = None
+    entered_quantity: Decimal
+    entered_unit: str
+    quantity: Decimal
+    base_unit: str
+    month: str
+    reference: str
+    reason: str
+    notes: Optional[str] = None
+    stock_movement_id: Optional[uuid.UUID] = None
+    created_at: datetime
+
+
+class StockReleaseListResponse(BaseModel):
+    items: List[StockReleaseItem]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int

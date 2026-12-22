@@ -471,4 +471,125 @@ export const inventoryClient = {
         idempotency_key: data.idempotencyKey,
       }),
     }),
+
+  listBumBalances: (params: { bumId?: string; productId?: string; page?: number; pageSize?: number } = {}) => {
+    const sp = new URLSearchParams()
+    if (params.bumId) sp.set('bum_id', params.bumId)
+    if (params.productId) sp.set('product_id', params.productId)
+    if (params.page) sp.set('page', String(params.page))
+    if (params.pageSize) sp.set('page_size', String(params.pageSize))
+    return apiRequest<{ items: BumStockBalanceItem[]; total: number; page: number; page_size: number; total_pages: number }>(`/inventory/bum-balances?${sp.toString()}`)
+  },
+
+  listStockReleases: (params: { direction?: string; month?: string; page?: number; pageSize?: number } = {}) => {
+    const sp = new URLSearchParams()
+    if (params.direction) sp.set('direction', params.direction)
+    if (params.month) sp.set('month', params.month)
+    if (params.page) sp.set('page', String(params.page))
+    if (params.pageSize) sp.set('page_size', String(params.pageSize))
+    return apiRequest<{ items: StockReleaseItem[]; total: number; page: number; page_size: number; total_pages: number }>(`/inventory/stock-releases?${sp.toString()}`)
+  },
+
+  releaseToBum: (data: {
+    bumId: string
+    sourceWarehouseId: string
+    productId: string
+    batchId: string
+    packagingId?: string | null
+    quantity: number
+    month: string
+    reason: string
+    notes?: string
+    idempotencyKey?: string
+  }) =>
+    apiRequest<StockReleaseItem>('/inventory/bum-releases', {
+      method: 'POST',
+      body: JSON.stringify({
+        bum_id: data.bumId,
+        source_warehouse_id: data.sourceWarehouseId,
+        product_id: data.productId,
+        batch_id: data.batchId,
+        packaging_id: data.packagingId || null,
+        quantity: data.quantity,
+        month: data.month,
+        reason: data.reason,
+        notes: data.notes,
+        idempotency_key: data.idempotencyKey,
+      }),
+    }),
+
+  releaseBumToRep: (data: {
+    repId: string
+    productId: string
+    batchId: string
+    packagingId?: string | null
+    quantity: number
+    month: string
+    reason: string
+    notes?: string
+    idempotencyKey?: string
+  }) =>
+    apiRequest<StockReleaseItem>('/inventory/bum-rep-releases', {
+      method: 'POST',
+      body: JSON.stringify({
+        rep_id: data.repId,
+        product_id: data.productId,
+        batch_id: data.batchId,
+        packaging_id: data.packagingId || null,
+        quantity: data.quantity,
+        month: data.month,
+        reason: data.reason,
+        notes: data.notes,
+        idempotency_key: data.idempotencyKey,
+      }),
+    }),
+}
+
+export interface BumStockBalanceItem {
+  id: string
+  bum_id: string
+  bum_name?: string | null
+  bum_email?: string | null
+  product_id: string
+  product_name?: string | null
+  product_code?: string | null
+  batch_id: string
+  batch_number?: string | null
+  expiry_date?: string | null
+  quantity: number
+  reserved_quantity: number
+  available_quantity: number
+  base_unit: string
+  updated_at: string
+}
+
+export interface StockReleaseItem {
+  id: string
+  release_number: string
+  direction: 'warehouse_to_bum' | 'bum_to_rep'
+  actor_id: string
+  actor_name?: string | null
+  from_party_type: 'warehouse' | 'bum'
+  from_party_id?: string | null
+  from_party_name?: string | null
+  to_party_type: 'bum' | 'rep'
+  to_party_id: string
+  to_party_name?: string | null
+  product_id: string
+  product_name?: string | null
+  product_code?: string | null
+  batch_id: string
+  batch_number?: string | null
+  expiry_date?: string | null
+  packaging_id?: string | null
+  entered_quantity: number
+  entered_unit: string
+  quantity: number
+  base_unit: string
+  month: string
+  reference: string
+  reason: string
+  notes?: string | null
+  stock_movement_id?: string | null
+  created_at: string
 }

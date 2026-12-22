@@ -9,16 +9,21 @@ from sqlalchemy.orm import Session, aliased
 from app.api.deps import get_current_user, get_db, require_admin
 from app.models.inventory import (
     Batch,
+    BumStockBalance,
     RepStockAllocation,
     RepStockBalance,
     StockBalance,
     StockMovement,
+    StockRelease,
     WarehouseTransfer,
 )
 from app.models.product import Product
 from app.models.user import User
 from app.models.warehouse import Warehouse
 from app.schemas.inventory import (
+    BumStockBalanceListResponse,
+    BumStockReleaseCreate,
+    BumToRepReleaseCreate,
     InventoryListResponse,
     ProductStockSummary,
     ProductWarehouseStockItem,
@@ -33,11 +38,13 @@ from app.schemas.inventory import (
     StockMovementItem,
     StockMovementListResponse,
     StockMovementReceiptCreate,
+    StockReleaseItem,
+    StockReleaseListResponse,
     WarehouseTransferCreate,
     WarehouseTransferItem,
     WarehouseTransferListResponse,
 )
-from app.services.inventory_service import InventoryService, RepAllocationService, WarehouseService
+from app.services.inventory_service import InventoryService, RepAllocationService, StockReleaseService, WarehouseService
 
 router = APIRouter(prefix="/inventory", tags=["Inventory & Stock"])
 
@@ -732,3 +739,163 @@ def create_rep_allocation(
         "items": [_serialize_rep_allocation(a) for a in allocs],
         "total_quantity": total_qty,
     }
+
+
+# ── Three-Level Stock Releases (Warehouse -> BUM -> Rep) ──────────────────────
+
+def _serialize_stock_release(r: StockRelease) -> dict:
+    from_id = r.from_warehouse_id if r.from_party_type == "warehouse" else r.from_user_id
+    from_name = (
+        r.from_warehouse.name if r.from_party_type == "warehouse" and r.from_warehouse
+        else (r.from_user.full_name if r.from_user else None)
+    )
+    return {
+        "id": r.id,
+        "release_number": r.release_number,
+        "direction": r.direction,
+        "actor_id": r.actor_id,
+        "actor_name": r.actor.full_name if r.actor else None,
+        "from_party_type": r.from_party_type,
+        "from_party_id": from_id,
+        "from_party_name": from_name,
+        "to_party_type": r.to_party_type,
+        "to_party_id": r.to_user_id,
+        "to_party_name": r.to_user.full_name if r.to_user else None,
+        "product_id": r.product_id,
+        "product_name": r.product.name if r.product else None,
+        "product_code": r.product.code if r.product else None,
+        "batch_id": r.batch_id,
+        "batch_number": r.batch.batch_number if r.batch else None,
+        "expiry_date": r.batch.expiry_date if r.batch else None,
+        "packaging_id": r.packaging_id,
+        "entered_quantity": r.entered_quantity,
+        "entered_unit": r.entered_unit,
+        "quantity": r.quantity,
+        "base_unit": r.base_unit,
+        "month": r.month,
+        "reference": r.reference,
+        "reason": r.reason,
+        "notes": r.notes,
+        "stock_movement_id": r.stock_movement_id,
+        "created_at": r.created_at,
+    }
+
+
+@router.get("/bum-balances", response_model=BumStockBalanceListResponse)
+def list_bum_balances(
+    bum_id: Optional[uuid.UUID] = Query(None),
+    product_id: Optional[uuid.UUID] = Query(None),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=100),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if current_user.role not in ("admin", "business_unit_manager"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: only Administrators and Business Unit Managers can view BUM stock balances.",
+        )
+    visible_bums = StockReleaseService.visible_bum_ids(db, current_user)
+    if bum_id is not None and visible_bums is not None and bum_id not in visible_bums:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: cannot view another Business Unit Manager's stock balance.",
+        )
+
+    q = (
+        db.query(BumStockBalance)
+        .join(User, BumStockBalance.bum_id == User.id)
+        .join(Product, BumStockBalance.product_id == Product.id)
+        .join(Batch, BumStockBalance.batch_id == Batch.id)
+    )
+    if visible_bums is not None:
+        if not visible_bums:
+            return {"items": [], "total": 0, "page": page, "page_size": page_size, "total_pages": 0}
+        q = q.filter(BumStockBalance.bum_id.in_(visible_bums))
+    if bum_id is not None:
+        q = q.filter(BumStockBalance.bum_id == bum_id)
+    if product_id is not None:
+        q = q.filter(BumStockBalance.product_id == product_id)
+
+    total = q.count()
+    rows = q.order_by(Batch.expiry_date.asc(), Product.name.asc()).offset((page - 1) * page_size).limit(page_size).all()
+    items = [
+        {
+            "id": r.id,
+            "bum_id": r.bum_id,
+            "bum_name": r.bum.full_name if r.bum else None,
+            "bum_email": r.bum.email if r.bum else None,
+            "product_id": r.product_id,
+            "product_name": r.product.name if r.product else None,
+            "product_code": r.product.code if r.product else None,
+            "batch_id": r.batch_id,
+            "batch_number": r.batch.batch_number if r.batch else None,
+            "expiry_date": r.batch.expiry_date if r.batch else None,
+            "quantity": r.quantity,
+            "reserved_quantity": r.reserved_quantity,
+            "available_quantity": r.quantity - r.reserved_quantity,
+            "base_unit": r.base_unit,
+            "updated_at": r.updated_at,
+        }
+        for r in rows
+    ]
+    total_pages = (total + page_size - 1) // page_size if total > 0 else 0
+    return {"items": items, "total": total, "page": page, "page_size": page_size, "total_pages": total_pages}
+
+
+@router.get("/stock-releases", response_model=StockReleaseListResponse)
+def list_stock_releases(
+    direction: Optional[str] = Query(None),
+    month: Optional[str] = Query(None),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=100),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if current_user.role not in ("admin", "business_unit_manager"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: only Administrators and Business Unit Managers can view stock releases.",
+        )
+    q = db.query(StockRelease)
+    if current_user.role == "business_unit_manager":
+        q = q.filter(or_(StockRelease.to_user_id == current_user.id, StockRelease.from_user_id == current_user.id))
+    if direction:
+        q = q.filter(StockRelease.direction == direction)
+    if month:
+        q = q.filter(StockRelease.month == month)
+
+    total = q.count()
+    rows = q.order_by(StockRelease.created_at.desc()).offset((page - 1) * page_size).limit(page_size).all()
+    total_pages = (total + page_size - 1) // page_size if total > 0 else 0
+    return {
+        "items": [_serialize_stock_release(r) for r in rows],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "total_pages": total_pages,
+    }
+
+
+@router.post("/bum-releases", response_model=StockReleaseItem, status_code=status.HTTP_201_CREATED)
+def release_stock_to_bum(
+    data: BumStockReleaseCreate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    ip = request.client.host if request.client else None
+    rel = StockReleaseService.release_to_bum(db=db, data=data, actor=current_user, ip=ip)
+    return _serialize_stock_release(rel)
+
+
+@router.post("/bum-rep-releases", response_model=StockReleaseItem, status_code=status.HTTP_201_CREATED)
+def release_bum_stock_to_rep(
+    data: BumToRepReleaseCreate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    ip = request.client.host if request.client else None
+    rel = StockReleaseService.release_bum_to_rep(db=db, data=data, actor=current_user, ip=ip)
+    return _serialize_stock_release(rel)

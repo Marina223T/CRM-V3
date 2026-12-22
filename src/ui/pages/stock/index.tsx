@@ -22,11 +22,13 @@ import { StockToolbar, type StockFiltersState } from './components/StockToolbar'
 import { StockActionModal, type StockActionType } from './components/StockActionModal'
 import { RepAllocationModal } from './components/RepAllocationModal'
 import { ReverseMovementModal } from './components/ReverseMovementModal'
+import { StockReleaseModal, type StockReleaseMode } from './components/StockReleaseModal'
 import { StockMovementsTable } from './components/StockMovementsTable'
 import { canAllocateToRepRole } from './components/rep-allocation-helpers'
 import { StockListItem } from './components/StockListItem'
 import {
   inventoryClient,
+  type BumStockBalanceItem,
   type ReconciliationReport,
   type RepStockAllocationItem,
   type RepStockBalanceItem,
@@ -105,7 +107,25 @@ export default function StockPage({
   // Action modal & Ledger Movements / Reconciliation / Rep Stock
   const [activeAction, setActiveAction] = useState<StockActionType | null>(null)
   const [repAllocOpen, setRepAllocOpen] = useState(false)
+  const [releaseModalMode, setReleaseModalMode] = useState<StockReleaseMode | null>(null)
   const [toastMessage, setToastMessage] = useState<string | null>(null)
+
+  const {
+    data: bumBalancesData,
+    loading: bumBalancesLoading,
+    error: bumBalancesError,
+    reload: loadBumBalances,
+  } = useLiveResource(
+    async () => {
+      if (role !== 'business_unit_manager') return []
+      const res = await inventoryClient.listBumBalances({ pageSize: 100 })
+      return res.items || []
+    },
+    ['stock', 'warehouses', 'products'],
+    [role],
+    { errorFallback: 'Failed to load BUM stock balance' },
+  )
+  const bumBalances = useMemo(() => bumBalancesData || [], [bumBalancesData])
   const [showMovements, setShowMovements] = useState(false)
   const [movements, setMovements] = useState<StockMovementItem[]>([])
   const [movementsLoading, setMovementsLoading] = useState(false)
@@ -335,6 +355,16 @@ export default function StockPage({
             {canMutate && (
               <Button variant="primary" onClick={() => setActiveAction('receive')}>
                 <ArrowDownLeft size={15} /> Receive stock
+              </Button>
+            )}
+            {role === 'admin' && (
+              <Button variant="secondary" onClick={() => setReleaseModalMode('warehouse_to_bum')} data-testid="release-to-bum-btn">
+                <Send size={15} /> Release to BUM
+              </Button>
+            )}
+            {role === 'business_unit_manager' && (
+              <Button variant="primary" onClick={() => setReleaseModalMode('bum_to_rep')} data-testid="release-bum-to-rep-btn">
+                <Send size={15} /> Release to rep
               </Button>
             )}
             {canAllocateToRepRole(role) && (
@@ -805,6 +835,49 @@ export default function StockPage({
         </div>
       )}
 
+      {role === 'business_unit_manager' && (
+        <div className="panel" style={{ marginTop: '16px', padding: '16px' }} data-testid="bum-own-balance-panel">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+            <strong>My BUM Stock Balance</strong>
+            <Button variant="secondary" onClick={() => void loadBumBalances()} disabled={bumBalancesLoading}>
+              <RefreshCw size={14} /> Refresh
+            </Button>
+          </div>
+          {bumBalancesError ? (
+            <p style={{ color: '#dc2626', fontSize: '13px' }}>{bumBalancesError}</p>
+          ) : bumBalancesLoading ? (
+            <p style={{ color: 'var(--muted-text)' }}>Loading BUM stock balance...</p>
+          ) : bumBalances.length === 0 ? (
+            <p style={{ color: 'var(--muted-text)', fontSize: '13px' }}>No stock currently held in your BUM balance.</p>
+          ) : (
+            <div style={{ overflowX: 'auto' }}>
+              <table className="data-table" style={{ width: '100%', fontSize: '13px' }}>
+                <thead>
+                  <tr>
+                    <th>Product</th>
+                    <th>Batch</th>
+                    <th>Expiry</th>
+                    <th>Quantity</th>
+                    <th>Available</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {bumBalances.map((bb) => (
+                    <tr key={bb.id}>
+                      <td>{bb.product_code ? `${bb.product_code} — ${bb.product_name}` : bb.product_name}</td>
+                      <td>{bb.batch_number || '—'}</td>
+                      <td>{bb.expiry_date || '—'}</td>
+                      <td>{Number(bb.quantity).toLocaleString()} {bb.base_unit}</td>
+                      <td>{Number(bb.available_quantity).toLocaleString()} {bb.base_unit}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
       <StockActionModal
         actionType={activeAction}
         onClose={() => setActiveAction(null)}
@@ -822,6 +895,20 @@ export default function StockPage({
         onSuccess={(msg) => {
           showToast(msg)
           void fetchBalances()
+          if (showRepStock) void loadRepStock()
+          if (showMovements) void loadMovements()
+        }}
+      />
+
+      <StockReleaseModal
+        isOpen={Boolean(releaseModalMode)}
+        mode={releaseModalMode || 'warehouse_to_bum'}
+        role={role}
+        onClose={() => setReleaseModalMode(null)}
+        onSuccess={(msg) => {
+          showToast(msg)
+          void fetchBalances()
+          if (role === 'business_unit_manager') void loadBumBalances()
           if (showRepStock) void loadRepStock()
           if (showMovements) void loadMovements()
         }}
