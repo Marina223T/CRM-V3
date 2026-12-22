@@ -157,7 +157,7 @@ export const adminAuditLogMockData: AuditRecord[] = [
     actionType: 'update',
     affectedRecord: 'INV-1048 · Green Cross',
     status: 'Success',
-    details: 'Approved Telegram-sourced invoice INV-1048 for Green Cross Pharmacy (EGP 8,420).',
+    details: 'Approved uploaded invoice INV-1048 for Green Cross Pharmacy (EGP 8,420).',
     details_ar: 'الموافقة على الفاتورة INV-1048 لصيدلية جرين كروس بمبلغ 8,420 ج.م.',
     ipAddress: '192.168.1.104',
     beforeAfter: {

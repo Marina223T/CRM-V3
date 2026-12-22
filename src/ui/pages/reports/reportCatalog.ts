@@ -90,7 +90,7 @@ export const REPORT_CATALOG: ReportMeta[] = [
     id: 'invoices-approvals',
     title: 'Invoices & Approvals',
     title_ar: 'الفواتير والاعتمادات',
-    description: 'Claim validation velocity, telegram intake volumes, rejection reasons, and turnaround times.',
+    description: 'Claim validation velocity, invoice intake volumes, rejection reasons, and turnaround times.',
     description_ar: 'مراجعة الفواتير واعتمادها، أسباب الرفض، ومطابقة الأرصدة المالية.',
     category: 'Operations',
     category_ar: 'العمليات والمالية',

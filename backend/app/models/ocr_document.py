@@ -37,7 +37,7 @@ from app.db.base import Base
 
 class InvoiceDocument(Base):
     """
-    Uploaded invoice document record from website or Telegram bot.
+    Uploaded invoice document record from web upload.
     Never automatically creates financial transactions or alters inventory.
     """
     __tablename__ = "invoice_documents"

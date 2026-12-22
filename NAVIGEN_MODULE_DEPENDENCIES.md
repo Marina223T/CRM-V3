@@ -80,4 +80,4 @@ TIER 5 — Reporting & Governance (Read-only consumers of Tiers 0–4)
 ## 4. Known Unimplemented / Deferred Links
 1. **HCP ↔ HCO Affiliation Link Button:** UI button exists, linking flow is deferred.
 2. **Per-User Sample Allocation Buffer:** `NewVisitWizard.tsx` shows `Left with you: 0 units` because per-user sample allocation balances are not yet implemented.
-3. **Automatic OCR Engine Extraction:** Deferred (`OCR_ENABLED=false` in production); Telegram Bot is completely removed.
+3. **Automatic OCR Engine Extraction:** Deferred (`OCR_ENABLED=false` in production).

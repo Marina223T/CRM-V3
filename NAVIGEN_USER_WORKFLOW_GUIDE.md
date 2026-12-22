@@ -1,6 +1,6 @@
 # Navigen CRM — Business User Workflow Guide
 
-> **Scope & Accuracy Notice:** This guide reflects the **actual implemented behavior** of Navigen CRM (`D:\CRM-V3`) as verified in source code and database models. Telegram integration has been **removed**, OCR Engine Integration is **deferred** (`OCR_ENABLED=false` in production), and several specific UI gaps are explicitly flagged below.
+> **Scope & Accuracy Notice:** This guide reflects the **actual implemented behavior** of Navigen CRM (`D:\CRM-V3`) as verified in source code and database models. OCR Engine Integration is **deferred** (`OCR_ENABLED=false` in production), and several specific UI gaps are explicitly flagged below.
 
 ---
 
@@ -178,4 +178,4 @@
 ---
 
 ## 17. OCR Website Upload & Review (**Deferred OCR Engine**)
-- **Status:** Website upload (`POST /api/v1/ocr/upload` from main **Invoices** → **Add Invoice**), human review drawer (`OcrDocumentReviewDrawer`), candidate matching, validation, and Admin-only draft invoice creation (`POST /api/v1/ocr/documents/{id}/create-draft-invoice`) exist in code, but automatic **OCR Engine extraction is deferred** (`OCR_ENABLED=false` in `.env.production.example`). Telegram upload/linking has been **completely removed**.
+- **Status:** Website upload (`POST /api/v1/ocr/upload` from main **Invoices** → **Add Invoice**), human review drawer (`OcrDocumentReviewDrawer`), candidate matching, validation, and Admin-only draft invoice creation (`POST /api/v1/ocr/documents/{id}/create-draft-invoice`) exist in code, but automatic **OCR Engine extraction is deferred** (`OCR_ENABLED=false` in `.env.production.example`).

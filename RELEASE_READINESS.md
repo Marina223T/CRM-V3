@@ -27,7 +27,7 @@
 | **Persistent File Storage** | **PASS (Config Ready)** | `backend/app/services/document_intake_service.py`, `deploy/vps/docker-compose.prod.yml` | Uploads stored in `backend/uploads/invoices/<YYYY-MM-DD>/` outside public web root, served only via authenticated `/api/v1/ocr/documents/{id}/file`. VPS bind mount `/var/lib/navigen/uploads:/app/uploads` configured. |
 | **SMTP / Email** | **BLOCKED (Optional/Config)** | `backend/app/core/config.py` (`EMAIL_REQUIRED`, `SMTP_*`) | `EMAIL_REQUIRED=false` by default. Production SMTP credentials must be supplied if email verification/password reset emails are required at launch. |
 | **VPS & Domain Provisioning** | **BLOCKED (Awaiting Hosting)** | `deploy/vps/docker-compose.prod.yml`, `deploy/vps/Caddyfile`, `.env.production.example` | Contabo VPS, domain/DNS, and Vercel project must be provisioned/authorized before staging deployment. |
-| **Deferred / Removed Integrations** | **OCR DEFERRED / TELEGRAM REMOVED** | `OCR_ENABLED=false`, `OCR_EXTERNAL_ENABLED=false`, `GEMINI_ENABLED=false` | OCR Engine remains deferred; Telegram Bot integration and routes have been completely removed. |
+| **Deferred Integrations** | **OCR DEFERRED** | `OCR_ENABLED=false`, `OCR_EXTERNAL_ENABLED=false`, `GEMINI_ENABLED=false` | Automatic OCR Engine extraction remains deferred. |
 
 ---
 

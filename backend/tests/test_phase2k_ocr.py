@@ -1,5 +1,5 @@
 """
-Phase 2K Automated Test Suite: OCR Invoice Automation & Telegram Integration
+Phase 2K Automated Test Suite: OCR Invoice Automation
 
 Tests cover:
 1. OCR Text Parsing: English invoice numbers, dates, totals
@@ -26,12 +26,7 @@ Tests cover:
 22. Draft Invoice Conversion: Non-approved document cannot be converted
 23. Draft Invoice Conversion: Approved document converts explicitly to 'draft' status
 24. Draft Invoice Conversion: Cannot convert the same document twice
-25. Telegram Integration: Token generation (15-min expiration)
-26. Telegram Integration: Token verification & successful account linking
-27. Telegram Integration: Expired token rejection
-28. Telegram Integration: Single-use token invalidation after linking
-29. Telegram Integration: Lookup authenticated user by Telegram ID
-30. Product Fuzzy Matching: Lines matched against active product catalog
+25. Product Fuzzy Matching: Lines matched against active product catalog
 """
 
 import hashlib
@@ -103,7 +98,6 @@ def _create_user(
         full_name=full_name,
         role=role,
         region=region,
-        business_unit=business_unit,
         manager_id=manager_id,
         password_hash=hash_password("Pass123!"),
         is_active=True,

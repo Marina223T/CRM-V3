@@ -2,7 +2,7 @@
 Tests for:
 1. Discount cell sanitization ('-', '—', '–', '?', '؟', '|') across engine, validator, and API schema
 2. Silent-wrong path closures: unused non-zero header tax (e.g. 5.55 with total=10800), format validators (location 0-34-3), critical confidence gate
-3. Low-resolution warning & Telegram compressed-photo resend tip
+3. Low-resolution warning & compressed-photo resend tip
 """
 
 from __future__ import annotations

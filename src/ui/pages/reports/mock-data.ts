@@ -43,7 +43,7 @@ export const REPORT_CARDS_META: ReportCardMeta[] = [
   {
     id: 'invoices-approvals',
     title: 'Invoices & Approvals',
-    description: 'Claim validation velocity, telegram intake volumes, rejection reasons, and turnaround times.',
+    description: 'Claim validation velocity, invoice intake volumes, rejection reasons, and turnaround times.',
     iconName: 'invoices',
     sparkline: [30, 45, 60, 72, 85, 90, 94, 98],
     sparklineColor: 'var(--ocean)',
@@ -348,7 +348,7 @@ export const INVOICES_APPROVALS_MOCK = {
     },
     {
       id: 'rr-3',
-      reason: 'Blurred telegram photo / unreadable barcode',
+      reason: 'Blurred invoice photo / unreadable barcode',
       count: 3,
       pct: 21.5,
       avgResolutionTime: '4 hours',

@@ -15,7 +15,7 @@ export interface InvoiceRecord {
   meta: string
   meta_ar?: string
   status: string
-  source: 'Telegram' | 'Web upload' | 'Sales order'
+  source: 'Web upload' | 'Sales order'
   dateRange: 'Today' | 'Last 7 days' | 'This month' | 'Last month'
   repName: string
   repId?: string
@@ -81,10 +81,10 @@ export const invoicesMockData: InvoiceRecord[] = [
   {
     name: 'INV-1048 · Green Cross',
     name_ar: 'INV-1048 · صيدلية جرين كروس',
-    meta: 'Telegram sourced · EGP 8,420',
-    meta_ar: 'عبر تيليجرام · 8,420 ج.م',
+    meta: 'Web uploaded · EGP 8,420',
+    meta_ar: 'رفع عبر الويب · 8,420 ج.م',
     status: 'Pending',
-    source: 'Telegram',
+    source: 'Web upload',
     dateRange: 'Today',
     repName: 'Maya Patel',
     id: 'INV-1048',
@@ -135,10 +135,10 @@ export const invoicesMockData: InvoiceRecord[] = [
   {
     name: 'INV-1045 · Northstar',
     name_ar: 'INV-1045 · صيدلية نورث ستار',
-    meta: 'Telegram sourced · EGP 6,120',
-    meta_ar: 'عبر تيليجرام · 6,120 ج.م',
+    meta: 'Web uploaded · EGP 6,120',
+    meta_ar: 'رفع عبر الويب · 6,120 ج.م',
     status: 'Approved',
-    source: 'Telegram',
+    source: 'Web upload',
     dateRange: 'This month',
     repName: 'Alex Morgan',
     id: 'INV-1045',
@@ -153,10 +153,10 @@ export const invoicesMockData: InvoiceRecord[] = [
   {
     name: 'INV-1044 · City Clinic',
     name_ar: 'INV-1044 · عيادة سيتي كلينك',
-    meta: 'Telegram sourced · EGP 3,210',
-    meta_ar: 'عبر تيليجرام · 3,210 ج.م',
+    meta: 'Web uploaded · EGP 3,210',
+    meta_ar: 'رفع عبر الويب · 3,210 ج.م',
     status: 'Pending',
-    source: 'Telegram',
+    source: 'Web upload',
     dateRange: 'Last 7 days',
     repName: 'Olivia Martin',
     id: 'INV-1044',
@@ -207,10 +207,10 @@ export const invoicesMockData: InvoiceRecord[] = [
   {
     name: 'INV-1041 · Riverside Pharmacy',
     name_ar: 'INV-1041 · صيدلية ريفرسايد',
-    meta: 'Telegram sourced · EGP 9,400',
-    meta_ar: 'عبر تيليجرام · 9,400 ج.م',
+    meta: 'Web uploaded · EGP 9,400',
+    meta_ar: 'رفع عبر الويب · 9,400 ج.م',
     status: 'Approved',
-    source: 'Telegram',
+    source: 'Web upload',
     dateRange: 'Last month',
     repName: 'Sofia Chen',
     id: 'INV-1041',
@@ -261,10 +261,10 @@ export const invoicesMockData: InvoiceRecord[] = [
   {
     name: 'INV-1038 · Riverside Pharmacy',
     name_ar: 'INV-1038 · صيدلية ريفرسايد',
-    meta: 'Telegram sourced · EGP 6,800',
-    meta_ar: 'عبر تيليجرام · 6,800 ج.م',
+    meta: 'Web uploaded · EGP 6,800',
+    meta_ar: 'رفع عبر الويب · 6,800 ج.م',
     status: 'Approved',
-    source: 'Telegram',
+    source: 'Web upload',
     dateRange: 'Last month',
     repName: 'Sofia Chen',
     id: 'INV-1038',

@@ -1,5 +1,5 @@
 {
-  "totalErrors": 84,
+  "totalErrors": 83,
   "counts": {
     "src/lib/auth/AuthProvider.tsx": {
       "react-hooks/set-state-in-effect": 1
@@ -94,9 +94,6 @@
     },
     "src/ui/pages/invoices/components/OcrDocumentInbox.tsx": {
       "react-hooks/set-state-in-effect": 3
-    },
-    "src/ui/pages/invoices/components/TelegramLinkModal.tsx": {
-      "react-hooks/set-state-in-effect": 1
     },
     "src/ui/pages/invoices/index.tsx": {
       "react-hooks/set-state-in-effect": 1
