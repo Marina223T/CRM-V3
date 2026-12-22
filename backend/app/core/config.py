@@ -80,6 +80,9 @@ class Settings(BaseSettings):
     # Admin Bootstrap (optional first-admin creation on empty DB)
     ADMIN_BOOTSTRAP_PASSWORD: str = ""
 
+    # Stock Source for Sales Invoices
+    SALE_STOCK_SOURCE: Literal["warehouse", "rep"] = "warehouse"
+
     # OCR Pipeline
     UPLOAD_ROOT_DIR: str = ""
     OCR_ENABLED: bool = True

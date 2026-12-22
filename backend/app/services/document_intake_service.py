@@ -804,7 +804,8 @@ class DocumentIntakeService:
                         f"!= grand total {invoice_total}, off by {grand_diff})."
                     ),
                 )
-            if doc.direction == "sale" and not doc.source_warehouse_id:
+            from app.core.config import settings
+            if doc.direction == "sale" and settings.SALE_STOCK_SOURCE != "rep" and not doc.source_warehouse_id:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Source warehouse (source_warehouse_id) is required before approving a sale invoice.",
@@ -1227,73 +1228,124 @@ class DocumentIntakeService:
         now = datetime.now(timezone.utc)
         posting_key = f"OCR-POST-{doc.id}-{uuid.uuid4().hex[:8]}"
 
-        source_wh_id = source_warehouse_id or doc.source_warehouse_id
-        try:
-            active_wh = InvoiceService._validate_and_resolve_source_warehouse(db, source_wh_id, reviewer)
-        except HTTPException:
-            db.rollback()
-            raise
-        source_wh_id = active_wh.id
-        doc.source_warehouse_id = source_wh_id
+        from app.core.config import settings
+        use_rep_stock = settings.SALE_STOCK_SOURCE == "rep"
+        rep_deductions = []
 
-        failing_lines: List[str] = []
-        resolved_issues: List[Tuple[InvoiceDocumentLine, Optional[uuid.UUID]]] = []
-        today = date.today()
+        if use_rep_stock:
+            from app.services.inventory_service import RepAllocationService
 
-        for ln in lines:
-            if ln.matched_product_id is None:
-                failing_lines.append(f"line {ln.line_number} ({ln.product_name or ln.description or 'unnamed'}): unmatched product")
-                continue
+            source_wh_id = source_warehouse_id or doc.source_warehouse_id
+            if source_warehouse_id is not None:
+                doc.source_warehouse_id = source_warehouse_id
 
-            batch_id: Optional[uuid.UUID] = None
-            if ln.batch_number and str(ln.batch_number).strip():
-                batch = (
-                    db.query(Batch)
-                    .filter(Batch.product_id == ln.matched_product_id, Batch.batch_number == str(ln.batch_number).strip())
-                    .first()
-                )
-                if not batch:
-                    failing_lines.append(f"line {ln.line_number}: batch '{ln.batch_number}' not found")
+            failing_lines: List[str] = []
+            rep_items: List[Tuple[int, Optional[uuid.UUID], str, Decimal]] = []
+            for ln in lines:
+                if ln.matched_product_id is None:
+                    failing_lines.append(
+                        f"line {ln.line_number} ({ln.product_name or ln.description or 'unnamed'}): unmatched product"
+                    )
                     continue
-                if batch.expiry_date <= today:
-                    failing_lines.append(f"line {ln.line_number}: batch '{ln.batch_number}' is expired")
+                if ln.quantity is None or Decimal(str(ln.quantity)) <= Decimal("0"):
+                    failing_lines.append(f"line {ln.line_number}: invalid quantity")
                     continue
-                batch_id = batch.id
-            else:
-                failing_lines.append(f"line {ln.line_number}: missing batch_number")
-                continue
-            resolved_issues.append((ln, batch_id))
-
-        if failing_lines:
-            db.rollback()
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=f"Cannot post sales invoice; failing line(s): {'; '.join(failing_lines)}",
-            )
-
-        for ln, batch_id in resolved_issues:
-            try:
-                InventoryService.record_issue(
-                    db=db,
-                    data=StockMovementIssueCreate(
-                        product_id=ln.matched_product_id,
-                        source_warehouse_id=source_wh_id,
-                        batch_id=batch_id,
-                        quantity=ln.quantity,
-                        reference_number=posting_key,
-                        idempotency_key=f"{posting_key}:L{ln.line_number}",
-                        reason=f"Sales invoice {doc.order_number or doc.document_number} approved",
-                        notes=f"Document {doc.document_number} line {ln.line_number}",
-                    ),
-                    actor=reviewer,
-                    commit=False,
+                rep_items.append(
+                    (
+                        ln.line_number,
+                        ln.matched_product_id,
+                        ln.product_name or ln.description or "Product",
+                        Decimal(str(ln.quantity)),
+                    )
                 )
-            except HTTPException as exc:
+
+            if failing_lines:
                 db.rollback()
                 raise HTTPException(
                     status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail=f"Cannot post sales invoice; line {ln.line_number} stock deduction failed: {exc.detail}",
+                    detail=f"Cannot post sales invoice; failing line(s): {'; '.join(failing_lines)}",
                 )
+
+            try:
+                rep_deductions = RepAllocationService.deduct_rep_stock_for_sale(
+                    db=db,
+                    rep_id=doc.employee_id,
+                    items=rep_items,
+                    reference_label=posting_key,
+                    actor=reviewer,
+                    ocr_document_id=doc.id,
+                )
+            except HTTPException:
+                db.rollback()
+                raise
+        else:
+            source_wh_id = source_warehouse_id or doc.source_warehouse_id
+            try:
+                active_wh = InvoiceService._validate_and_resolve_source_warehouse(db, source_wh_id, reviewer)
+            except HTTPException:
+                db.rollback()
+                raise
+            source_wh_id = active_wh.id
+            doc.source_warehouse_id = source_wh_id
+
+            failing_lines: List[str] = []
+            resolved_issues: List[Tuple[InvoiceDocumentLine, Optional[uuid.UUID]]] = []
+            today = date.today()
+
+            for ln in lines:
+                if ln.matched_product_id is None:
+                    failing_lines.append(f"line {ln.line_number} ({ln.product_name or ln.description or 'unnamed'}): unmatched product")
+                    continue
+
+                batch_id: Optional[uuid.UUID] = None
+                if ln.batch_number and str(ln.batch_number).strip():
+                    batch = (
+                        db.query(Batch)
+                        .filter(Batch.product_id == ln.matched_product_id, Batch.batch_number == str(ln.batch_number).strip())
+                        .first()
+                    )
+                    if not batch:
+                        failing_lines.append(f"line {ln.line_number}: batch '{ln.batch_number}' not found")
+                        continue
+                    if batch.expiry_date <= today:
+                        failing_lines.append(f"line {ln.line_number}: batch '{ln.batch_number}' is expired")
+                        continue
+                    batch_id = batch.id
+                else:
+                    failing_lines.append(f"line {ln.line_number}: missing batch_number")
+                    continue
+                resolved_issues.append((ln, batch_id))
+
+            if failing_lines:
+                db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Cannot post sales invoice; failing line(s): {'; '.join(failing_lines)}",
+                )
+
+            for ln, batch_id in resolved_issues:
+                try:
+                    InventoryService.record_issue(
+                        db=db,
+                        data=StockMovementIssueCreate(
+                            product_id=ln.matched_product_id,
+                            source_warehouse_id=source_wh_id,
+                            batch_id=batch_id,
+                            quantity=ln.quantity,
+                            reference_number=posting_key,
+                            idempotency_key=f"{posting_key}:L{ln.line_number}",
+                            reason=f"Sales invoice {doc.order_number or doc.document_number} approved",
+                            notes=f"Document {doc.document_number} line {ln.line_number}",
+                        ),
+                        actor=reviewer,
+                        commit=False,
+                    )
+                except HTTPException as exc:
+                    db.rollback()
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        detail=f"Cannot post sales invoice; line {ln.line_number} stock deduction failed: {exc.detail}",
+                    )
 
         # Create or issue commercial Invoice receivable via InvoiceService.issue_invoice
         effective_dist_id = doc.distributor_id
@@ -1394,6 +1446,9 @@ class DocumentIntakeService:
             db.flush()
             doc.created_draft_invoice_id = inv.id
 
+        for ded in rep_deductions:
+            ded.invoice_id = inv.id
+
         if inv.status == "draft":
             inv = cls._sync_linked_draft_invoice(db, doc, lock=True) or inv
             InvoiceService.issue_invoice(
@@ -1488,6 +1543,18 @@ class DocumentIntakeService:
                     actor=reviewer,
                     commit=False,
                 )
+
+        from app.core.config import settings
+        if settings.SALE_STOCK_SOURCE == "rep":
+            from app.services.inventory_service import RepAllocationService
+
+            RepAllocationService.reverse_rep_stock_deductions(
+                db=db,
+                actor=reviewer,
+                reversal_reference=f"REOPEN-DOC:{doc.id}",
+                ocr_document_id=doc.id,
+                reference_number=doc.posting_key,
+            )
 
         doc.status = "needs_review"
         doc.posted_at = None

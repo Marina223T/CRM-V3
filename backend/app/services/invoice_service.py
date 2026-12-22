@@ -776,19 +776,30 @@ class InvoiceService:
                 direction = (doc.direction or "sale").lower().strip()
                 now_ocr = datetime.now(timezone.utc)
                 if direction == "sale":
-                    effective_wh_id = source_warehouse_id or inv.source_warehouse_id or doc.source_warehouse_id
-                    wh = InvoiceService._validate_and_resolve_source_warehouse(
-                        db, effective_wh_id, current_user
-                    )
-                    inv.source_warehouse_id = wh.id
-                    doc.source_warehouse_id = wh.id
-                    DocumentIntakeService._post_sale_document(
-                        db,
-                        doc,
-                        list(doc.lines or []),
-                        current_user,
-                        source_warehouse_id=wh.id,
-                    )
+                    from app.core.config import settings
+
+                    if settings.SALE_STOCK_SOURCE == "rep":
+                        DocumentIntakeService._post_sale_document(
+                            db,
+                            doc,
+                            list(doc.lines or []),
+                            current_user,
+                            source_warehouse_id=source_warehouse_id or inv.source_warehouse_id or doc.source_warehouse_id,
+                        )
+                    else:
+                        effective_wh_id = source_warehouse_id or inv.source_warehouse_id or doc.source_warehouse_id
+                        wh = InvoiceService._validate_and_resolve_source_warehouse(
+                            db, effective_wh_id, current_user
+                        )
+                        inv.source_warehouse_id = wh.id
+                        doc.source_warehouse_id = wh.id
+                        DocumentIntakeService._post_sale_document(
+                            db,
+                            doc,
+                            list(doc.lines or []),
+                            current_user,
+                            source_warehouse_id=wh.id,
+                        )
                 elif direction == "purchase":
                     DocumentIntakeService._sync_linked_draft_invoice(db, doc, lock=True)
                     InvoiceService.issue_invoice(
@@ -838,6 +849,31 @@ class InvoiceService:
                         status_code=400,
                         detail=f"Cannot issue invoice: line {idx} references a non-existent product.",
                     )
+
+        # Deduct rep stock for standalone (non-OCR, non-Sell-In-order) sale invoices when configured
+        if commit and inv.source_ocr_document_id is None and inv.order_id is None:
+            from app.core.config import settings
+
+            if settings.SALE_STOCK_SOURCE == "rep":
+                from app.services.inventory_service import RepAllocationService
+
+                rep_items = [
+                    (
+                        idx,
+                        ln.product_id,
+                        ln.product_name or "Product",
+                        Decimal(str(ln.invoiced_quantity)),
+                    )
+                    for idx, ln in enumerate(inv.lines, start=1)
+                ]
+                RepAllocationService.deduct_rep_stock_for_sale(
+                    db=db,
+                    rep_id=inv.employee_id,
+                    items=rep_items,
+                    reference_label=inv.invoice_number or str(inv.id),
+                    actor=current_user,
+                    invoice_id=inv.id,
+                )
 
         now = datetime.now(timezone.utc)
         if not inv.invoice_number or inv.invoice_number.startswith("DRAFT-") or inv.invoice_number.startswith("INV-OCR-"):
@@ -1089,6 +1125,35 @@ class InvoiceService:
 
         now = datetime.now(timezone.utc)
 
+        from app.core.config import settings
+        rep_reversed = False
+        if settings.SALE_STOCK_SOURCE == "rep":
+            from app.models.inventory import RepStockDeduction
+            from app.services.inventory_service import RepAllocationService
+
+            has_rep_deductions = (
+                db.query(RepStockDeduction.id)
+                .filter(
+                    (RepStockDeduction.invoice_id == inv.id)
+                    | (
+                        RepStockDeduction.ocr_document_id == inv.source_ocr_document_id
+                        if inv.source_ocr_document_id is not None
+                        else False
+                    )
+                )
+                .first()
+                is not None
+            )
+            if has_rep_deductions:
+                RepAllocationService.reverse_rep_stock_deductions(
+                    db=db,
+                    actor=current_user,
+                    reversal_reference=f"VOID-INV:{inv.id}",
+                    invoice_id=inv.id,
+                    ocr_document_id=inv.source_ocr_document_id,
+                )
+                rep_reversed = True
+
         # Reverse any stock movements posted by this invoice (OCR-linked Sale posting) via immutable reversal ledger entries
         if inv.source_ocr_document_id is not None:
             from app.models.inventory import StockBalance, StockMovement
@@ -1101,7 +1166,7 @@ class InvoiceService:
                 .first()
             )
             if doc is not None:
-                if doc.posted_at is not None and doc.posting_key:
+                if not rep_reversed and doc.posted_at is not None and doc.posting_key:
                     posted_movements = (
                         db.query(StockMovement)
                         .filter(
