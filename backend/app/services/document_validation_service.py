@@ -960,10 +960,19 @@ class DocumentValidationService:
                 )
             )
 
+            ranked_second_conflict = bool(
+                len(ranked) > 1
+                and (
+                    ranked[1]["strength_conflict"]
+                    or ranked[1]["package_size_conflict"]
+                    or ranked[1]["dosage_form_conflict"]
+                )
+            )
             ambiguous_multi = bool(
                 best
                 and len(ranked) > 1
                 and not best["exact_code_match"]
+                and (best_conflict or not ranked_second_conflict)
                 and (ranked[1]["score"] >= 85.0 or (best["score"] - ranked[1]["score"]) < 5.0)
             )
 

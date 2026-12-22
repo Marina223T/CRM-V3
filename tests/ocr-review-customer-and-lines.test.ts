@@ -480,7 +480,7 @@ describe('OCR Review Customer Override & Line Deletion', () => {
     assert.match(drawerSrc, /handleApproveAndIssueLinkedInvoice/)
     assert.match(drawerSrc, /handleSelectSourceWarehouse/)
     assert.match(drawerSrc, /handleSelectDirection/)
-    assert.match(drawerSrc, /invoiceApi\.issueInvoice\(doc\.created_draft_invoice_id\)/)
+    assert.match(drawerSrc, /invoiceApi\.issueInvoice\(doc\.created_draft_invoice_id,\s*desiredWh\)/)
     assert.match(drawerSrc, /emitDataChanged\(\.\.\.ISSUE_INVOICE_REFRESH_DOMAINS\)/)
   })
 

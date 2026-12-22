@@ -2555,6 +2555,9 @@ class OCREngine:
             refine_numeric_results,
         )
 
+        if rgb_arr.size == 0 or int(rgb_arr.max()) - int(rgb_arr.min()) < 8:
+            return "", "easyocr", [], []
+
         work_arr = crop_blank_margins(rgb_arr, cv2)
         reader = cls._get_easyocr_reader()
         with _EASYOCR_INFERENCE_LOCK, torch.inference_mode():

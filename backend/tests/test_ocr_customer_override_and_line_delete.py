@@ -297,13 +297,23 @@ def test_hco_pharmacy_selection_persists_and_hcp_is_rejected():
     doc_id = None
     file_path = None
     sess = None
+    created_hco_id = None
     try:
         pharmacy_hco = (
             db.query(HCO)
             .filter(HCO.hco_type == "pharmacy", HCO.is_active == True)  # noqa: E712
             .first()
         )
-        assert pharmacy_hco is not None, "Expected at least one active pharmacy HCO in navigen_db"
+        if pharmacy_hco is None:
+            pharmacy_hco = HCO(
+                name=f"Seed Pharmacy {uuid.uuid4().hex[:6]}",
+                hco_type="pharmacy",
+                is_active=True,
+            )
+            db.add(pharmacy_hco)
+            db.commit()
+            db.refresh(pharmacy_hco)
+            created_hco_id = pharmacy_hco.id
         any_hcp = db.query(HCP).first()
 
         client, headers, sess = _setup_admin_client(db)
@@ -373,4 +383,7 @@ def test_hco_pharmacy_selection_persists_and_hcp_is_rejected():
         assert len(cust_blockers) == 0, f"Unexpected customer blockers: {cust_blockers}"
     finally:
         _cleanup_doc_and_session(db, doc_id, file_path, sess)
+        if created_hco_id is not None:
+            db.query(HCO).filter(HCO.id == created_hco_id).delete(synchronize_session=False)
+            db.commit()
         db.close()

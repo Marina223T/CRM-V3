@@ -2512,6 +2512,29 @@ class DocumentIntakeService:
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Line #{ln.line_number}: line total is missing or negative.",
                 )
+            qty_ln = Decimal(str(ln.quantity))
+            price_ln = Decimal(str(ln.unit_price))
+            gross_ln = qty_ln * price_ln
+            disc_val = ln.discount_value if ln.discount_value is not None else ln.discount
+            if ln.discount_type == "percentage" and disc_val is not None:
+                disc_ln = gross_ln * (Decimal(str(disc_val)) / Decimal("100"))
+            elif ln.discount_type == "fixed" and disc_val is not None:
+                disc_ln = Decimal(str(disc_val))
+            elif ln.discount is not None:
+                disc_ln = Decimal(str(ln.discount))
+            else:
+                disc_ln = Decimal("0.00")
+            tax_ln = Decimal(str(ln.tax_amount)) if ln.tax_amount is not None else Decimal("0.00")
+            expected_ln = gross_ln - disc_ln + tax_ln
+            actual_ln = Decimal(str(ln.line_total))
+            if abs(expected_ln - actual_ln) > Decimal("0.01"):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        f"Line #{ln.line_number}: line total ({actual_ln}) does not reconcile with "
+                        f"quantity x unit price - discount + tax ({expected_ln})."
+                    ),
+                )
 
         if doc.total_amount is None or Decimal(str(doc.total_amount)) <= Decimal("0"):
             raise HTTPException(
@@ -2523,9 +2546,43 @@ class DocumentIntakeService:
             ((Decimal(str(ln.quantity)) * Decimal(str(ln.unit_price))).quantize(Decimal("0.01")) for ln in lines),
             Decimal("0.00"),
         ).quantize(Decimal("0.01"))
-        discount_hdr = Decimal(str(doc.discount_total)).quantize(Decimal("0.01")) if doc.discount_total is not None else Decimal("0.00")
-        tax_hdr = Decimal(str(doc.tax_amount)).quantize(Decimal("0.01")) if doc.tax_amount is not None else Decimal("0.00")
-        invoice_total = Decimal(str(doc.total_amount)).quantize(Decimal("0.01"))
+        sum_lines = sum((Decimal(str(ln.line_total)) for ln in lines), Decimal("0.00"))
+        discount_hdr = Decimal(str(doc.discount_total)) if doc.discount_total is not None else Decimal("0.00")
+        tax_hdr = Decimal(str(doc.tax_amount)) if doc.tax_amount is not None else Decimal("0.00")
+        invoice_total = Decimal(str(doc.total_amount))
+
+        if doc.subtotal is not None:
+            subtotal_hdr = Decimal(str(doc.subtotal))
+            if abs(sum_lines - subtotal_hdr) > Decimal("0.01"):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        f"Subtotal reconciliation failed: sum of line totals ({sum_lines}) "
+                        f"does not equal invoice subtotal ({subtotal_hdr})."
+                    ),
+                )
+            effective_subtotal = subtotal_hdr
+        else:
+            effective_subtotal = sum_lines
+
+        expected_grand = effective_subtotal - discount_hdr + tax_hdr
+        if abs(expected_grand - invoice_total) > Decimal("0.01"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"Grand total reconciliation failed: subtotal - discount + tax ({expected_grand}) "
+                    f"does not equal invoice grand total ({invoice_total})."
+                ),
+            )
+
+        val_errors, val_warnings = DocumentValidationService.validate_and_match(db, doc, lines)
+        if val_errors:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Document validation failed: {'; '.join(val_errors)}",
+            )
+        doc.validation_errors = val_errors
+        doc.validation_warnings = val_warnings
 
         effective_wh_id = doc.distributor_warehouse_id
         effective_dist_id = doc.distributor_id

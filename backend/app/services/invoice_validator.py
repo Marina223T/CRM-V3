@@ -357,15 +357,15 @@ def validate_invoice(
 
     rec = totals_reconcile(data)
     if rec.get("refused_reason") == "critical_field_out_of_range":
-        warnings.append("summary totals refused: critical numeric field out of range")
+        errors.append("summary totals refused: critical numeric field out of range")
     elif rec["checked"]:
         if not rec["ok"]:
-            warnings.append(
+            errors.append(
                 f"grand total {data.total_amount} does not match lines "
                 f"(closest recipe: {rec['recipe']} = off by {rec['gap']})"
             )
         for unused in rec.get("unused_nonzero") or []:
-            warnings.append(f"header {unused} is non-zero but not used to reconcile grand total")
+            errors.append(f"header {unused} is non-zero but not used to reconcile grand total")
     elif data.total_amount is not None and data.lines:
         warnings.append("could not reconcile grand total (some lines have no total)")
 
@@ -439,10 +439,12 @@ def validate_invoice(
         # every line AND the grand total agree arithmetically: trust it
         final_conf = max(weakest, min(avg, 99.0))
     else:
-        # Measured from extracted fields (no hardcoded 69.0 placeholder)
+        # Measured from extracted fields, capped below trust threshold when errors exist
         base_meas = 0.4 * weakest + 0.6 * mean_critical
         penalty = min(20.0, (3.0 * bad_lines) + (4.0 if rec.get("ok") is False else 0.0))
         final_conf = max(10.0, min(95.0, base_meas - penalty))
+        if errors:
+            final_conf = min(final_conf, 69.0)
 
     if extra.get("low_resolution"):
         tier = extra.get("low_resolution_tier", "moderate")

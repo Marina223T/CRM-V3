@@ -1,10 +1,10 @@
 """
-Focused tests for user-controlled OCR Invoice confirmation:
-1. Header total different from line totals can be confirmed
-2. Missing Order Number can be saved and confirmed (remains None, no fake order number)
-3. User-edited financial values remain unchanged after confirmation
-4. Original OCR-extracted values remain preserved in raw_extraction / audit trail
-5. Essential customer / line / permission validations still work
+Focused tests for OCR Invoice confirmation reconciliation gate:
+1. Header total or subtotal differing from line totals is refused (400), no invoice created
+2. Per-line, subtotal, and grand total reconciliation checks enforce 0.01 tolerance
+3. Needs review document can be corrected and re-confirmed once it reconciles
+4. Missing Order Number can be saved and confirmed (remains None) and raw_extraction preserved
+5. Essential customer / line / permission validations and DocumentValidationService.validate_and_match gate still work
 (navigen_test_db only)
 """
 
@@ -124,15 +124,40 @@ def test_confirm_invoice_with_reconciliation_mismatch_missing_order_and_preserve
         db.add(ln)
         db.commit()
 
-        # User edits header total to 250.00 (different from line total 100.00) and leaves order_number empty/None
+        # User edits header total to 250.00 (different from line total 100.00) -> must be refused (400)
+        with pytest.raises(HTTPException) as exc_mismatch:
+            DocumentIntakeService.confirm_document_to_invoice(
+                db=db,
+                document_id=doc.id,
+                actor=admin,
+                updates={
+                    "order_number": None,
+                    "total_amount": "250.00",
+                    "subtotal": "250.00",
+                },
+            )
+        assert exc_mismatch.value.status_code == 400
+        assert "subtotal" in exc_mismatch.value.detail.lower()
+        assert "100.00" in exc_mismatch.value.detail
+        assert "250.00" in exc_mismatch.value.detail
+        db.rollback()
+
+        assert (
+            db.query(Invoice)
+            .filter(Invoice.source_ocr_document_id == doc.id)
+            .count()
+            == 0
+        )
+
+        # Correcting the Needs review document so it reconciles allows re-confirmation
         res = DocumentIntakeService.confirm_document_to_invoice(
             db=db,
             document_id=doc.id,
             actor=admin,
             updates={
                 "order_number": None,
-                "total_amount": "250.00",
-                "subtotal": "250.00",
+                "total_amount": "100.00",
+                "subtotal": "100.00",
             },
         )
         db.commit()
@@ -142,12 +167,108 @@ def test_confirm_invoice_with_reconciliation_mismatch_missing_order_and_preserve
         inv = db.query(Invoice).filter(Invoice.id == inv_id).first()
         assert inv is not None
         assert inv.order_number is None
-        assert inv.total_amount == Decimal("250.00")
-        assert inv.subtotal == Decimal("250.00")
+        assert inv.total_amount == Decimal("100.00")
+        assert inv.subtotal == Decimal("100.00")
 
         db.refresh(doc)
         assert doc.raw_extraction["header"]["total_amount"] == "999.00"
-        assert doc.total_amount == Decimal("250.00")
+        assert doc.total_amount == Decimal("100.00")
+    finally:
+        _cleanup(db, doc_ids, inv_ids, [admin.id], [dist.id])
+        db.close()
+
+
+def test_confirm_invoice_refuses_per_line_and_grand_total_mismatches_and_runs_validator():
+    """Per-line mismatch, grand total mismatch, and validate_and_match errors all refuse with 400."""
+    from unittest.mock import patch
+
+    db = SessionLocal()
+    admin = _mk_user(db, "admin")
+    dist = _mk_distributor(db)
+    doc_ids: list = []
+    inv_ids: list = []
+    try:
+        doc = InvoiceDocument(
+            document_number=f"OCR-RECON-{uuid.uuid4().hex[:6]}",
+            original_filename="recon.png",
+            file_path="uploads/recon.png",
+            file_hash=uuid.uuid4().hex,
+            file_size_bytes=500,
+            mime_type="image/png",
+            status="needs_review",
+            order_number=None,
+            distributor_id=dist.id,
+            subtotal=Decimal("100.00"),
+            discount_total=Decimal("10.00"),
+            tax_amount=Decimal("14.00"),
+            total_amount=Decimal("104.00"),
+            currency="EGP",
+            submitted_by_id=admin.id,
+        )
+        db.add(doc)
+        db.flush()
+        doc_ids.append(doc.id)
+
+        ln = InvoiceDocumentLine(
+            document_id=doc.id,
+            line_number=1,
+            product_name="Med Y",
+            description="Med Y",
+            quantity=Decimal("2"),
+            unit_price=Decimal("50.00"),
+            discount=Decimal("0.00"),
+            tax_amount=Decimal("0.00"),
+            line_total=Decimal("95.00"),  # off from 2 * 50 = 100.00
+        )
+        db.add(ln)
+        db.commit()
+
+        # 1. Per-line mismatch -> 400 naming Line #1 and both numbers
+        with pytest.raises(HTTPException) as exc_line:
+            DocumentIntakeService.confirm_document_to_invoice(db=db, document_id=doc.id, actor=admin)
+        assert exc_line.value.status_code == 400
+        assert "Line #1" in exc_line.value.detail
+        assert "95.00" in exc_line.value.detail
+        assert "100.00" in exc_line.value.detail
+        db.rollback()
+
+        # Fix line_total to 100.00, break grand total (100 - 10 + 14 = 104, set total_amount=120)
+        ln = db.query(InvoiceDocumentLine).filter(InvoiceDocumentLine.id == ln.id).first()
+        ln.line_total = Decimal("100.00")
+        doc = db.query(InvoiceDocument).filter(InvoiceDocument.id == doc.id).first()
+        doc.total_amount = Decimal("120.00")
+        db.commit()
+
+        # 2. Grand total mismatch -> 400 naming grand total and both numbers
+        with pytest.raises(HTTPException) as exc_grand:
+            DocumentIntakeService.confirm_document_to_invoice(db=db, document_id=doc.id, actor=admin)
+        assert exc_grand.value.status_code == 400
+        assert "grand total" in exc_grand.value.detail.lower()
+        assert "104.00" in exc_grand.value.detail
+        assert "120.00" in exc_grand.value.detail
+        db.rollback()
+
+        # Fix grand total to 104.00, verify validate_and_match is a hard gate
+        doc = db.query(InvoiceDocument).filter(InvoiceDocument.id == doc.id).first()
+        doc.total_amount = Decimal("104.00")
+        db.commit()
+
+        with patch(
+            "app.services.document_validation_service.DocumentValidationService.validate_and_match",
+            return_value=(["Simulated validator failure"], []),
+        ) as mock_val:
+            with pytest.raises(HTTPException) as exc_val:
+                DocumentIntakeService.confirm_document_to_invoice(db=db, document_id=doc.id, actor=admin)
+            assert exc_val.value.status_code == 400
+            assert "Simulated validator failure" in exc_val.value.detail
+            mock_val.assert_called_once()
+        db.rollback()
+
+        # Once everything reconciles and passes validate_and_match, confirmation succeeds
+        res = DocumentIntakeService.confirm_document_to_invoice(db=db, document_id=doc.id, actor=admin)
+        db.commit()
+        inv_ids.append(res["invoice_id"])
+        assert res["status"] == "success"
     finally:
         _cleanup(db, doc_ids, inv_ids, [admin.id], [dist.id])
         db.close()
