@@ -25,10 +25,12 @@ from app.models.product_price import ProductPrice
 from app.models.warehouse import Warehouse, WarehouseUserAssignment
 from app.models.inventory import (
     Batch,
+    BumStockBalance,
     RepStockAllocation,
     RepStockBalance,
     StockBalance,
     StockMovement,
+    StockRelease,
     WarehouseTransfer,
 )
 from app.models.visit import Visit, VisitProduct, SampleTransaction, SampleQuotaPolicy, SampleQuotaOverride
@@ -81,10 +83,12 @@ __all__ = [
     "Warehouse",
     "WarehouseUserAssignment",
     "Batch",
+    "BumStockBalance",
     "RepStockBalance",
     "RepStockAllocation",
     "StockBalance",
     "StockMovement",
+    "StockRelease",
     "WarehouseTransfer",
     "Visit",
     "VisitProduct",
