@@ -9,7 +9,10 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.models.audit_log import AuditLog
+from app.models.cash_in import CashReceipt, CashReceiptAllocation
+from app.models.hco import HCO
 from app.models.inventory import Batch, StockBalance, StockMovement
+from app.models.invoice import Invoice
 from app.models.product import Product
 from app.models.product_packaging import ProductPackaging
 from app.models.product_price import ProductPrice
@@ -106,6 +109,10 @@ class SellInService:
                 "created_at": line.created_at,
             })
 
+        cust_name = (
+            (order.distributor.name if order.distributor else None)
+            or (order.hco.name if order.hco else None)
+        )
         return {
             "id": order.id,
             "order_code": order.order_code,
@@ -114,6 +121,12 @@ class SellInService:
             "distributor_name_ar": order.distributor.name_ar if order.distributor else None,
             "distributor_warehouse_id": order.distributor_warehouse_id,
             "distributor_warehouse_name": order.distributor_warehouse.name if order.distributor_warehouse else None,
+            "hco_id": order.hco_id,
+            "hco_name": order.hco.name if order.hco else None,
+            "hco_name_ar": order.hco.name_ar if order.hco else None,
+            "customer_name": cust_name,
+            "source_warehouse_id": order.source_warehouse_id,
+            "source_warehouse_name": order.source_warehouse.name if order.source_warehouse else None,
             "created_by_id": order.created_by_id,
             "created_by_name": order.creator.full_name if order.creator else None,
             "rep_id": order.rep_id,
@@ -218,24 +231,53 @@ class SellInService:
             if dup:
                 return SellInService._enrich_order(dup)
 
-        dist = db.query(Distributor).filter(Distributor.id == payload.distributor_id).first()
-        if not dist:
-            raise HTTPException(status_code=404, detail="Distributor not found.")
-        if not dist.is_active:
-            raise HTTPException(status_code=400, detail=f"Distributor '{dist.name}' is inactive.")
+        dist: Optional[Distributor] = None
+        wh: Optional[DistributorWarehouse] = None
+        hco: Optional[HCO] = None
 
-        wh = db.query(DistributorWarehouse).filter(
-            DistributorWarehouse.id == payload.distributor_warehouse_id
-        ).first()
-        if not wh:
-            raise HTTPException(status_code=404, detail="Distributor warehouse not found.")
-        if not wh.is_active:
-            raise HTTPException(status_code=400, detail=f"Distributor warehouse '{wh.name}' is inactive.")
-        if wh.distributor_id != dist.id:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Warehouse '{wh.name}' belongs to another distributor, not '{dist.name}'.",
-            )
+        if payload.distributor_id:
+            dist = db.query(Distributor).filter(Distributor.id == payload.distributor_id).first()
+            if not dist:
+                raise HTTPException(status_code=404, detail="Distributor not found.")
+            if not dist.is_active:
+                raise HTTPException(status_code=400, detail=f"Distributor '{dist.name}' is inactive.")
+            if payload.distributor_warehouse_id:
+                wh = db.query(DistributorWarehouse).filter(
+                    DistributorWarehouse.id == payload.distributor_warehouse_id
+                ).first()
+                if not wh:
+                    raise HTTPException(status_code=404, detail="Distributor warehouse not found.")
+                if not wh.is_active:
+                    raise HTTPException(status_code=400, detail=f"Distributor warehouse '{wh.name}' is inactive.")
+                if wh.distributor_id != dist.id:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Warehouse '{wh.name}' belongs to another distributor, not '{dist.name}'.",
+                    )
+        elif payload.hco_id:
+            hco = db.query(HCO).filter(HCO.id == payload.hco_id).first()
+            if not hco:
+                raise HTTPException(status_code=404, detail="Customer (HCO) not found.")
+            if not hco.is_active:
+                raise HTTPException(status_code=400, detail=f"Customer '{hco.name}' is inactive.")
+        else:
+            raise HTTPException(status_code=400, detail="Either distributor_id or hco_id is required.")
+
+        source_wh: Optional[Warehouse] = None
+        if payload.source_warehouse_id:
+            source_wh = db.query(Warehouse).filter(Warehouse.id == payload.source_warehouse_id).first()
+            if not source_wh:
+                raise HTTPException(status_code=404, detail="Navigen source warehouse not found.")
+            if not source_wh.is_active or source_wh.status != "active":
+                raise HTTPException(status_code=400, detail=f"Source warehouse '{source_wh.name}' is inactive.")
+            if source_wh.warehouse_type == "external_distributor_hub":
+                raise HTTPException(
+                    status_code=400,
+                    detail="An external distributor hub cannot be used as Navigen's source inventory warehouse.",
+                )
+            accessible_wh_ids = WarehouseService.get_accessible_warehouse_ids(db, current_user)
+            if accessible_wh_ids is not None and source_wh.id not in accessible_wh_ids:
+                raise HTTPException(status_code=403, detail="You do not have permission to sell from this warehouse.")
 
         # Rep scoping
         assigned_rep_id = current_user.id
@@ -255,7 +297,12 @@ class SellInService:
                     raise HTTPException(status_code=403, detail="Representative is outside your authorized scope.")
                 assigned_rep_id = payload.rep_id
 
-        territory_id = payload.territory_id or wh.territory_id or dist.territory_id
+        territory_id = (
+            payload.territory_id
+            or (wh.territory_id if wh else None)
+            or (dist.territory_id if dist else None)
+            or (hco.territory_id if hco else None)
+        )
 
         # Validate line items
         subtotal = Decimal("0.00")
@@ -290,6 +337,23 @@ class SellInService:
             base_qty, base_unit = InventoryService.convert_to_base_units(
                 db, product.id, line_in.packaging_id, line_in.ordered_package_quantity
             )
+
+            if source_wh is not None:
+                tot_avail = db.query(
+                    func.coalesce(func.sum(StockBalance.quantity - StockBalance.reserved_quantity), 0)
+                ).filter(
+                    StockBalance.warehouse_id == source_wh.id,
+                    StockBalance.product_id == product.id,
+                    StockBalance.batch_id.isnot(None),
+                ).scalar() or Decimal("0")
+                if Decimal(str(tot_avail)) < base_qty:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            f"Insufficient stock for '{product.name}' in source warehouse '{source_wh.name}' "
+                            f"(available: {Decimal(str(tot_avail)):g} {base_unit}, requested: {base_qty:g} {base_unit})."
+                        ),
+                    )
 
             # Resolve unit price
             if line_in.unit_price is not None:
@@ -343,8 +407,10 @@ class SellInService:
 
         order = SellInOrder(
             order_code=_next_order_code(db),
-            distributor_id=dist.id,
-            distributor_warehouse_id=wh.id,
+            distributor_id=dist.id if dist else None,
+            distributor_warehouse_id=wh.id if wh else None,
+            hco_id=hco.id if hco else None,
+            source_warehouse_id=source_wh.id if source_wh else None,
             created_by_id=current_user.id,
             rep_id=assigned_rep_id,
             territory_id=territory_id,
@@ -390,7 +456,9 @@ class SellInService:
             target_id=str(order.id),
             new_value={
                 "order_code": order.order_code,
-                "distributor_id": str(dist.id),
+                "distributor_id": str(dist.id) if dist else None,
+                "hco_id": str(hco.id) if hco else None,
+                "source_warehouse_id": str(source_wh.id) if source_wh else None,
                 "total_amount": str(total_amount),
             },
         )
@@ -420,6 +488,8 @@ class SellInService:
             selectinload(SellInOrder.lines).selectinload(SellInOrderLine.packaging),
             selectinload(SellInOrder.distributor),
             selectinload(SellInOrder.distributor_warehouse),
+            selectinload(SellInOrder.hco),
+            selectinload(SellInOrder.source_warehouse),
             selectinload(SellInOrder.creator),
             selectinload(SellInOrder.rep),
             selectinload(SellInOrder.territory),
@@ -447,10 +517,11 @@ class SellInService:
 
         if search and search.strip():
             s = f"%{search.strip().lower()}%"
-            query = query.join(SellInOrder.distributor).filter(
+            query = query.outerjoin(SellInOrder.distributor).outerjoin(SellInOrder.hco).filter(
                 or_(
                     func.lower(SellInOrder.order_code).like(s),
                     func.lower(Distributor.name).like(s),
+                    func.lower(HCO.name).like(s),
                 )
             )
 
@@ -766,7 +837,7 @@ class SellInService:
                 quantity=-disp_base_qty,  # Negative for issue ledger
                 base_unit=disp_base_unit,
                 reference_number=f"DSP-{dispatch.dispatch_code}",
-                reason=f"Sell-In Dispatch to {order.distributor.name}",
+                reason=f"Sell-In Dispatch to {order.distributor.name if order.distributor else (order.hco.name if order.hco else 'Customer')}",
                 notes=f"Order: {order.order_code}",
                 actor_id=current_user.id,
             )
@@ -1010,9 +1081,9 @@ class SellInService:
         fulfilled = sum(1 for o in all_orders if o.status == "fulfilled")
         cancelled = sum(1 for o in all_orders if o.status == "cancelled")
 
-        # Exclude cancelled orders from valid sales revenue
-        valid_orders = [o for o in all_orders if o.status != "cancelled"]
-        tot_rev = sum((o.total_amount for o in valid_orders), Decimal("0.00"))
+        # Operational order status counts & fulfilled unit quantities from sell_in_orders
+        eligible_order_statuses = ("partially_dispatched", "dispatched", "partially_delivered", "fulfilled")
+        valid_orders = [o for o in all_orders if o.status in eligible_order_statuses]
 
         # Line quantities
         order_ids = [o.id for o in valid_orders]
@@ -1030,6 +1101,78 @@ class SellInService:
             tot_dispatched = Decimal("0.0000")
             tot_delivered = Decimal("0.0000")
 
+        # Unified Sell-in Revenue & Invoice/Receivable KPIs:
+        # Count ONLY officially issued invoices (linked to Sell-in orders OR direct/OCR invoices),
+        # net of approved credit notes (total_amount - credited_amount), counted exactly once.
+        # Excludes draft invoices, voided invoices, rejected/cancelled orders, and unissued orders.
+        eligible_invoice_statuses = (
+            "issued",
+            "partially_credited",
+            "fully_credited",
+            "partially_paid",
+            "fully_paid",
+        )
+        inv_q = db.query(Invoice).filter(Invoice.status.in_(eligible_invoice_statuses))
+        if accessible_reps is not None:
+            inv_q = inv_q.outerjoin(SellInOrder, Invoice.order_id == SellInOrder.id).filter(
+                or_(
+                    SellInOrder.rep_id.in_(accessible_reps),
+                    Invoice.employee_id.in_(accessible_reps),
+                    Invoice.created_by_id.in_(accessible_reps),
+                    Invoice.created_by_id == current_user.id,
+                )
+            )
+        if start_date:
+            inv_q = inv_q.filter(Invoice.issue_date >= start_date)
+        if end_date:
+            inv_q = inv_q.filter(Invoice.issue_date <= end_date)
+
+        eligible_invoices = inv_q.all()
+        issued_invoices_count = len(eligible_invoices)
+        issued_invoices_value_egp = sum(
+            ((inv.total_amount or Decimal("0.00")) - (inv.credited_amount or Decimal("0.00")) for inv in eligible_invoices),
+            Decimal("0.00"),
+        )
+        outstanding_receivables_egp = sum(
+            ((inv.remaining_receivable or Decimal("0.00")) for inv in eligible_invoices),
+            Decimal("0.00"),
+        )
+        tot_rev = issued_invoices_value_egp
+
+        # Cash Collected: actual confirmed cash receipts only (never invoice value or voided receipts)
+        rcpt_q = db.query(CashReceipt).filter(CashReceipt.status == "confirmed")
+        if start_date:
+            rcpt_q = rcpt_q.filter(CashReceipt.receipt_date >= start_date)
+        if end_date:
+            rcpt_q = rcpt_q.filter(CashReceipt.receipt_date <= end_date)
+        if accessible_reps is not None:
+            accessible_inv_ids = [inv.id for inv in eligible_invoices]
+            if accessible_inv_ids:
+                allocated_rcpt_ids = (
+                    db.query(CashReceiptAllocation.receipt_id)
+                    .filter(CashReceiptAllocation.invoice_id.in_(accessible_inv_ids))
+                    .distinct()
+                )
+                rcpt_q = rcpt_q.filter(
+                    or_(
+                        CashReceipt.id.in_(allocated_rcpt_ids),
+                        CashReceipt.created_by_id.in_(accessible_reps),
+                        CashReceipt.created_by_id == current_user.id,
+                    )
+                )
+            else:
+                rcpt_q = rcpt_q.filter(
+                    or_(
+                        CashReceipt.created_by_id.in_(accessible_reps),
+                        CashReceipt.created_by_id == current_user.id,
+                    )
+                )
+        confirmed_receipts = rcpt_q.all()
+        cash_collected_egp = sum(
+            ((r.amount or Decimal("0.00")) for r in confirmed_receipts),
+            Decimal("0.00"),
+        )
+
         return {
             "total_orders_count": tot_orders,
             "pending_approvals_count": pending,
@@ -1040,6 +1183,10 @@ class SellInService:
             "fulfilled_count": fulfilled,
             "cancelled_count": cancelled,
             "total_revenue_egp": tot_rev,
+            "issued_invoices_count": issued_invoices_count,
+            "issued_invoices_value_egp": issued_invoices_value_egp,
+            "outstanding_receivables_egp": outstanding_receivables_egp,
+            "cash_collected_egp": cash_collected_egp,
             "total_units_ordered": tot_ordered,
             "total_units_dispatched": tot_dispatched,
             "total_units_delivered": tot_delivered,

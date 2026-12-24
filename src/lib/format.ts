@@ -57,8 +57,8 @@ export function formatDate(date: string | Date | null | undefined, lang?: 'en' |
   const d = typeof date === 'string' ? new Date(date) : date
   if (isNaN(d.getTime())) return String(date)
   const currentLang = lang || getCurrentLang()
-  return d.toLocaleDateString(currentLang === 'ar' ? 'ar-EG-u-nu-latn' : 'en-EG', {
-    day: 'numeric',
+  return d.toLocaleDateString(currentLang === 'ar' ? 'ar-EG-u-nu-latn' : 'en-GB', {
+    day: '2-digit',
     month: 'short',
     year: 'numeric',
   })

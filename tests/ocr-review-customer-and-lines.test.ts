@@ -159,7 +159,7 @@ describe('OCR Review Customer Override & Line Deletion', () => {
       'src/ui/pages/invoices/components/OcrDocumentReviewDrawer.tsx'
     )
     const src = fs.readFileSync(drawerPath, 'utf8')
-    assert.match(src, /aria-label="CRM Customer Account"/)
+    assert.match(src, /aria-label="Receiving Warehouse \(External\)"/)
     assert.match(src, /OCR Extracted \(Reference\)/)
     assert.match(src, /handleSelectCustomerAccount/)
     assert.match(src, /handleDeleteLine/)
@@ -399,11 +399,19 @@ describe('OCR Review Customer Override & Line Deletion', () => {
     assert.equal(canAdminIssueInvoice('admin', 'draft'), true)
     assert.equal(canAdminIssueInvoice('admin', 'issued'), false)
     assert.equal(canAdminIssueInvoice('business_unit_manager', 'draft'), false)
-    assert.equal(canAdminIssueInvoice('first_line_manager', 'draft'), false)
     assert.equal(canAdminIssueInvoice('rep', 'draft'), false)
-    assert.equal(canAdminIssueInvoice('marketing_manager', 'draft'), false)
     assert.equal(formatInvoiceStatusLabel('draft', 'en'), 'Pending')
     assert.equal(formatInvoiceStatusLabel('issued', 'en'), 'Issued')
+
+    for (const rel of [
+      'src/ui/pages/invoices/index.tsx',
+      'src/ui/pages/invoices-sell-in/index.tsx',
+      'src/ui/pages/invoice-review/index.tsx',
+      'src/ui/pages/invoices/components/OcrDocumentReviewDrawer.tsx',
+    ]) {
+      const src = fs.readFileSync(path.resolve(process.cwd(), rel), 'utf8')
+      assert.equal(src.includes('Invoice No.'), true, `Expected 'Invoice No.' display in ${rel}`)
+    }
 
     let issueCalled = 0
     let reloadCalled = 0

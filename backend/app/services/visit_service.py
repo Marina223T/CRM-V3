@@ -58,6 +58,98 @@ def _next_visit_code(db: Session) -> str:
     return f"V-{total + 1:04d}"
 
 
+def _resolve_double_visit_recipients(
+    db: Session,
+    visit: Visit,
+    hcp: Optional[HCP] = None,
+) -> List[uuid.UUID]:
+    """
+    Resolve authorized recipients for a Double Visit event without global broadcast:
+    1. Visit owner/creator rep (visit.rep_id).
+    2. Participating joint rep (visit.joint_rep_id).
+    3. Effective territory manager(s) (FLM or BUM via territory primary_manager_id / parent inheritance)
+       for the visit's relevant territory (HCP territory, HCO territory, or rep's active territory if unset),
+       plus direct reporting manager of visit.rep_id if active. Does not assume FLM reports to BUM.
+    4. Other active users assigned to the exact same relevant territory whose permissions allow Visits.
+    """
+    from app.models.territory import Territory, UserTerritoryAssignment
+    from app.models.user_permission import UserPermission
+    from app.services.admin_service import DEFAULT_ROLE_PERMISSIONS
+    from app.services.crm_service import resolve_effective_territory_manager
+
+    candidate_ids: set[uuid.UUID] = set()
+    if visit.rep_id:
+        candidate_ids.add(visit.rep_id)
+    if visit.joint_rep_id:
+        candidate_ids.add(visit.joint_rep_id)
+
+    relevant_terr_ids: set[uuid.UUID] = set()
+    if hcp is None and visit.hcp_id:
+        hcp = db.get(HCP, visit.hcp_id)
+    if hcp is not None and getattr(hcp, "territory_id", None):
+        relevant_terr_ids.add(hcp.territory_id)
+    if visit.hco_id:
+        hco = db.get(HCO, visit.hco_id)
+        if hco is not None and getattr(hco, "territory_id", None):
+            relevant_terr_ids.add(hco.territory_id)
+
+    if not relevant_terr_ids and visit.rep_id:
+        rep_terrs = db.scalars(
+            select(UserTerritoryAssignment.territory_id).where(
+                UserTerritoryAssignment.user_id == visit.rep_id,
+                UserTerritoryAssignment.is_active.is_(True),
+            )
+        ).all()
+        relevant_terr_ids.update(rep_terrs)
+
+    if relevant_terr_ids:
+        all_terrs = db.scalars(select(Territory)).all()
+        by_id = {t.id: t for t in all_terrs}
+        for tid in relevant_terr_ids:
+            eff_mgr_id, _ = resolve_effective_territory_manager(db, tid, by_id)
+            if eff_mgr_id:
+                candidate_ids.add(eff_mgr_id)
+
+        assigned_uids = db.scalars(
+            select(UserTerritoryAssignment.user_id).where(
+                UserTerritoryAssignment.territory_id.in_(relevant_terr_ids),
+                UserTerritoryAssignment.is_active.is_(True),
+            )
+        ).all()
+        candidate_ids.update(assigned_uids)
+
+    if visit.rep_id:
+        rep_user = db.get(User, visit.rep_id)
+        if rep_user and rep_user.manager_id:
+            candidate_ids.add(rep_user.manager_id)
+
+    if not candidate_ids:
+        return []
+
+    active_users = db.scalars(
+        select(User).where(User.id.in_(candidate_ids), User.is_active.is_(True))
+    ).all()
+    perms_by_user = {
+        p.user_id: p
+        for p in db.scalars(select(UserPermission).where(UserPermission.user_id.in_(candidate_ids))).all()
+    }
+
+    authorized: List[uuid.UUID] = []
+    for u in active_users:
+        if u.id in (visit.rep_id, visit.joint_rep_id):
+            authorized.append(u.id)
+            continue
+        perm = perms_by_user.get(u.id)
+        pages = (
+            perm.pages
+            if perm and perm.pages is not None
+            else DEFAULT_ROLE_PERMISSIONS.get(u.role, {}).get("pages", [])
+        )
+        if u.role == "admin" or "Visits" in (pages or []):
+            authorized.append(u.id)
+    return authorized
+
+
 def _next_sample_code(db: Session) -> str:
     total = db.query(func.count(SampleTransaction.id)).scalar() or 0
     return f"SMP-{total + 1:04d}"
@@ -75,10 +167,8 @@ def _accessible_rep_ids(db: Session, current_user: User) -> Optional[List[uuid.U
     scoped = get_scoped_rep_ids(db, current_user, include_inactive=True)
     if scoped is None:
         return None
-    if current_user.role in ("first_line_manager", "business_unit_manager"):
+    if current_user.role == "business_unit_manager":
         return list(scoped | {current_user.id})
-    if current_user.role == "marketing_manager":
-        return [current_user.id]
     return list(scoped)
 
 
@@ -219,7 +309,16 @@ class VisitService:
             func.coalesce(func.sum(case((Visit.gps_verified.is_(True), 1), else_=0)), 0).label("gps_verified_count"),
         )
         if accessible is not None:
-            q = q.filter(Visit.rep_id.in_(accessible))
+            q = q.filter(
+                or_(
+                    Visit.rep_id.in_(accessible),
+                    and_(
+                        Visit.is_double_visit.is_(True),
+                        Visit.joint_rep_id == current_user.id,
+                        Visit.joint_visit_status == "Accepted",
+                    ),
+                )
+            )
 
         row = q.one()
         return {
@@ -268,15 +367,14 @@ class VisitService:
         hard_flagged = False
         low_confidence = False
 
-        # 1. Accuracy check (> 100m or missing)
-        # Threshold: 100m (half the 200m visit radius; anything worse cannot reliably judge 200m proximity)
+        # 1. Accuracy check (> 200m or missing)
         if captured_accuracy is None:
             flags.append({"code": "low_confidence", "reason": "GPS accuracy (m) missing"})
             low_confidence = True
-        elif float(captured_accuracy) > 100.0:
+        elif float(captured_accuracy) > 200.0:
             flags.append({
                 "code": "low_confidence",
-                "reason": f"Low-confidence GPS fix (±{float(captured_accuracy):.0f}m accuracy exceeds 100m)",
+                "reason": f"Low-confidence GPS fix (±{float(captured_accuracy):.0f}m accuracy exceeds 200m)",
             })
             low_confidence = True
 
@@ -302,7 +400,7 @@ class VisitService:
                 hard_flagged = True
 
         # 3. Distance check (Haversine vs HCO/pharmacy coordinates, or HCP coordinates; 200m radius)
-        # Only assert out_of_radius and expose distance when accuracy is good enough (<= 100m and <= distance).
+        # Only assert out_of_radius and expose distance when accuracy is good enough (<= 200m and <= distance).
         hco = db.query(HCO).filter(HCO.id == visit.hco_id).first() if visit.hco_id else None
         hcp = db.query(HCP).filter(HCP.id == visit.hcp_id).first() if visit.hcp_id else None
         target_lat = None
@@ -450,7 +548,16 @@ class VisitService:
             )
         )
         if accessible is not None:
-            q = q.filter(Visit.rep_id.in_(accessible))
+            q = q.filter(
+                or_(
+                    Visit.rep_id.in_(accessible),
+                    and_(
+                        Visit.is_double_visit.is_(True),
+                        Visit.joint_rep_id == current_user.id,
+                        Visit.joint_visit_status == "Accepted",
+                    ),
+                )
+            )
         if hcp_id:
             q = q.filter(Visit.hcp_id == hcp_id)
         if rep_id:
@@ -479,6 +586,64 @@ class VisitService:
         return [VisitService._enrich(v) for v in rows], total
 
     @staticmethod
+    def list_eligible_participants(db: Session, current_user: User) -> List[Dict[str, Any]]:
+        """
+        Return active, approved users eligible as a Double Visit participant,
+        scoped strictly to the caller's reporting-manager group:
+        - Rep: direct manager (if non-admin) + other Reps reporting to that same manager.
+        - FLM: subordinate Reps (+ direct non-admin manager and sibling FLMs under same manager).
+        - BUM: subordinate FLMs and Reps in their org scope.
+        - Admin: all active, approved users excluding self.
+        """
+        from app.services.org_scope import get_scoped_rep_ids, get_scoped_user_ids
+
+        base_q = db.query(User).filter(
+            User.is_active.is_(True),
+            User.approval_status == "approved",
+            User.id != current_user.id,
+        )
+
+        if current_user.role == "admin":
+            users = base_q.order_by(User.full_name.asc()).all()
+        elif current_user.role == "rep":
+            if not current_user.manager_id:
+                return []
+            eligible_ids: set[uuid.UUID] = set()
+            mgr = db.get(User, current_user.manager_id)
+            if mgr and mgr.is_active and mgr.approval_status == "approved" and mgr.role != "admin":
+                eligible_ids.add(mgr.id)
+            sibling_reps = db.scalars(
+                select(User.id).where(
+                    User.manager_id == current_user.manager_id,
+                    User.role == "rep",
+                    User.is_active.is_(True),
+                    User.approval_status == "approved",
+                    User.id != current_user.id,
+                )
+            ).all()
+            eligible_ids.update(sibling_reps)
+            if not eligible_ids:
+                return []
+            users = base_q.filter(User.id.in_(eligible_ids), User.role != "admin").order_by(User.full_name.asc()).all()
+        elif current_user.role == "business_unit_manager":
+            eligible_ids = set(get_scoped_user_ids(db, current_user, include_inactive=False) or set())
+            eligible_ids.discard(current_user.id)
+            if not eligible_ids:
+                return []
+            users = base_q.filter(User.id.in_(eligible_ids), User.role != "admin").order_by(User.full_name.asc()).all()
+        else:
+            return []
+
+        return [
+            {
+                "id": str(u.id),
+                "full_name": u.full_name,
+                "role": u.role,
+            }
+            for u in users
+        ]
+
+    @staticmethod
     def get_visit(db: Session, visit_id: uuid.UUID, current_user: User) -> Dict[str, Any]:
         visit = (
             db.query(Visit)
@@ -495,9 +660,162 @@ class VisitService:
         if not visit:
             raise HTTPException(status_code=404, detail="Visit not found")
         accessible = _accessible_rep_ids(db, current_user)
-        if accessible is not None and visit.rep_id not in accessible:
+        if accessible is not None and visit.rep_id not in accessible and visit.joint_rep_id != current_user.id:
             raise HTTPException(status_code=403, detail="Access denied")
         return VisitService._enrich(visit)
+
+    @staticmethod
+    def list_pending_joint_invites(db: Session, current_user: User) -> List[Dict[str, Any]]:
+        rows = (
+            db.query(Visit)
+            .options(
+                selectinload(Visit.hcp),
+                selectinload(Visit.hco),
+                selectinload(Visit.rep),
+                selectinload(Visit.joint_rep),
+                selectinload(Visit.products).selectinload(VisitProduct.product),
+            )
+            .filter(
+                Visit.is_double_visit.is_(True),
+                Visit.joint_rep_id == current_user.id,
+                Visit.status != "cancelled",
+                or_(Visit.joint_visit_status.is_(None), Visit.joint_visit_status == "Pending"),
+            )
+            .order_by(Visit.created_at.desc())
+            .all()
+        )
+        return [VisitService._enrich(v) for v in rows]
+
+    @staticmethod
+    def list_eligible_participants(db: Session, current_user: User) -> List[Dict[str, Any]]:
+        """
+        Return active, approved users eligible as a Double Visit participant,
+        scoped strictly to the caller's reporting-manager group:
+        - Rep: direct manager (if non-admin) + other Reps reporting to that same manager.
+        - FLM: subordinate Reps (+ direct non-admin manager and sibling FLMs under same manager).
+        - BUM: subordinate FLMs and Reps in their org scope.
+        - Admin: all active, approved users excluding self.
+        """
+        from app.services.org_scope import get_scoped_rep_ids, get_scoped_user_ids
+
+        base_q = db.query(User).filter(
+            User.is_active.is_(True),
+            User.approval_status == "approved",
+            User.id != current_user.id,
+        )
+
+        if current_user.role == "admin":
+            users = base_q.order_by(User.full_name.asc()).all()
+        elif current_user.role == "rep":
+            if not current_user.manager_id:
+                return []
+            eligible_ids: set[uuid.UUID] = set()
+            mgr = db.get(User, current_user.manager_id)
+            if mgr and mgr.is_active and mgr.approval_status == "approved" and mgr.role != "admin":
+                eligible_ids.add(mgr.id)
+            sibling_reps = db.scalars(
+                select(User.id).where(
+                    User.manager_id == current_user.manager_id,
+                    User.role == "rep",
+                    User.is_active.is_(True),
+                    User.approval_status == "approved",
+                    User.id != current_user.id,
+                )
+            ).all()
+            eligible_ids.update(sibling_reps)
+            if not eligible_ids:
+                return []
+            users = base_q.filter(User.id.in_(eligible_ids), User.role != "admin").order_by(User.full_name.asc()).all()
+        elif current_user.role == "business_unit_manager":
+            eligible_ids = set(get_scoped_user_ids(db, current_user, include_inactive=False) or set())
+            eligible_ids.discard(current_user.id)
+            if not eligible_ids:
+                return []
+            users = base_q.filter(User.id.in_(eligible_ids), User.role != "admin").order_by(User.full_name.asc()).all()
+        else:
+            return []
+
+        return [
+            {
+                "id": str(u.id),
+                "full_name": u.full_name,
+                "role": u.role,
+            }
+            for u in users
+        ]
+
+    @staticmethod
+    def respond_joint_visit(
+        db: Session, visit_id: uuid.UUID, payload: Any, current_user: User
+    ) -> Dict[str, Any]:
+        visit = (
+            db.query(Visit)
+            .options(
+                selectinload(Visit.hcp),
+                selectinload(Visit.hco),
+                selectinload(Visit.rep),
+                selectinload(Visit.joint_rep),
+            )
+            .filter(Visit.id == visit_id)
+            .with_for_update()
+            .first()
+        )
+        if not visit:
+            raise HTTPException(status_code=404, detail="Visit not found")
+        if not visit.is_double_visit:
+            raise HTTPException(status_code=400, detail="Visit is not a double visit")
+        if visit.rep_id == current_user.id:
+            raise HTTPException(
+                status_code=403,
+                detail="The invitation sender cannot approve or reject their own invitation.",
+            )
+        if visit.joint_rep_id != current_user.id:
+            raise HTTPException(
+                status_code=403,
+                detail="Only the invited recipient can approve or reject this visit invitation.",
+            )
+        if visit.status == "cancelled":
+            raise HTTPException(status_code=409, detail="Cannot respond to a cancelled visit")
+
+        responded_at = datetime.now(timezone.utc)
+        visit.joint_visit_status = payload.decision
+        visit.updated_at = responded_at
+        db.flush()
+
+        from app.services.notification_service import NotificationService
+        hcp_name = visit.hcp.full_name if visit.hcp else "Doctor"
+        recipients = [uid for uid in _resolve_double_visit_recipients(db, visit, hcp=visit.hcp) if uid != current_user.id]
+        if recipients:
+            decision_ar = "قبول" if payload.decision == "Accepted" else "رفض"
+            NotificationService.notify_users(
+                db,
+                recipients,
+                "visits",
+                title=f"Double Visit {payload.decision}: {hcp_name}",
+                title_ar=f"تم {decision_ar} الزيارة المزدوجة: {hcp_name}",
+                message=f"{current_user.full_name} {payload.decision.lower()} the double visit with {hcp_name}.",
+                message_ar=f"قام {current_user.full_name} بـ{decision_ar} الزيارة المزدوجة مع {hcp_name}.",
+                entity_type="visit",
+                entity_id=str(visit.id),
+                action_page="Visits",
+                event_key=f"double-visit-respond-{visit.id}-{payload.decision}",
+            )
+
+        log_action(
+            db=db,
+            action="double_visit_responded",
+            actor_id=current_user.id,
+            target_type="Visit",
+            target_id=str(visit.id),
+            new_value={
+                "joint_visit_status": payload.decision,
+                "responded_by_id": str(current_user.id),
+                "responded_at": responded_at.isoformat(),
+                "reason": payload.note.strip() if getattr(payload, "note", None) else None,
+            },
+        )
+        db.flush()
+        return VisitService.get_visit(db, visit.id, current_user)
 
     @staticmethod
     def create_visit(db: Session, payload: VisitCreate, current_user: User) -> Dict[str, Any]:
@@ -623,6 +941,23 @@ class VisitService:
                 detail="A visit for this doctor on this date has already been recorded.",
             ) from exc
 
+        if visit.is_double_visit and visit.joint_rep_id:
+            from app.services.notification_service import NotificationService
+            recipients = _resolve_double_visit_recipients(db, visit, hcp=hcp)
+            NotificationService.notify_users(
+                db,
+                recipients,
+                "visits",
+                title=f"Double Visit Request: {hcp.full_name}",
+                title_ar=f"طلب زيارة مزدوجة: {hcp.full_name}",
+                message=f"{rep.full_name} scheduled a joint visit with {hcp.full_name}.",
+                message_ar=f"قام {rep.full_name} بجدولة زيارة مزدوجة مع {hcp.full_name}.",
+                entity_type="visit",
+                entity_id=str(visit.id),
+                action_page="Visits",
+                event_key=f"double-visit-created-{visit.id}-{visit.joint_rep_id}",
+            )
+
         if p_item is not None:
             p_item.visit_id = visit.id
 
@@ -677,7 +1012,28 @@ class VisitService:
         if payload.is_double_visit is not None:
             visit.is_double_visit = payload.is_double_visit
         if payload.joint_rep_id is not None:
+            prev_joint = visit.joint_rep_id
             visit.joint_rep_id = payload.joint_rep_id
+            if visit.is_double_visit:
+                visit.joint_visit_status = visit.joint_visit_status or "Pending"
+                if prev_joint != payload.joint_rep_id:
+                    from app.services.notification_service import NotificationService
+                    hcp_name = visit.hcp.full_name if visit.hcp else "Doctor"
+                    rep_name = visit.rep.full_name if visit.rep else current_user.full_name
+                    recipients = _resolve_double_visit_recipients(db, visit, hcp=visit.hcp)
+                    NotificationService.notify_users(
+                        db,
+                        recipients,
+                        "visits",
+                        title=f"Double Visit Request: {hcp_name}",
+                        title_ar=f"طلب زيارة مزدوجة: {hcp_name}",
+                        message=f"{rep_name} scheduled a joint visit with {hcp_name}.",
+                        message_ar=f"قام {rep_name} بجدولة زيارة مزدوجة مع {hcp_name}.",
+                        entity_type="visit",
+                        entity_id=str(visit.id),
+                        action_page="Visits",
+                        event_key=f"double-visit-assigned-{visit.id}-{payload.joint_rep_id}",
+                    )
 
         # Replace products if supplied
         if payload.products is not None:
@@ -751,6 +1107,25 @@ class VisitService:
         )
         if payload.joint_visit_status:
             visit.joint_visit_status = payload.joint_visit_status
+        if visit.is_double_visit:
+            from app.services.notification_service import NotificationService
+            hcp_name = visit.hcp.full_name if visit.hcp else "Doctor"
+            status_label = visit.joint_visit_status or "Completed"
+            recipients = _resolve_double_visit_recipients(db, visit, hcp=visit.hcp)
+            if recipients:
+                NotificationService.notify_users(
+                    db,
+                    recipients,
+                    "visits",
+                    title=f"Double Visit Completed: {hcp_name}",
+                    title_ar=f"اكتمال زيارة مزدوجة: {hcp_name}",
+                    message=f"{current_user.full_name} completed/updated the joint visit with {hcp_name} ({status_label}).",
+                    message_ar=f"قام {current_user.full_name} بإتمام/تحديث الزيارة المزدوجة مع {hcp_name} ({status_label}).",
+                    entity_type="visit",
+                    entity_id=str(visit.id),
+                    action_page="Visits",
+                    event_key=f"double-visit-complete-{visit.id}-{status_label}",
+                )
         if getattr(visit, "plan_item_id", None):
             from app.models.visit_plan import VisitPlanItem
             p_item = db.query(VisitPlanItem).filter(VisitPlanItem.id == visit.plan_item_id).first()
@@ -811,6 +1186,24 @@ class VisitService:
             target_id=str(visit_id),
             new_value={"reason": payload.cancellation_reason},
         )
+        if visit.is_double_visit:
+            from app.services.notification_service import NotificationService
+            hcp_name = visit.hcp.full_name if visit.hcp else "Doctor"
+            recipients = _resolve_double_visit_recipients(db, visit, hcp=visit.hcp)
+            if recipients:
+                NotificationService.notify_users(
+                    db,
+                    recipients,
+                    "visits",
+                    title=f"Double Visit Cancelled: {hcp_name}",
+                    title_ar=f"إلغاء زيارة مزدوجة: {hcp_name}",
+                    message=f"{current_user.full_name} cancelled the joint visit with {hcp_name}.",
+                    message_ar=f"قام {current_user.full_name} بإلغاء الزيارة المزدوجة مع {hcp_name}.",
+                    entity_type="visit",
+                    entity_id=str(visit.id),
+                    action_page="Visits",
+                    event_key=f"double-visit-cancel-{visit.id}",
+                )
         db.flush()
         return VisitService.get_visit(db, visit_id, current_user)
 
@@ -1281,9 +1674,6 @@ class SampleService:
             )
             if existing:
                 return SampleService._enrich_txn(SampleService._load_txn(db, existing.id))
-
-        if current_user.role == "marketing_manager":
-            raise HTTPException(status_code=403, detail="Marketing Managers cannot distribute samples.")
 
         # ── Resolve responsible sample owner (never deduct Admin's personal balance for another rep's visit) ──
         target_rep_id = current_user.id

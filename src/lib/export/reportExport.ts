@@ -186,14 +186,6 @@ export function validateExportPermission(
     }
   }
 
-  // Marketing Manager policy fallback
-  if (role === 'marketing_manager' && reportId && reportId !== 'sell-in-vs-sell-out' && reportId !== 'stock-expiry') {
-    return {
-      allowed: false,
-      error: 'Permission Denied: Marketing Managers cannot export field, rep, or customer commercial data.',
-    }
-  }
-
   return { allowed: true }
 }
 

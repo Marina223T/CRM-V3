@@ -8,7 +8,7 @@ from app.schemas.auth import UserPermissionsSchema, UserResponse
 class CreateInvitationRequest(BaseModel):
     email: EmailStr
     full_name: str = Field(min_length=2, max_length=150)
-    role: str = Field(pattern="^(admin|business_unit_manager|first_line_manager|marketing_manager|rep)$")
+    role: str = Field(pattern="^(admin|business_unit_manager|rep)$")
     manager_id: str | None = None
     region: str | None = None
     pages: list[str] | None = None
@@ -57,7 +57,7 @@ class PendingRegistrationItem(BaseModel):
 class UpdateEmployeeRequest(BaseModel):
     full_name: str | None = Field(default=None, min_length=2, max_length=150)
     phone: str | None = Field(default=None, max_length=50)
-    role: str | None = Field(default=None, pattern="^(admin|business_unit_manager|first_line_manager|marketing_manager|rep)$")
+    role: str | None = Field(default=None, pattern="^(admin|business_unit_manager|rep)$")
     manager_id: str | None = None
     region: str | None = None
 
@@ -224,6 +224,7 @@ class AdminDashboardPacingTrendPoint(BaseModel):
 
 class AdminDashboardRecentActivity(BaseModel):
     id: str
+    entity_id: str | None = None
     activity_type: str
     title: str
     title_ar: str

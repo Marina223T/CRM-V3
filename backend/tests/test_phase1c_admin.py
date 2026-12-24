@@ -154,47 +154,38 @@ class TestPhase1CUserManagementAndPermissions(unittest.TestCase):
         bum.is_email_verified = True
         self.db.commit()
 
-        # 2. FLM reports to BUM
+        # 2. FLM role is rejected on invitation
         flm_res = self.client.post(
             "/api/v1/admin/invitations",
             json={"email": "flm_hier@navigen.com", "full_name": "FLM Hier", "role": "first_line_manager", "manager_id": str(bum.id)},
         )
-        self.assertEqual(flm_res.status_code, 201)
-        flm = self.db.query(User).filter_by(email="flm_hier@navigen.com").one()
-        flm.is_active = True
-        flm.is_email_verified = True
-        self.db.commit()
+        self.assertEqual(flm_res.status_code, 422)
 
-        # 3. Rep reports to FLM
+        # 3. Rep reports directly to BUM
         rep_res = self.client.post(
             "/api/v1/admin/invitations",
-            json={"email": "rep_hier@navigen.com", "full_name": "Rep Hier", "role": "rep", "manager_id": str(flm.id)},
+            json={"email": "rep_hier@navigen.com", "full_name": "Rep Hier", "role": "rep", "manager_id": str(bum.id)},
         )
         self.assertEqual(rep_res.status_code, 201)
+        rep = self.db.query(User).filter_by(email="rep_hier@navigen.com").one()
+        rep.is_active = True
+        rep.is_email_verified = True
+        self.db.commit()
 
-        # 4. Invalid hierarchy: FLM cannot manage BUM
+        # 4. Invalid hierarchy: Rep cannot manage BUM
         invalid_res = self.client.put(
             f"/api/v1/admin/users/{bum.id}",
-            json={"manager_id": str(flm.id)},
+            json={"manager_id": str(rep.id)},
         )
         self.assertEqual(invalid_res.status_code, 400)
         self.assertIn("Business Unit Manager must report directly to an Administrator", invalid_res.json()["detail"])
 
-        # 5. Marketing Manager reports directly to Admin
+        # 5. Marketing Manager role is rejected on invitation
         mkt_res = self.client.post(
             "/api/v1/admin/invitations",
             json={"email": "mkt_hier@navigen.com", "full_name": "MKT Hier", "role": "marketing_manager", "manager_id": str(admin.id)},
         )
-        self.assertEqual(mkt_res.status_code, 201)
-
-        # Marketing Manager reporting to FLM must fail
-        mkt_user = self.db.query(User).filter_by(email="mkt_hier@navigen.com").one()
-        mkt_fail = self.client.put(
-            f"/api/v1/admin/users/{mkt_user.id}",
-            json={"manager_id": str(flm.id)},
-        )
-        self.assertEqual(mkt_fail.status_code, 400)
-        self.assertIn("Marketing Manager must report directly to an Administrator", mkt_fail.json()["detail"])
+        self.assertEqual(mkt_res.status_code, 422)
 
         # 6. Circular reporting check
         circ_res = self.client.put(
@@ -218,7 +209,7 @@ class TestPhase1CUserManagementAndPermissions(unittest.TestCase):
         self.assertIn("Cannot deactivate the last active Administrator", deact_admin.json()["detail"])
 
         # Create manager and subordinate
-        self.client.post("/api/v1/admin/invitations", json={"email": "mgr_deact@navigen.com", "full_name": "Mgr", "role": "first_line_manager"})
+        self.client.post("/api/v1/admin/invitations", json={"email": "mgr_deact@navigen.com", "full_name": "Mgr", "role": "business_unit_manager"})
         mgr = self.db.query(User).filter_by(email="mgr_deact@navigen.com").one()
         mgr.is_active = True
         mgr.is_email_verified = True

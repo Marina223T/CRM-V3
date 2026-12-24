@@ -139,7 +139,6 @@ class TestPhase2JReports(unittest.TestCase):
         cls.rep = _create_user(cls.db, f"rep_rep_{cls.uid}@navigen.com", "rep", f"Rep Rep {cls.uid}", manager_id=cls.flm.id, business_unit="Pharma")
         cls.other_rep = _create_user(cls.db, f"other_rep_{cls.uid}@navigen.com", "rep", f"Other Rep {cls.uid}", business_unit="Dental")
         cls.bum = _create_user(cls.db, f"bum_rep_{cls.uid}@navigen.com", "business_unit_manager", f"BUM Rep {cls.uid}", business_unit="Pharma")
-        cls.mkt = _create_user(cls.db, f"mkt_rep_{cls.uid}@navigen.com", "marketing_manager", f"Mkt Rep {cls.uid}")
 
         # 2. Warehouses & Products
         cls.wh = Warehouse(
@@ -538,7 +537,6 @@ class TestPhase2JReports(unittest.TestCase):
         cls.rep_client = _make_client(f"rep_rep_{cls.uid}@navigen.com")
         cls.flm_client = _make_client(f"flm_rep_{cls.uid}@navigen.com")
         cls.bum_client = _make_client(f"bum_rep_{cls.uid}@navigen.com")
-        cls.mkt_client = _make_client(f"mkt_rep_{cls.uid}@navigen.com")
 
     @classmethod
     def tearDownClass(cls):
@@ -760,23 +758,6 @@ class TestPhase2JReports(unittest.TestCase):
         r = self.bum_client.get("/api/v1/reports/sales-distribution")
         self.assertEqual(r.status_code, 200)
         self.assertIsInstance(r.json()["items"], list)
-
-    def test_25_marketing_manager_access_restrictions(self):
-        # Allowed on sales-distribution
-        r1 = self.mkt_client.get("/api/v1/reports/sales-distribution")
-        self.assertEqual(r1.status_code, 200)
-
-        # Allowed on inventory
-        r2 = self.mkt_client.get("/api/v1/reports/inventory")
-        self.assertEqual(r2.status_code, 200)
-
-        # Forbidden on financial (403)
-        r3 = self.mkt_client.get("/api/v1/reports/financial")
-        self.assertEqual(r3.status_code, 403)
-
-        # Forbidden on visits-medical (403)
-        r4 = self.mkt_client.get("/api/v1/reports/visits-medical")
-        self.assertEqual(r4.status_code, 403)
 
     # ── Test Cases 26–29: Multi-Format Export & Audit ────────────────────────
 

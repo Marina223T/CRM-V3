@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user, get_db
 from app.models.user import User
 from app.schemas.visit import (
+    JointVisitRespondRequest,
     VisitCancelRequest,
     VisitCompleteRequest,
     VisitCreate,
@@ -57,6 +58,23 @@ def get_visit_stats(
     return VisitService.get_visit_stats(db, current_user)
 
 
+@router.get("/pending-joint-invites", response_model=VisitListResponse)
+def list_pending_joint_invites(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    items = VisitService.list_pending_joint_invites(db, current_user)
+    return {"items": items, "total": len(items), "page": 1, "page_size": max(len(items), 1)}
+
+
+@router.get("/eligible-participants")
+def list_eligible_participants(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return VisitService.list_eligible_participants(db, current_user)
+
+
 @router.post("", response_model=VisitResponse, status_code=status.HTTP_201_CREATED)
 def create_visit(
     payload: VisitCreate,
@@ -97,6 +115,18 @@ def complete_visit(
     current_user: User = Depends(get_current_user),
 ):
     result = VisitService.complete_visit(db, visit_id, payload, current_user)
+    db.commit()
+    return result
+
+
+@router.post("/{visit_id}/joint-respond", response_model=VisitResponse)
+def respond_joint_visit(
+    visit_id: uuid.UUID,
+    payload: JointVisitRespondRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    result = VisitService.respond_joint_visit(db, visit_id, payload, current_user)
     db.commit()
     return result
 

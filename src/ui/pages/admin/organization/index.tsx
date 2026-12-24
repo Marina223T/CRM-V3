@@ -39,10 +39,6 @@ function roleBadgeStyle(role: string) {
       return { bg: 'rgba(192, 132, 252, 0.14)', fg: 'var(--purple-text)', label: 'Admin' }
     case 'business_unit_manager':
       return { bg: 'rgba(128, 170, 211, 0.16)', fg: 'var(--link-text)', label: 'BUM' }
-    case 'first_line_manager':
-      return { bg: 'var(--green-bg)', fg: 'var(--green-text)', label: 'FLM' }
-    case 'marketing_manager':
-      return { bg: 'var(--amber-bg)', fg: 'var(--amber-text)', label: 'Marketing' }
     default:
       return { bg: 'var(--input-bg)', fg: 'var(--text-secondary)', label: 'Rep' }
   }
@@ -144,11 +140,8 @@ export default function AdminOrganizationPage() {
     if (!reassignTarget) return []
     return users.filter((u) => {
       if (u.id === reassignTarget.id || u.status !== 'active') return false
-      if (reassignTarget.role === 'first_line_manager') {
-        return u.role === 'business_unit_manager' || u.role === 'admin'
-      }
       if (reassignTarget.role === 'rep') {
-        return u.role === 'first_line_manager' || u.role === 'business_unit_manager' || u.role === 'admin'
+        return u.role === 'business_unit_manager' || u.role === 'admin'
       }
       if (reassignTarget.role === 'business_unit_manager') {
         return u.role === 'admin'
@@ -209,7 +202,7 @@ export default function AdminOrganizationPage() {
     const u = userById.get(node.id)
     const badge = roleBadgeStyle(node.role)
     const totalSubs = countSubordinates(node)
-    const canReassign = node.role === 'first_line_manager' || node.role === 'rep' || node.role === 'business_unit_manager'
+    const canReassign = node.role === 'rep' || node.role === 'business_unit_manager'
 
     return (
       <div key={node.id} style={{ marginLeft: depth > 0 ? '24px' : 0, marginTop: '10px' }}>
@@ -359,12 +352,6 @@ export default function AdminOrganizationPage() {
           <div style={{ fontSize: '12px', color: 'var(--text-muted, #64748b)' }}>{isAr ? 'مديرو الوحدات (BUM)' : 'Business Unit Managers'}</div>
           <div style={{ fontSize: '22px', fontWeight: 700, marginTop: '4px' }}>
             {users.filter((u) => u.role === 'business_unit_manager' && u.status === 'active').length}
-          </div>
-        </div>
-        <div style={{ padding: '14px 16px', borderRadius: '10px', border: '1px solid var(--border-subtle)', background: 'var(--card-bg)', color: 'var(--card-text)' }}>
-          <div style={{ fontSize: '12px', color: 'var(--text-muted, #64748b)' }}>{isAr ? 'مديرو الخط الأول (FLM)' : 'First Line Managers'}</div>
-          <div style={{ fontSize: '22px', fontWeight: 700, marginTop: '4px' }}>
-            {users.filter((u) => u.role === 'first_line_manager' && u.status === 'active').length}
           </div>
         </div>
         <div style={{ padding: '14px 16px', borderRadius: '10px', border: '1px solid var(--border-subtle)', background: 'var(--card-bg)', color: 'var(--card-text)' }}>

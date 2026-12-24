@@ -62,6 +62,10 @@ class DailyReportResponse(BaseModel):
     id: str
     rep_id: str
     rep_name: Optional[str] = None
+    rep_role: Optional[str] = None
+    manager_id: Optional[str] = None
+    manager_name: Optional[str] = None
+    can_approve: bool = False
     report_date: date
     status: str
     version: int = 1
@@ -141,3 +145,36 @@ class DailyReportSummaryResponse(BaseModel):
     leave_days_count: int = 0
     missing_reports_count: int
     missing_reports: list[MissingReportItem] = Field(default_factory=list)
+
+
+class DailyReportActivityItem(BaseModel):
+    id: str
+    visit_code: str
+    hcp_id: str
+    hcp_name: Optional[str] = None
+    hcp_name_ar: Optional[str] = None
+    hco_name: Optional[str] = None
+    visit_type: str  # "planned" | "unplanned"
+    status: str
+    outcome: Optional[str] = None
+    reaction: Optional[str] = None
+    notes: Optional[str] = None
+    next_visit_date: Optional[datetime] = None
+    not_visited_reason: Optional[str] = None
+    activity_time: Optional[datetime] = None
+    samples_quantity: float = 0.0
+
+
+class DailyReportActivitySummary(BaseModel):
+    total_actual_visits: int
+    planned_completed: int
+    unplanned_completed: int
+    not_visited_count: int
+    follow_ups_count: int
+
+
+class DailyReportDetailsResponse(BaseModel):
+    report: DailyReportResponse
+    activities: list[DailyReportActivityItem] = Field(default_factory=list)
+    summary: DailyReportActivitySummary
+    history: list[DailyReportHistoryItem] = Field(default_factory=list)

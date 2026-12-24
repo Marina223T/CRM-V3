@@ -17,8 +17,8 @@ from app.models.user_permission import (
     UserPermission,
 )
 
-MANAGER_SHARED_ROLE_KEY = "manager_shared"
-MANAGER_ROLES = ("business_unit_manager", "first_line_manager")
+MANAGER_SHARED_ROLE_KEY = "business_unit_manager"
+MANAGER_ROLES = ("business_unit_manager",)
 
 
 def get_scoped_user_ids(
@@ -32,33 +32,14 @@ def get_scoped_user_ids(
         return None
     if user.role == "rep":
         return {user.id}
-    if user.role == "marketing_manager":
-        return {user.id}
-
-    if user.role == "first_line_manager":
-        stmt = select(User.id).where(User.manager_id == user.id)
-        if not include_inactive:
-            stmt = stmt.where(User.is_active.is_(True), User.deactivated_at.is_(None))
-        sub_ids = set(db.execute(stmt).scalars().all())
-        return {user.id} | sub_ids
 
     if user.role == "business_unit_manager":
-        # Direct subordinates (FLMs and direct Reps)
-        direct_stmt = select(User.id, User.role).where(User.manager_id == user.id)
+        # Direct subordinate Reps under BUM
+        direct_stmt = select(User.id).where(User.manager_id == user.id)
         if not include_inactive:
             direct_stmt = direct_stmt.where(User.is_active.is_(True), User.deactivated_at.is_(None))
-        direct_rows = db.execute(direct_stmt).all()
-        direct_ids = {r.id for r in direct_rows}
-        flm_ids = [r.id for r in direct_rows if r.role == "first_line_manager"]
-
-        indirect_ids: set[uuid.UUID] = set()
-        if flm_ids:
-            rep_stmt = select(User.id).where(User.manager_id.in_(flm_ids))
-            if not include_inactive:
-                rep_stmt = rep_stmt.where(User.is_active.is_(True), User.deactivated_at.is_(None))
-            indirect_ids = set(db.execute(rep_stmt).scalars().all())
-
-        return {user.id} | direct_ids | indirect_ids
+        direct_ids = set(db.execute(direct_stmt).scalars().all())
+        return {user.id} | direct_ids
 
     return {user.id}
 
@@ -74,32 +55,13 @@ def get_scoped_rep_ids(
         return None
     if user.role == "rep":
         return {user.id}
-    if user.role == "marketing_manager":
-        return set()
 
-    if user.role == "first_line_manager":
+    if user.role == "business_unit_manager":
+        # Direct reps under BUM
         stmt = select(User.id).where(User.manager_id == user.id, User.role == "rep")
         if not include_inactive:
             stmt = stmt.where(User.is_active.is_(True), User.deactivated_at.is_(None))
         return set(db.execute(stmt).scalars().all())
-
-    if user.role == "business_unit_manager":
-        # Direct reps under BUM + reps under BUM's FLMs
-        direct_stmt = select(User.id, User.role).where(User.manager_id == user.id)
-        if not include_inactive:
-            direct_stmt = direct_stmt.where(User.is_active.is_(True), User.deactivated_at.is_(None))
-        direct_rows = db.execute(direct_stmt).all()
-        direct_rep_ids = {r.id for r in direct_rows if r.role == "rep"}
-        flm_ids = [r.id for r in direct_rows if r.role == "first_line_manager"]
-
-        indirect_rep_ids: set[uuid.UUID] = set()
-        if flm_ids:
-            rep_stmt = select(User.id).where(User.manager_id.in_(flm_ids), User.role == "rep")
-            if not include_inactive:
-                rep_stmt = rep_stmt.where(User.is_active.is_(True), User.deactivated_at.is_(None))
-            indirect_rep_ids = set(db.execute(rep_stmt).scalars().all())
-
-        return direct_rep_ids | indirect_rep_ids
 
     return set()
 
@@ -112,30 +74,8 @@ def is_rep_in_scope(db: Session, actor: User, rep_id: uuid.UUID, *, include_inac
     return rep_id in scoped
 
 
-def get_scoped_flm_ids(
-    db: Session,
-    user: User,
-    *,
-    include_inactive: bool = True,
-) -> set[uuid.UUID] | None:
-    """Return FLM user IDs within `user`'s organizational scope, or None for global (admin) access."""
-    if user.role == "admin":
-        return None
-    if user.role == "first_line_manager":
-        return {user.id}
-    if user.role == "business_unit_manager":
-        stmt = select(User.id).where(
-            User.manager_id == user.id,
-            User.role == "first_line_manager",
-        )
-        if not include_inactive:
-            stmt = stmt.where(User.is_active.is_(True), User.deactivated_at.is_(None))
-        return set(db.execute(stmt).scalars().all())
-    return set()
-
-
 def get_role_permission_config(db: Session, role: str) -> RolePermissionConfig | None:
-    """Fetch centralized RolePermissionConfig; FLM & BUM share `manager_shared` when configured."""
+    """Fetch centralized RolePermissionConfig for the given role."""
     if role in MANAGER_ROLES:
         shared = db.execute(
             select(RolePermissionConfig).where(RolePermissionConfig.role_key == MANAGER_SHARED_ROLE_KEY)

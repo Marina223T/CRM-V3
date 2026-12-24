@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import { Button } from '@/ui/design-system/components/Button'
 import { API_BASE } from '@/lib/api/base-url'
+import { createSubmissionKey } from '@/lib/feedback/mutation-feedback'
 import { EmptyState } from '@/ui/design-system/components/EmptyState'
 import { Toast } from '@/ui/design-system/components/Toast'
 import { SellOutToolbar, type SellOutFiltersState } from './components/SellOutToolbar'
@@ -78,6 +79,7 @@ export default function SellOutPage({
 
   // Drawers & Selected report
   const [isEntryDrawerOpen, setIsEntryDrawerOpen] = useState(false)
+  const [entryIdempotencyKey, setEntryIdempotencyKey] = useState<string>(() => createSubmissionKey())
   const [selectedReportId, setSelectedReportId] = useState<string | null>(null)
   const [editingReport, setEditingReport] = useState<WarehouseSellOutReport | null>(null)
   const [toastMessage, setToastMessage] = useState<string | null>(null)
@@ -107,9 +109,7 @@ export default function SellOutPage({
         })
           .then((r) => (r.ok ? r.json() : { items: [] }))
           .catch(() => ({ items: [] })),
-        role !== 'marketing_manager'
-          ? fetchEligibleUsers(role).catch(() => [])
-          : Promise.resolve([]),
+        fetchEligibleUsers(role).catch(() => []),
       ])
       setRealReps(repsRes)
 
@@ -333,7 +333,7 @@ export default function SellOutPage({
       rep_id: role === 'rep' ? undefined : (data.repId && data.repId !== 'self' ? data.repId : undefined),
       sale_date: `${data.reportingMonth}-15`,
       notes: data.notes,
-      idempotency_key: `sellout-${distId}-${data.warehouseId}-${data.reportingMonth}-${Date.now()}`,
+      idempotency_key: entryIdempotencyKey,
       lines: data.items.map((it) => {
         const prod = realProducts.find((p) => p.name === it.productName || p.id === it.productId)
         return {
@@ -345,6 +345,7 @@ export default function SellOutPage({
     }
 
     await sellOutApi.createTransaction(payload)
+    setEntryIdempotencyKey(createSubmissionKey())
     emitDataChanged('sell-out', 'dashboard', 'reports')
     showToast(t('sellOut.toast.saved'))
     setIsEntryDrawerOpen(false)

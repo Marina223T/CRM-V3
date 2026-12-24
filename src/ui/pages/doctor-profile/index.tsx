@@ -120,7 +120,7 @@ export default function DoctorProfilePage({
     allCustomers[0]
 
   const isHco = customer?.clientCategory === 'hco' || customer?.type === 'pharmacy'
-  const canViewFinancials = role !== 'marketing_manager'
+  const canViewFinancials = true
   const activeCustomerId = customer?.id
 
   const { data: hcoInvoicesRes, loading: hcoInvoicesLoading } = useLiveResource(

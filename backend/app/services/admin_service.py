@@ -38,7 +38,7 @@ def _validate_manager_hierarchy(
     employee_id: uuid.UUID | None = None,
 ) -> None:
     if manager_id is None:
-        if employee_role in ("admin", "marketing_manager"):
+        if employee_role == "admin":
             return
         # Nullable manager is allowed for pending/unassigned positions
         return
@@ -65,9 +65,7 @@ def _validate_manager_hierarchy(
     # Valid reporting lines according to Navigen hierarchy rules:
     # admin: no manager (NULL)
     # business_unit_manager: reports to admin
-    # first_line_manager: reports to BUM or admin (explicit exception)
-    # marketing_manager: reports directly to admin
-    # rep: reports to FLM or admin (explicit exception)
+    # rep: reports to BUM or admin (explicit exception)
     if employee_role == "admin":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -79,23 +77,11 @@ def _validate_manager_hierarchy(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="A Business Unit Manager must report directly to an Administrator.",
             )
-    elif employee_role == "marketing_manager":
-        if manager.role != "admin":
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="A Marketing Manager must report directly to an Administrator.",
-            )
-    elif employee_role == "first_line_manager":
+    elif employee_role == "rep":
         if manager.role not in ("business_unit_manager", "admin"):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="A First Line Manager must report to a Business Unit Manager or an Administrator.",
-            )
-    elif employee_role == "rep":
-        if manager.role not in ("first_line_manager", "business_unit_manager", "admin"):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="A Medical Representative must report to a First Line Manager, Business Unit Manager, or Administrator.",
+                detail="A Medical Representative must report to a Business Unit Manager or an Administrator.",
             )
 
     # Circular hierarchy detection if employee exists
@@ -1188,11 +1174,14 @@ def get_reporting_hierarchy(db: Session, admin_user: User) -> list[dict]:
         for u in users
     }
 
+    primary_admin_id = next((u.id for u in users if u.role == "admin"), None)
     roots = []
     for u in users:
         node = user_map[u.id]
         if u.manager_id and u.manager_id in user_map:
             user_map[u.manager_id]["subordinates"].append(node)
+        elif u.role != "admin" and primary_admin_id is not None:
+            user_map[primary_admin_id]["subordinates"].append(node)
         else:
             roots.append(node)
 
@@ -1224,9 +1213,8 @@ def get_permission_definitions(admin_user: User) -> dict:
 
 
 ROLE_CONFIG_METADATA = [
-    ("manager_shared", "FLM & BUM (Shared Manager Permissions)", "first_line_manager"),
+    ("business_unit_manager", "Business Unit Manager (BUM)", "business_unit_manager"),
     ("rep", "Medical Representative (Rep)", "rep"),
-    ("marketing_manager", "Marketing Manager", "marketing_manager"),
 ]
 
 
@@ -1330,8 +1318,8 @@ def update_role_permission_config(
     cfg.updated_by_id = admin_user.id
     db.flush()
 
-    # Sync shared manager permission changes to existing FLM and BUM UserPermission records
-    target_roles = ["business_unit_manager", "first_line_manager"] if role_key == "manager_shared" else [base_role]
+    # Sync permission changes to existing UserPermission records for the configured role
+    target_roles = [base_role]
     target_user_ids = list(db.execute(select(User.id).where(User.role.in_(target_roles))).scalars().all())
     if target_user_ids:
         perms = db.execute(select(UserPermission).where(UserPermission.user_id.in_(target_user_ids))).scalars().all()

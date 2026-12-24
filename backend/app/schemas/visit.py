@@ -6,7 +6,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 from decimal import Decimal
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -74,6 +74,11 @@ class VisitNotVisitedRequest(BaseModel):
 class VisitRescheduleRequest(BaseModel):
     new_planned_date: datetime
     reason: str = Field(..., min_length=1, max_length=1000)
+
+
+class JointVisitRespondRequest(BaseModel):
+    decision: Literal["Accepted", "Rejected"]
+    note: Optional[str] = Field(None, max_length=1000)
 
 
 class VisitProductResponse(BaseModel):

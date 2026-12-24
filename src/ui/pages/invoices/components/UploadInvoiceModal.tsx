@@ -66,7 +66,7 @@ export function UploadInvoiceModal({
 }: UploadInvoiceModalProps) {
   const { t, lang } = useT()
   const { user } = useAuth()
-  const isManagerRole = ['admin', 'business_unit_manager', 'first_line_manager'].includes(role)
+  const isManagerRole = ['admin', 'business_unit_manager'].includes(role)
   const isAuthorized = isManagerRole || role === 'rep'
   const [dbCustomers, setDbCustomers] = useState<Array<CustomerCandidate & { type?: string }>>([])
   const [dbEmployees, setDbEmployees] = useState<EmployeeCandidate[]>([])
@@ -157,6 +157,7 @@ export function UploadInvoiceModal({
   const [selectedCustomerId, setSelectedCustomerId] = useState('')
   const [selectedWarehouseId, setSelectedWarehouseId] = useState('')
   const [sourceWarehouses, setSourceWarehouses] = useState<WarehouseItem[]>([])
+  const [warehouseLoadError, setWarehouseLoadError] = useState<string | null>(null)
   const [sourceWarehouseId, setSourceWarehouseId] = useState('')
   const [selectedHcoId, setSelectedHcoId] = useState('')
   const [customerName, setCustomerName] = useState('')
@@ -251,10 +252,30 @@ export function UploadInvoiceModal({
 
   useEffect(() => {
     if (!isOpen) return
-    warehouseClient
-      .list({ activeOnly: true, pageSize: 200 })
-      .then((res) => setSourceWarehouses(res.items || []))
-      .catch(() => setSourceWarehouses([]))
+    let cancelled = false
+    void (async () => {
+      try {
+        setWarehouseLoadError(null)
+        const allItems: WarehouseItem[] = []
+        let page = 1
+        let totalPages = 1
+        do {
+          const res = await warehouseClient.list({ activeOnly: true, page, pageSize: 100 })
+          allItems.push(...(res.items || []))
+          totalPages = res.total_pages || 1
+          page += 1
+        } while (page <= totalPages)
+        if (!cancelled) setSourceWarehouses(allItems)
+      } catch (err) {
+        if (!cancelled) {
+          setSourceWarehouses([])
+          setWarehouseLoadError(err instanceof Error ? err.message : 'Failed to load warehouses.')
+        }
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
   }, [isOpen])
 
   if (!isOpen) return null
@@ -1383,13 +1404,17 @@ export function UploadInvoiceModal({
                           </option>
                         ))}
                       </select>
-                      {sourceWarehouses.length === 0 && (
+                      {warehouseLoadError ? (
+                        <div style={{ fontSize: '12px', color: '#b91c1c', marginTop: '4px' }}>
+                          {warehouseLoadError}
+                        </div>
+                      ) : sourceWarehouses.length === 0 ? (
                         <div style={{ fontSize: '12px', color: '#b91c1c', marginTop: '4px' }}>
                           {lang === 'ar'
                             ? 'لا توجد مخازن صرف نشطة مصرح بها لحسابك.'
                             : 'No active authorized source warehouse is available for your account.'}
                         </div>
-                      )}
+                      ) : null}
                     </div>
 
                     {/* 2. شركة التوريد (Fixed Navigen Pharm) */}

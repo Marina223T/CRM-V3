@@ -81,6 +81,7 @@ export default function WarehousesPage({
         assignedRepName_ar: w.manager_name || 'غير محدد',
         assignedRepId: w.manager_id || undefined,
         status: (w.status === 'active' ? 'Active' : w.status === 'inactive' ? 'Inactive' : w.status === 'near_capacity' ? 'Near Capacity' : 'Maintenance') as any,
+        warehouseType: w.warehouse_type === 'external_distributor_hub' ? 'external_distributor_hub' : 'internal',
         capacityUnits: w.capacity_units || 10000,
         currentStockUnits: Number(w.total_units_stored || 0),
         temperatureType: (w.temperature_type as any) || 'Ambient (15-25°C)',
@@ -165,6 +166,7 @@ export default function WarehousesPage({
         name: data.name,
         name_ar: data.name_ar,
         status: data.status.toLowerCase().replace(' ', '_'),
+        warehouse_type: data.warehouseType || 'internal',
         area: data.area,
         area_ar: data.area_ar,
         governorate: data.governorate,
@@ -454,6 +456,9 @@ export default function WarehousesPage({
                       <span style={{ fontSize: '12.5px', color: 'var(--heading-text)' }}>
                         {wh.temperatureType}
                       </span>
+                      <span style={{ display: 'block', fontSize: '11px', color: 'var(--muted-text)' }}>
+                        {wh.warehouseType === 'external_distributor_hub' ? 'External Distributor Hub' : 'Internal'}
+                      </span>
                     </td>
                     <td style={{ minWidth: '170px' }}>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
@@ -589,6 +594,10 @@ export default function WarehousesPage({
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--muted-text)' }}>
                     <Thermometer size={14} />
                     <span>{wh.temperatureType}</span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--muted-text)' }}>
+                    <Boxes size={14} />
+                    <span>{wh.warehouseType === 'external_distributor_hub' ? 'External Distributor Hub' : 'Internal'}</span>
                   </div>
                 </div>
 

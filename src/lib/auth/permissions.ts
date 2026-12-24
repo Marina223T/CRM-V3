@@ -3,14 +3,11 @@ import type { User, UserPermissions, UserRole } from './types'
 export const ALL_STANDARD_PAGES = [
   'Dashboard',
   'Clients',
-  'Invoices',
   'Stock',
-  'Sell-in',
   'Sell-out',
   'Distribution Overview',
   'Invoices & Sell-in',
   'Warehouses',
-  'Performance Analytics',
   'Cash In',
   'Returns',
   'Targets',
@@ -19,7 +16,6 @@ export const ALL_STANDARD_PAGES = [
   'Daily Report',
   'Budgets',
   'Reports',
-  'Export logs',
 ]
 
 export const ALL_ADMIN_PAGES = [
@@ -38,43 +34,20 @@ export const ALL_PAGES = [...ALL_STANDARD_PAGES, ...ALL_ADMIN_PAGES]
 
 export const ROLE_ALLOWED_PAGES: Record<UserRole, string[]> = {
   admin: [...ALL_PAGES, 'Home'],
-  first_line_manager: [
-    'Dashboard',
-    'Home',
-    'Clients',
-    'Visits',
-    'Visit plan',
-    'Daily Report',
-    'Sell-out',
-    'Performance Analytics',
-    'Targets',
-    'Budgets',
-    'Reports',
-    'Export logs',
-    'Territories',
-  ],
   business_unit_manager: [
     'Dashboard',
     'Home',
     'Clients',
     'Stock',
+    'Warehouses',
     'Visits',
     'Visit plan',
     'Daily Report',
     'Sell-out',
-    'Performance Analytics',
     'Targets',
     'Budgets',
     'Reports',
-    'Export logs',
     'Territories',
-  ],
-  marketing_manager: [
-    'Dashboard',
-    'Home',
-    'Reports',
-    'Products & Batches',
-    'Performance Analytics',
   ],
   rep: [
     'Dashboard',
@@ -85,11 +58,8 @@ export const ROLE_ALLOWED_PAGES: Record<UserRole, string[]> = {
     'Daily Report',
     'Sell-out',
     'Targets',
-    'Performance Analytics',
     'Reports',
     'Stock',
-    'Invoices',
-    'Sell-in',
     'Distribution Overview',
     'Invoices & Sell-in',
     'Warehouses',
@@ -111,7 +81,7 @@ export function getDefaultPermissions(role: UserRole): UserPermissions {
     }
   }
 
-  if (role === 'first_line_manager' || role === 'business_unit_manager') {
+  if (role === 'business_unit_manager') {
     return {
       pages: [...ROLE_ALLOWED_PAGES[role]],
       canEditPrices: false,
@@ -119,17 +89,6 @@ export function getDefaultPermissions(role: UserRole): UserPermissions {
       canExport: true,
       canDeleteData: false,
       canTransferDoctor: true,
-    }
-  }
-
-  if (role === 'marketing_manager') {
-    return {
-      pages: [...ROLE_ALLOWED_PAGES.marketing_manager],
-      canEditPrices: false,
-      canApproveInvoices: false,
-      canExport: true,
-      canDeleteData: false,
-      canTransferDoctor: false,
     }
   }
 

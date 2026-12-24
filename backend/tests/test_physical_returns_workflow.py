@@ -164,7 +164,7 @@ def test_physical_returns_full_lifecycle_quarantine_inspection_and_admin_credit(
     try:
         admin = _get_or_create_user(db, "admin")
         rep = _get_or_create_user(db, "rep")
-        flm = _get_or_create_user(db, "first_line_manager")
+        flm = _get_or_create_user(db, "business_unit_manager")
 
         inv, inv_line, prod, batch, other_batch, wh = _seed_data(db, rep)
         client = TestClient(app)
@@ -281,7 +281,7 @@ def test_physical_returns_full_lifecycle_quarantine_inspection_and_admin_credit(
         assert Decimal(str(bal.quarantine_quantity)) == Decimal("4.0000")
         assert Decimal(str(bal.damaged_quantity)) == Decimal("0.0000")
 
-        # 5. Non-admin cannot inspect (403); Admin inspects: 2 saleable, 1 quarantine, 1 damaged
+        # 5. Non-admin cannot inspect (403); Admin inspects: 3 saleable, 1 damaged
         app.dependency_overrides[get_current_user] = lambda: _auth(flm)
         unauth_insp = client.post(
             f"/api/v1/returns/{ret['id']}/inspect",
@@ -289,8 +289,7 @@ def test_physical_returns_full_lifecycle_quarantine_inspection_and_admin_credit(
                 "lines": [
                     {
                         "receipt_line_id": rcpt_line_id,
-                        "saleable_quantity": "2",
-                        "quarantine_quantity": "1",
+                        "saleable_quantity": "3",
                         "damaged_quantity": "1",
                     }
                 ]
@@ -305,10 +304,9 @@ def test_physical_returns_full_lifecycle_quarantine_inspection_and_admin_credit(
                 "lines": [
                     {
                         "receipt_line_id": rcpt_line_id,
-                        "saleable_quantity": "2",
-                        "quarantine_quantity": "1",
+                        "saleable_quantity": "3",
                         "damaged_quantity": "1",
-                        "inspection_notes": "2 good, 1 hold, 1 crushed",
+                        "inspection_notes": "3 good, 1 crushed",
                     }
                 ]
             },
@@ -325,8 +323,8 @@ def test_physical_returns_full_lifecycle_quarantine_inspection_and_admin_credit(
             )
             .first()
         )
-        assert Decimal(str(bal_after.quantity)) == Decimal("2.0000")
-        assert Decimal(str(bal_after.quarantine_quantity)) == Decimal("1.0000")
+        assert Decimal(str(bal_after.quantity)) == Decimal("3.0000")
+        assert Decimal(str(bal_after.quarantine_quantity)) == Decimal("0.0000")
         assert Decimal(str(bal_after.damaged_quantity)) == Decimal("1.0000")
 
         # 6. Non-admin cannot approve financial credit (403)
@@ -366,16 +364,16 @@ def test_physical_returns_full_lifecycle_quarantine_inspection_and_admin_credit(
         assert "RETURN_INSPECTED" in actions
         assert "RETURN_CREDIT_APPROVED" in actions
 
-        # Ledger reconciliation for this warehouse must show 0 discrepancies across all 3 buckets (saleable=2, quarantine=1, damaged=1)
+        # Ledger reconciliation for this warehouse must show 0 discrepancies (saleable=3, quarantine=0, damaged=1)
         rec_res = client.get("/api/v1/inventory/reconciliation", params={"warehouse_id": str(wh.id)})
         assert rec_res.status_code == 200, rec_res.text
         rec_data = rec_res.json()
         assert rec_data["discrepancies_count"] == 0, rec_data
         assert len(rec_data["items"]) >= 1
         item0 = next(it for it in rec_data["items"] if it["batch_id"] == str(batch.id))
-        assert Decimal(str(item0["materialized_balance"])) == Decimal("2.0000")
-        assert Decimal(str(item0["quarantine_materialized"])) == Decimal("1.0000")
-        assert Decimal(str(item0["quarantine_ledger"])) == Decimal("1.0000")
+        assert Decimal(str(item0["materialized_balance"])) == Decimal("3.0000")
+        assert Decimal(str(item0["quarantine_materialized"])) == Decimal("0.0000")
+        assert Decimal(str(item0["quarantine_ledger"])) == Decimal("0.0000")
         assert Decimal(str(item0["damaged_materialized"])) == Decimal("1.0000")
         assert Decimal(str(item0["damaged_ledger"])) == Decimal("1.0000")
 
@@ -468,7 +466,6 @@ def test_approve_credit_atomic_rollback_and_retry_idempotency(monkeypatch):
                     {
                         "receipt_line_id": receipt_line_id,
                         "saleable_quantity": "3",
-                        "quarantine_quantity": "0",
                         "damaged_quantity": "0",
                     }
                 ],
@@ -564,8 +561,8 @@ def test_inspection_disposition_totals_switching_and_repeat_apply():
 
         # Totals below (4) or above (10) received quantity (5) must be rejected
         for bad_split in (
-            {"saleable_quantity": "0", "quarantine_quantity": "5", "damaged_quantity": "5"},
-            {"saleable_quantity": "0", "quarantine_quantity": "2", "damaged_quantity": "2"},
+            {"saleable_quantity": "5", "damaged_quantity": "5"},
+            {"saleable_quantity": "2", "damaged_quantity": "2"},
         ):
             bad_res = client.post(
                 f"/api/v1/returns/{ret['id']}/inspect",
@@ -581,7 +578,6 @@ def test_inspection_disposition_totals_switching_and_repeat_apply():
                     {
                         "receipt_line_id": rcpt_line_id,
                         "saleable_quantity": "0",
-                        "quarantine_quantity": "0",
                         "damaged_quantity": "5",
                         "inspection_notes": "Crushed cartons",
                     }
@@ -624,7 +620,6 @@ def test_inspection_disposition_totals_switching_and_repeat_apply():
                     {
                         "receipt_line_id": rcpt_line_id,
                         "saleable_quantity": "0",
-                        "quarantine_quantity": "0",
                         "damaged_quantity": "5",
                         "inspection_notes": "Crushed cartons",
                     }
@@ -634,27 +629,7 @@ def test_inspection_disposition_totals_switching_and_repeat_apply():
         assert repeat_res.status_code == 200
         assert db.query(StockMovement).filter(StockMovement.reference_number == rcpt_num).count() == mv_count_after_dmg
 
-        # 3. Switch to All Quarantine = 5, then All Saleable = 5 (no duplication)
-        quar_res = client.post(
-            f"/api/v1/returns/{ret['id']}/inspect",
-            json={
-                "lines": [
-                    {
-                        "receipt_line_id": rcpt_line_id,
-                        "saleable_quantity": "0",
-                        "quarantine_quantity": "5",
-                        "damaged_quantity": "0",
-                    }
-                ]
-            },
-        )
-        assert quar_res.status_code == 200
-        assert quar_res.json()["inspection_status"] == "in_quarantine"
-        assert quar_res.json()["status"] == "received"
-        assert quar_res.json()["receipts"][0]["lines"][0]["inspection_status"] == "quarantine"
-        assert Decimal(str(quar_res.json()["lines"][0]["quarantine_quantity"])) == Decimal("5.0000")
-        assert Decimal(str(quar_res.json()["lines"][0]["damaged_quantity"])) == Decimal("0.0000")
-
+        # 3. Switch to All Saleable = 5 (no duplication)
         sale_res = client.post(
             f"/api/v1/returns/{ret['id']}/inspect",
             json={
@@ -662,7 +637,6 @@ def test_inspection_disposition_totals_switching_and_repeat_apply():
                     {
                         "receipt_line_id": rcpt_line_id,
                         "saleable_quantity": "5",
-                        "quarantine_quantity": "0",
                         "damaged_quantity": "0",
                     }
                 ]

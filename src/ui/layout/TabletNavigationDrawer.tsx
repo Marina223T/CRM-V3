@@ -88,7 +88,6 @@ export function TabletNavigationDrawer({
 
   const adminItems = [
     { label: 'Reports', activeKey: 'Reports', icon: BarChart2 },
-    { label: 'Export logs', activeKey: 'Export logs', icon: FileText },
     { label: 'Admin', activeKey: 'Admin', icon: Shield },
     { label: 'Organization Management', activeKey: 'Organization Management', icon: GitBranch },
     { label: 'Users', activeKey: 'Users', icon: Users },

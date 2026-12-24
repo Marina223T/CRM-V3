@@ -61,7 +61,7 @@ def _assert_can_manage_user(db: Session, actor: User, target_user_id: uuid.UUID)
         raise HTTPException(status_code=404, detail="Employee not found.")
     if actor.role == "admin":
         return target
-    if actor.role in ("first_line_manager", "business_unit_manager"):
+    if actor.role == "business_unit_manager":
         if is_rep_in_scope(db, actor, target_user_id, include_inactive=True):
             return target
         raise HTTPException(status_code=403, detail="Employee is outside your management scope.")
@@ -71,7 +71,7 @@ def _assert_can_manage_user(db: Session, actor: User, target_user_id: uuid.UUID)
 def _visible_user_ids(db: Session, actor: User) -> set[uuid.UUID]:
     if actor.role == "admin":
         return set(db.execute(select(User.id).where(User.role == "rep", User.is_active.is_(True))).scalars().all())
-    if actor.role in ("first_line_manager", "business_unit_manager"):
+    if actor.role == "business_unit_manager":
         return get_scoped_rep_ids(db, actor, include_inactive=False)
     return {actor.id}
 
@@ -96,7 +96,7 @@ def create_leave(db: Session, payload: EmployeeLeaveCreate, actor: User) -> Empl
         initial_status = "pending"
         decided_by_id = None
         decided_at = None
-    elif actor.role in ("admin", "first_line_manager", "business_unit_manager"):
+    elif actor.role in ("admin", "business_unit_manager"):
         target = _assert_can_manage_user(db, actor, target_user_id)
         initial_status = "approved"
         decided_by_id = actor.id
@@ -171,7 +171,7 @@ def list_leaves(
     if actor.role == "admin":
         if user_id:
             q = q.where(EmployeeLeave.user_id == user_id)
-    elif actor.role in ("first_line_manager", "business_unit_manager"):
+    elif actor.role == "business_unit_manager":
         scoped = get_scoped_rep_ids(db, actor, include_inactive=True) | {actor.id}
         if user_id:
             if user_id not in scoped:
@@ -235,7 +235,7 @@ def decide_leave(
 ) -> EmployeeLeave:
     if decision not in ("approved", "rejected"):
         raise HTTPException(status_code=400, detail="Invalid leave decision.")
-    if actor.role not in ("admin", "first_line_manager", "business_unit_manager"):
+    if actor.role not in ("admin", "business_unit_manager"):
         raise HTTPException(status_code=403, detail="Only administrators or managers can approve or reject leave requests.")
 
     leave = db.execute(select(EmployeeLeave).where(EmployeeLeave.id == leave_id).with_for_update()).scalar_one_or_none()

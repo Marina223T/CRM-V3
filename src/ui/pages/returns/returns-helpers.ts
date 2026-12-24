@@ -15,7 +15,7 @@ export const ELIGIBLE_INVOICE_STATUSES = [
 export function canCreateCreditNoteRole(role?: string): boolean {
   if (!role) return false
   const normalized = role.trim().toLowerCase()
-  return normalized !== 'rep' && normalized !== 'marketing_manager'
+  return normalized !== 'rep'
 }
 
 export function isAdminRole(role?: string): boolean {
@@ -222,6 +222,8 @@ export function filterCreditNotes(
     return (
       cn.credit_note_number.toLowerCase().includes(q) ||
       (cn.invoice_number || '').toLowerCase().includes(q) ||
+      (cn.customer_name || '').toLowerCase().includes(q) ||
+      (cn.hco_name || '').toLowerCase().includes(q) ||
       (cn.distributor_name || '').toLowerCase().includes(q) ||
       cn.reason.toLowerCase().includes(q)
     )
@@ -257,7 +259,6 @@ export function getExpiredReturnsCardState(params: {
 
 export interface InspectionDispositionDraft {
   saleable: string
-  quarantine: string
   damaged: string
   notes: string
 }
@@ -270,13 +271,11 @@ export function formatDispositionQty(value: string | number | null | undefined):
 
 export function getInitialDispositionDraft(line: {
   saleable_quantity?: string | number | null
-  quarantine_quantity?: string | number | null
   damaged_quantity?: string | number | null
   inspection_notes?: string | null
 }): InspectionDispositionDraft {
   return {
     saleable: formatDispositionQty(line.saleable_quantity),
-    quarantine: formatDispositionQty(line.quarantine_quantity),
     damaged: formatDispositionQty(line.damaged_quantity),
     notes: line.inspection_notes || '',
   }
@@ -284,13 +283,12 @@ export function getInitialDispositionDraft(line: {
 
 export function applyDispositionPreset(
   receivedQty: string | number,
-  target: 'saleable' | 'quarantine' | 'damaged',
+  target: 'saleable' | 'damaged',
   notes = ''
 ): InspectionDispositionDraft {
   const qtyStr = formatDispositionQty(receivedQty)
   return {
     saleable: target === 'saleable' ? qtyStr : '0',
-    quarantine: target === 'quarantine' ? qtyStr : '0',
     damaged: target === 'damaged' ? qtyStr : '0',
     notes,
   }
@@ -302,10 +300,9 @@ export function validateDispositionDraft(
 ): { valid: boolean; total: number; expected: number; error: string | null } {
   const expected = Number(Number(receivedQty || 0).toFixed(4))
   const s = draft.saleable.trim() === '' ? 0 : Number(draft.saleable)
-  const q = draft.quarantine.trim() === '' ? 0 : Number(draft.quarantine)
   const d = draft.damaged.trim() === '' ? 0 : Number(draft.damaged)
 
-  if (!Number.isFinite(s) || !Number.isFinite(q) || !Number.isFinite(d) || s < 0 || q < 0 || d < 0) {
+  if (!Number.isFinite(s) || !Number.isFinite(d) || s < 0 || d < 0) {
     return {
       valid: false,
       total: 0,
@@ -314,7 +311,7 @@ export function validateDispositionDraft(
     }
   }
 
-  const total = Number((s + q + d).toFixed(4))
+  const total = Number((s + d).toFixed(4))
   if (Math.abs(total - expected) > 1e-4) {
     return {
       valid: false,

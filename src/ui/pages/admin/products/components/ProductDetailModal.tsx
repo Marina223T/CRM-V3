@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import {
   Package,
   Edit3,
@@ -9,6 +9,9 @@ import {
   AlertCircle,
   RefreshCw,
   Layers,
+  Search,
+  Plus,
+  ChevronDown,
 } from 'lucide-react'
 import { StandardModal } from '@/ui/design-system/components/Modal'
 import { Button } from '@/ui/design-system/components/Button'
@@ -70,6 +73,34 @@ export function ProductDetailModal({
   const { lang } = useT()
   const [mode, setMode] = useState<'view' | 'edit' | 'create'>(initialMode)
   const [detail, setDetail] = useState<ProductDetailItem | null>(null)
+  const [addedCategories, setAddedCategories] = useState<ProductCategoryItem[]>([])
+  const [categoryOpen, setCategoryOpen] = useState(false)
+  const [categorySearch, setCategorySearch] = useState('')
+  const [creatingCategory, setCreatingCategory] = useState(false)
+  const categoryBoxRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!categoryOpen) return
+    const handlePointerDown = (e: MouseEvent) => {
+      if (categoryBoxRef.current && !categoryBoxRef.current.contains(e.target as Node)) {
+        setCategoryOpen(false)
+      }
+    }
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCategoryOpen(false)
+    }
+    document.addEventListener('mousedown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [categoryOpen])
+
+  const localCategories = [
+    ...categories,
+    ...addedCategories.filter((a) => !categories.some((c) => c.id === a.id)),
+  ]
   const [balances, setBalances] = useState<StockBalanceItem[]>([])
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -113,6 +144,8 @@ export function ProductDetailModal({
       setFieldErrors({})
       setSubmitError(null)
       setConfirmArchive(false)
+      setCategoryOpen(false)
+      setCategorySearch('')
       if (initialMode === 'create') {
         setDetail(null)
         setBalances([])
@@ -426,21 +459,180 @@ export function ProductDetailModal({
                 {fieldErrors.name_ar && <FieldError message={fieldErrors.name_ar} />}
               </div>
 
-              <div>
+              <div ref={categoryBoxRef} style={{ position: 'relative' }}>
                 <label style={labelStyle}>{lang === 'ar' ? 'الفئة' : 'Category'}</label>
-                <select
-                  value={form.category_id}
-                  onChange={(e) => setForm({ ...form, category_id: e.target.value })}
+                <button
+                  type="button"
                   disabled={submitting || (mode === 'edit' && !isAdmin)}
-                  style={inputStyle}
+                  onClick={() => {
+                    setCategoryOpen((prev) => !prev)
+                    setCategorySearch('')
+                  }}
+                  style={{
+                    ...inputStyle,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    textAlign: 'left',
+                    cursor: submitting || (mode === 'edit' && !isAdmin) ? 'not-allowed' : 'pointer',
+                  }}
                 >
-                  <option value="">{lang === 'ar' ? '— بدون فئة —' : '— Uncategorized —'}</option>
-                  {categories.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {lang === 'ar' && c.name_ar ? c.name_ar : c.name}
-                    </option>
-                  ))}
-                </select>
+                  <span style={{ color: form.category_id ? 'var(--heading-text)' : 'var(--muted-text)' }}>
+                    {(() => {
+                      const sel = localCategories.find((c) => c.id === form.category_id)
+                      if (!sel) return lang === 'ar' ? '— بدون فئة —' : '— Select or add category —'
+                      return lang === 'ar' && sel.name_ar ? sel.name_ar : sel.name
+                    })()}
+                  </span>
+                  <ChevronDown size={14} style={{ color: 'var(--muted-text)', flexShrink: 0 }} />
+                </button>
+
+                {categoryOpen && !(submitting || (mode === 'edit' && !isAdmin)) && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      top: '100%',
+                      left: 0,
+                      right: 0,
+                      marginTop: '6px',
+                      background: 'var(--surface, #ffffff)',
+                      border: '1px solid var(--border-soft, #cbd5e1)',
+                      borderRadius: '12px',
+                      boxShadow: '0 10px 25px rgba(15, 23, 42, 0.12)',
+                      padding: '8px',
+                      zIndex: 50,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '6px',
+                    }}
+                  >
+                    <div ref={categoryBoxRef} style={{ position: 'relative' }}>
+                      <Search
+                        size={14}
+                        style={{
+                          position: 'absolute',
+                          top: '50%',
+                          insetInlineStart: '10px',
+                          transform: 'translateY(-50%)',
+                          color: 'var(--muted-text, #94a3b8)',
+                        }}
+                      />
+                      <input
+                        type="text"
+                        autoFocus
+                        value={categorySearch}
+                        onChange={(e) => setCategorySearch(e.target.value)}
+                        placeholder={lang === 'ar' ? 'ابحث أو أضف فئة...' : 'Search or add category...'}
+                        style={{
+                          ...inputStyle,
+                          paddingInlineStart: '32px',
+                          height: '36px',
+                          fontSize: '13px',
+                        }}
+                      />
+                    </div>
+
+                    <div style={{ maxHeight: '160px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setForm({ ...form, category_id: '' })
+                          setCategoryOpen(false)
+                        }}
+                        style={{
+                          textAlign: 'left',
+                          padding: '7px 10px',
+                          borderRadius: '8px',
+                          border: 'none',
+                          background: !form.category_id ? 'rgba(37, 99, 235, 0.08)' : 'transparent',
+                          color: 'var(--muted-text)',
+                          fontSize: '12.5px',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {lang === 'ar' ? '— بدون فئة —' : '— Uncategorized —'}
+                      </button>
+
+                      {localCategories
+                        .filter((c) => {
+                          const q = categorySearch.trim().toLowerCase()
+                          if (!q) return true
+                          return c.name.toLowerCase().includes(q) || (c.name_ar || '').toLowerCase().includes(q)
+                        })
+                        .map((c) => (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() => {
+                              setForm({ ...form, category_id: c.id })
+                              setCategoryOpen(false)
+                            }}
+                            style={{
+                              textAlign: 'left',
+                              padding: '7px 10px',
+                              borderRadius: '8px',
+                              border: 'none',
+                              background: form.category_id === c.id ? 'rgba(37, 99, 235, 0.1)' : 'transparent',
+                              color: 'var(--heading-text)',
+                              fontWeight: form.category_id === c.id ? 600 : 400,
+                              fontSize: '13px',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {lang === 'ar' && c.name_ar ? c.name_ar : c.name}
+                          </button>
+                        ))}
+                    </div>
+
+                    {isAdmin &&
+                      categorySearch.trim().length > 0 &&
+                      !localCategories.some(
+                        (c) => c.name.trim().toLowerCase() === categorySearch.trim().toLowerCase(),
+                      ) && (
+                        <button
+                          type="button"
+                          disabled={creatingCategory}
+                          onClick={async () => {
+                            const newName = categorySearch.trim()
+                            if (!newName || creatingCategory) return
+                            setCreatingCategory(true)
+                            try {
+                              const created = await productService.createCategory({ name: newName })
+                              setAddedCategories((prev) => [...prev, created])
+                              setForm({ ...form, category_id: created.id })
+                              setCategoryOpen(false)
+                              setCategorySearch('')
+                            } catch (err: any) {
+                              setSubmitError(err?.message || 'Failed to create category')
+                            } finally {
+                              setCreatingCategory(false)
+                            }
+                          }}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            width: '100%',
+                            padding: '8px 10px',
+                            borderRadius: '8px',
+                            border: '1.5px dashed #3b82f6',
+                            background: 'rgba(59, 130, 246, 0.04)',
+                            color: '#2563eb',
+                            fontWeight: 600,
+                            fontSize: '13px',
+                            cursor: creatingCategory ? 'wait' : 'pointer',
+                          }}
+                        >
+                          <Plus size={14} />
+                          <span>
+                            {creatingCategory
+                              ? (lang === 'ar' ? 'جاري الإضافة...' : 'Adding...')
+                              : `+ Add "${categorySearch.trim()}"`}
+                          </span>
+                        </button>
+                      )}
+                  </div>
+                )}
               </div>
 
               <div>

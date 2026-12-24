@@ -94,6 +94,7 @@ export interface DistributorSalesAgg {
 export interface InvoicedSalesItem {
   invoice_id: string
   invoice_number: string
+  rep_id?: string | null
   issue_date: string
   counterparty_name: string
   counterparty_type: string

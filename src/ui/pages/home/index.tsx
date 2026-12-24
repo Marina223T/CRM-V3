@@ -2,9 +2,7 @@ import { useAuth } from '@/lib/auth'
 
 import { AdminDashboard } from './components/AdminDashboard'
 import { BUMDashboard } from './components/BUMDashboard'
-import { FLMDashboard } from './components/FLMDashboard'
 import { RepDashboard } from './components/RepDashboard'
-import { MarketingDashboard } from './components/MarketingDashboard'
 
 export interface HomePageProps {
   onAction: (s: string) => void
@@ -42,38 +40,10 @@ export default function HomePage({
     )
   }
 
-  if (role === 'first_line_manager') {
-    return (
-      <section className="content" style={{ paddingBottom: '60px' }}>
-        <FLMDashboard
-          user={user}
-          onAction={onAction}
-          onOpen={onOpen}
-          onNavigateWithFilter={onNavigateWithFilter}
-          setActive={setActive}
-        />
-      </section>
-    )
-  }
-
   if (role === 'rep') {
     return (
       <section className="content" style={{ paddingBottom: '60px' }}>
         <RepDashboard
-          user={user}
-          onAction={onAction}
-          onOpen={onOpen}
-          onNavigateWithFilter={onNavigateWithFilter}
-          setActive={setActive}
-        />
-      </section>
-    )
-  }
-
-  if (role === 'marketing_manager') {
-    return (
-      <section className="content" style={{ paddingBottom: '60px' }}>
-        <MarketingDashboard
           user={user}
           onAction={onAction}
           onOpen={onOpen}

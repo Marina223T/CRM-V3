@@ -6,7 +6,7 @@ import { StandardModal } from '@/ui/design-system/components/Modal'
 import { Button } from '@/ui/design-system/components/Button'
 import { StatusPill } from '@/ui/design-system/components/StatusPill'
 import { formatDate } from '@/lib/format'
-import { showErrorToast, showSuccessToast } from '@/lib/feedback/mutation-feedback'
+import { createSubmissionKey, showErrorToast, showSuccessToast } from '@/lib/feedback/mutation-feedback'
 import { warehouseClient, type WarehouseItem } from '@/lib/inventory/inventory-service'
 import { returnApi, type ReturnRequestRecord } from '@/lib/returns/return-service'
 import {
@@ -50,6 +50,7 @@ export function PhysicalReturnDetailModal({
 
   // Rejection reason
   const [rejectReason, setRejectReason] = useState('')
+  const [receiveIdempotencyKey, setReceiveIdempotencyKey] = useState<string>(() => createSubmissionKey())
 
   const isAdmin = isAdminRole(role)
 
@@ -133,13 +134,14 @@ export function PhysicalReturnDetailModal({
     try {
       const updated = await returnApi.receiveGoods(ret.id, {
         warehouse_id: recvWarehouseId,
-        idempotency_key: `rrcpt-${ret.id}-${Date.now()}`,
+        idempotency_key: receiveIdempotencyKey,
         lines,
       })
+      setReceiveIdempotencyKey(createSubmissionKey())
       setRet(updated)
       syncSplitsFromReturn(updated)
       setRecvQtys({})
-      showSuccessToast('Goods received into warehouse quarantine.')
+      showSuccessToast('Returned goods received (pending inspection).')
       onUpdated()
     } catch (err: any) {
       const msg = err?.message || 'Failed to receive return goods.'
@@ -155,7 +157,6 @@ export function PhysicalReturnDetailModal({
     rlFallback: {
       received_quantity: string
       saleable_quantity: string
-      quarantine_quantity: string
       damaged_quantity: string
       inspection_notes?: string | null
     }
@@ -176,7 +177,6 @@ export function PhysicalReturnDetailModal({
           {
             receipt_line_id: receiptLineId,
             saleable_quantity: Number(entry.saleable || 0),
-            quarantine_quantity: Number(entry.quarantine || 0),
             damaged_quantity: Number(entry.damaged || 0),
             inspection_notes: entry.notes.trim() || undefined,
           },
@@ -357,7 +357,6 @@ export function PhysicalReturnDetailModal({
                       <th className="prd-num">Requested</th>
                       <th className="prd-num">Received</th>
                       <th className="prd-num">Saleable</th>
-                      <th className="prd-num">Quarantine</th>
                       <th className="prd-num">Damaged</th>
                     </tr>
                   </thead>
@@ -380,7 +379,6 @@ export function PhysicalReturnDetailModal({
                           {Number(l.received_quantity).toFixed(2)} {l.base_unit}
                         </td>
                         <td data-col="saleable" className="prd-num prd-qty-saleable">{Number(l.saleable_quantity).toFixed(2)}</td>
-                        <td data-col="quarantine" className="prd-num prd-qty-quarantine">{Number(l.quarantine_quantity).toFixed(2)}</td>
                         <td data-col="damaged" className="prd-num prd-qty-damaged">{Number(l.damaged_quantity).toFixed(2)}</td>
                       </tr>
                     ))}
@@ -398,7 +396,7 @@ export function PhysicalReturnDetailModal({
                       <PackageCheck size={16} /> Warehouse Physical Receiving
                     </h3>
                     <p className="prd-section-subtitle">
-                      Receiving places returned goods into warehouse quarantine until quality inspection completes.
+                      Receiving records physically returned goods as pending inspection until quality disposition completes.
                     </p>
                   </div>
                   <div style={{ minWidth: '220px' }}>
@@ -476,7 +474,7 @@ export function PhysicalReturnDetailModal({
                 <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                   <Button type="button" onClick={handleReceive} disabled={busy}>
                     <PackageCheck size={14} />
-                    Receive into Quarantine
+                    Receive Returned Goods
                   </Button>
                 </div>
               </section>
@@ -491,7 +489,7 @@ export function PhysicalReturnDetailModal({
                       <ShieldAlert size={16} /> Quality Inspection &amp; Stock Disposition
                     </h3>
                     <p className="prd-section-subtitle">
-                      Classify each received line across Saleable, Quarantine, and Damaged. The total must equal the received quantity.
+                      Classify each received line as Saleable or Damaged. The total must equal the received quantity.
                     </p>
                   </div>
                 </div>
@@ -538,19 +536,6 @@ export function PhysicalReturnDetailModal({
                               onClick={() =>
                                 setInspSplits((p) => ({
                                   ...p,
-                                  [rl.id]: applyDispositionPreset(rl.received_quantity, 'quarantine', split.notes),
-                                }))
-                              }
-                            >
-                              All Quarantine
-                            </button>
-                            <button
-                              type="button"
-                              className="prd-preset-btn"
-                              disabled={busy}
-                              onClick={() =>
-                                setInspSplits((p) => ({
-                                  ...p,
                                   [rl.id]: applyDispositionPreset(rl.received_quantity, 'damaged', split.notes),
                                 }))
                               }
@@ -580,30 +565,6 @@ export function PhysicalReturnDetailModal({
                               value={split.saleable}
                               onChange={(e) =>
                                 setInspSplits((p) => ({ ...p, [rl.id]: { ...split, saleable: e.target.value } }))
-                              }
-                              className="prd-control prd-control--num"
-                            />
-                          </div>
-
-                          <div>
-                            <label
-                              htmlFor={`prd-quarantine-${rl.id}`}
-                              className="prd-field-label"
-                              style={{ color: 'var(--amber-text, #d97706)' }}
-                            >
-                              Quarantine Qty
-                            </label>
-                            <input
-                              id={`prd-quarantine-${rl.id}`}
-                              type="number"
-                              min="0"
-                              max={Number(rl.received_quantity)}
-                              step="any"
-                              disabled={busy}
-                              aria-label="Quarantine quantity"
-                              value={split.quarantine}
-                              onChange={(e) =>
-                                setInspSplits((p) => ({ ...p, [rl.id]: { ...split, quarantine: e.target.value } }))
                               }
                               className="prd-control prd-control--num"
                             />

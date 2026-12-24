@@ -50,14 +50,14 @@ test('Export Logs UI & Client Service', async (t) => {
     assert.match(pageSrc, />Format</)
   })
 
-  await t.test('Export logs nav entry is accessible to admin, BUM, and FLM, and absent for rep and marketing_manager', () => {
-    assert.equal(canAccessPage('Export logs', 'admin'), true)
-    assert.equal(canAccessPage('Export logs', 'business_unit_manager'), true)
-    assert.equal(canAccessPage('Export logs', 'first_line_manager'), true)
+  await t.test('Export logs nav entry and Admin card are removed from the UI', () => {
+    assert.equal(canAccessPage('Export logs', 'business_unit_manager'), false)
     assert.equal(canAccessPage('Export logs', 'rep'), false)
-    assert.equal(canAccessPage('Export logs', 'marketing_manager'), false)
 
     const sidebarSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/layout/Sidebar.tsx'), 'utf8')
-    assert.match(sidebarSrc, /label:\s*'Export logs',\s*activeKey:\s*'Export logs'/)
+    assert.doesNotMatch(sidebarSrc, /activeKey:\s*'Export logs'/)
+
+    const adminMockSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/pages/admin/mock-data.ts'), 'utf8')
+    assert.doesNotMatch(adminMockSrc, /key:\s*'export-logs'/)
   })
 })

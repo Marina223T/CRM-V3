@@ -70,13 +70,12 @@ def _accessible_rep_ids(db: Session, current_user: User) -> Optional[List[uuid.U
     if current_user.role == "rep":
         return [current_user.id]
 
-    if current_user.role in ("first_line_manager", "business_unit_manager"):
+    if current_user.role == "business_unit_manager":
         from app.services.org_scope import get_scoped_rep_ids
 
         scoped = get_scoped_rep_ids(db, current_user, include_inactive=True) or set()
         return list(scoped | {current_user.id})
 
-    # Marketing Manager: access active reps in their region
     q = db.query(User.id).filter(
         User.role == "rep",
         User.is_active.is_(True),
@@ -359,6 +358,48 @@ class DistributorService:
                 "created_at": w.created_at,
                 "updated_at": w.updated_at,
             })
+
+        # Include active External Distributor Hubs from company Warehouse registry when listing all hubs
+        if distributor_id is None and (is_active is None or is_active is True):
+            from app.models.warehouse import Warehouse as CompanyWarehouse
+            ext_q = db.query(CompanyWarehouse).filter(
+                CompanyWarehouse.warehouse_type == "external_distributor_hub",
+                CompanyWarehouse.is_active == True,  # noqa: E712
+                CompanyWarehouse.status == "active",
+            )
+            if search:
+                s = f"%{search.strip()}%"
+                ext_q = ext_q.filter(
+                    or_(
+                        CompanyWarehouse.name.ilike(s),
+                        CompanyWarehouse.name_ar.ilike(s),
+                        CompanyWarehouse.code.ilike(s),
+                        CompanyWarehouse.governorate.ilike(s),
+                    )
+                )
+            existing_ids = {r["id"] for r in results}
+            default_dist = db.query(Distributor).filter(Distributor.is_active == True).order_by(Distributor.created_at.asc()).first()  # noqa: E712
+            for cw in ext_q.order_by(CompanyWarehouse.name.asc()).all():
+                if cw.id in existing_ids:
+                    continue
+                results.append({
+                    "id": cw.id,
+                    "distributor_id": default_dist.id if default_dist else uuid.UUID(int=0),
+                    "distributor_name": default_dist.name if default_dist else "External Hub",
+                    "code": cw.code,
+                    "name": cw.name,
+                    "name_ar": cw.name_ar,
+                    "address": cw.address,
+                    "address_ar": cw.address_ar,
+                    "governorate": cw.governorate,
+                    "governorate_ar": cw.governorate_ar,
+                    "territory_id": None,
+                    "is_active": cw.is_active,
+                    "created_at": cw.created_at,
+                    "updated_at": cw.updated_at,
+                })
+                total += 1
+
         return results, total
 
     @staticmethod
@@ -552,12 +593,35 @@ class SellOutService:
         if not dist.is_active:
             raise HTTPException(status_code=400, detail=f"Distributor '{dist.name}' is inactive.")
 
-        # Validate External Warehouse
+        # Validate External Warehouse (either DistributorWarehouse or active Warehouse with warehouse_type='external_distributor_hub')
         wh = db.query(DistributorWarehouse).filter(
             DistributorWarehouse.id == payload.distributor_warehouse_id
         ).first()
         if not wh:
-            raise HTTPException(status_code=404, detail="Distributor warehouse not found.")
+            from app.models.warehouse import Warehouse as CompanyWarehouse
+            cw = db.query(CompanyWarehouse).filter(
+                CompanyWarehouse.id == payload.distributor_warehouse_id,
+                CompanyWarehouse.warehouse_type == "external_distributor_hub",
+            ).first()
+            if cw:
+                if not cw.is_active or cw.status != "active":
+                    raise HTTPException(status_code=400, detail=f"Distributor warehouse '{cw.name}' is inactive.")
+                wh = DistributorWarehouse(
+                    id=cw.id,
+                    distributor_id=dist.id,
+                    code=cw.code,
+                    name=cw.name,
+                    name_ar=cw.name_ar,
+                    address=cw.address,
+                    address_ar=cw.address_ar,
+                    governorate=cw.governorate,
+                    governorate_ar=cw.governorate_ar,
+                    is_active=True,
+                )
+                db.add(wh)
+                db.flush()
+            else:
+                raise HTTPException(status_code=404, detail="Distributor warehouse not found.")
         if not wh.is_active:
             raise HTTPException(status_code=400, detail=f"Distributor warehouse '{wh.name}' is inactive.")
         if wh.distributor_id != dist.id:

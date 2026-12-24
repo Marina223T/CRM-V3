@@ -2,7 +2,7 @@ import uuid
 from datetime import date, datetime
 from decimal import Decimal
 from typing import List, Literal, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 # ─── Order Lines ──────────────────────────────────────────────────────────────
@@ -36,8 +36,10 @@ class SellInOrderLineResponse(BaseModel):
 # ─── Orders ───────────────────────────────────────────────────────────────────
 
 class SellInOrderCreate(BaseModel):
-    distributor_id: uuid.UUID
-    distributor_warehouse_id: uuid.UUID
+    distributor_id: Optional[uuid.UUID] = None
+    distributor_warehouse_id: Optional[uuid.UUID] = None
+    hco_id: Optional[uuid.UUID] = None
+    source_warehouse_id: Optional[uuid.UUID] = None
     rep_id: Optional[uuid.UUID] = None
     territory_id: Optional[uuid.UUID] = None
     order_date: Optional[date] = None
@@ -47,6 +49,12 @@ class SellInOrderCreate(BaseModel):
     notes: Optional[str] = None
     idempotency_key: Optional[str] = None
     lines: List[SellInOrderLineCreate] = Field(..., min_length=1)
+
+    @model_validator(mode="after")
+    def _validate_customer_present(self) -> "SellInOrderCreate":
+        if not self.distributor_id and not self.hco_id:
+            raise ValueError("Either distributor_id or hco_id (customer account) is required.")
+        return self
 
 
 class SellInOrderApproveRequest(BaseModel):
@@ -64,11 +72,17 @@ class SellInOrderCancelRequest(BaseModel):
 class SellInOrderResponse(BaseModel):
     id: uuid.UUID
     order_code: str
-    distributor_id: uuid.UUID
+    distributor_id: Optional[uuid.UUID] = None
     distributor_name: Optional[str] = None
     distributor_name_ar: Optional[str] = None
-    distributor_warehouse_id: uuid.UUID
+    distributor_warehouse_id: Optional[uuid.UUID] = None
     distributor_warehouse_name: Optional[str] = None
+    hco_id: Optional[uuid.UUID] = None
+    hco_name: Optional[str] = None
+    hco_name_ar: Optional[str] = None
+    customer_name: Optional[str] = None
+    source_warehouse_id: Optional[uuid.UUID] = None
+    source_warehouse_name: Optional[str] = None
     created_by_id: uuid.UUID
     created_by_name: Optional[str] = None
     rep_id: Optional[uuid.UUID] = None
@@ -146,7 +160,7 @@ class SellInDispatchResponse(BaseModel):
     order_code: Optional[str] = None
     source_warehouse_id: uuid.UUID
     source_warehouse_name: Optional[str] = None
-    destination_distributor_warehouse_id: uuid.UUID
+    destination_distributor_warehouse_id: Optional[uuid.UUID] = None
     destination_distributor_warehouse_name: Optional[str] = None
     distributor_name: Optional[str] = None
     dispatched_by_id: uuid.UUID
@@ -190,6 +204,10 @@ class SellInSummaryKPIs(BaseModel):
     fulfilled_count: int
     cancelled_count: int
     total_revenue_egp: Decimal
+    issued_invoices_count: int = 0
+    issued_invoices_value_egp: Decimal = Decimal("0.00")
+    outstanding_receivables_egp: Decimal = Decimal("0.00")
+    cash_collected_egp: Decimal = Decimal("0.00")
     total_units_ordered: Decimal
     total_units_dispatched: Decimal
     total_units_delivered: Decimal

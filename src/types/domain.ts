@@ -231,6 +231,7 @@ export interface Warehouse {
   assignedRepName_ar?: string
   assignedRepId?: string
   status: 'Active' | 'Near Capacity' | 'Maintenance' | 'Inactive'
+  warehouseType?: 'internal' | 'external_distributor_hub'
   capacityUnits: number
   currentStockUnits: number
   temperatureType: 'Ambient (15-25°C)' | 'Cold Chain (2-8°C)' | 'Dual Zone'

@@ -87,7 +87,6 @@ class TestModelArchitecture(unittest.TestCase):
         """Verify role defaults remain intact while Admin has full override authority."""
         self.assertFalse(DEFAULT_ROLE_PERMISSIONS["business_unit_manager"]["can_approve_invoices"])
         self.assertFalse(DEFAULT_ROLE_PERMISSIONS["first_line_manager"]["can_approve_invoices"])
-        self.assertFalse(DEFAULT_ROLE_PERMISSIONS["marketing_manager"]["can_approve_invoices"])
         self.assertFalse(DEFAULT_ROLE_PERMISSIONS["rep"]["can_approve_invoices"])
         self.assertTrue(DEFAULT_ROLE_PERMISSIONS["admin"]["can_approve_invoices"])
 

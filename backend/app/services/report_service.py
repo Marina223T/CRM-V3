@@ -105,7 +105,7 @@ def _resolve_authorized_rep_ids(
     if role == "rep":
         return [current_user.id]
 
-    if role in ("first_line_manager", "business_unit_manager"):
+    if role == "business_unit_manager":
         from app.services.org_scope import get_scoped_rep_ids
 
         sub_ids = list(get_scoped_rep_ids(db, current_user, include_inactive=True) or set())
@@ -115,23 +115,12 @@ def _resolve_authorized_rep_ids(
             return [filter_rep_id]
         return sub_ids
 
-    if role == "marketing_manager":
-        # Marketing managers do not own reps
-        return None
-
     return []
 
 
 def _assert_report_access(current_user: User, report_name: str) -> None:
-    """Enforce report-level RBAC (e.g. financial reports restricted to admin/managers; marketing_manager scoped)."""
-    if current_user.role == "marketing_manager":
-        allowed = ("sales_distribution", "inventory")
-        if report_name not in allowed:
-            raise HTTPException(
-                status_code=403,
-                detail=f"Marketing Manager is not authorized to access '{report_name}' report.",
-            )
-    if report_name == "financial" and current_user.role not in ("admin", "business_unit_manager", "first_line_manager"):
+    """Enforce report-level RBAC (e.g. financial reports restricted to admin/managers)."""
+    if report_name == "financial" and current_user.role not in ("admin", "business_unit_manager"):
         raise HTTPException(
             status_code=403,
             detail="Field representatives are not authorized to access financial reports.",
@@ -383,6 +372,7 @@ def get_sales_distribution_report(
             InvoicedSalesItem(
                 invoice_id=inv.id,
                 invoice_number=inv.invoice_number,
+                rep_id=inv.employee_id or (inv.order.rep_id if inv.order else None),
                 issue_date=inv.issue_date,
                 counterparty_name=cp_name or "Customer",
                 counterparty_type=cp_type,
@@ -393,6 +383,41 @@ def get_sales_distribution_report(
                 is_order_linked=inv.order_id is not None,
             )
         )
+
+    # Authoritative product-level Sell-in & Sell-out aggregation (based on issued InvoiceLines + SellOutLines)
+    inv_prod_map: Dict[uuid.UUID, Dict[str, Any]] = {}
+    for inv, inv_line, _cp_name, cat_prod_name in inv_rows:
+        pid = inv_line.product_id or uuid.UUID(int=0)
+        pname = cat_prod_name or inv_line.product_name or "Unmapped Product"
+        qty = Decimal(str(inv_line.invoiced_quantity or 0)) - Decimal(str(inv_line.credited_quantity or 0))
+        net_line = Decimal(str(inv_line.line_total or 0)) - Decimal(str(inv_line.credited_amount or 0))
+        if pid not in inv_prod_map:
+            inv_prod_map[pid] = {
+                "product_id": pid,
+                "product_name": pname,
+                "delivered_qty": Decimal("0"),
+                "delivered_value_egp": Decimal("0"),
+                "sell_out_net_qty": Decimal("0"),
+            }
+        inv_prod_map[pid]["delivered_qty"] += qty
+        inv_prod_map[pid]["delivered_value_egp"] += net_line
+
+    for pid, ttype, qty in so_rows:
+        val = Decimal(str(qty))
+        if pid in inv_prod_map:
+            if ttype == "sale":
+                inv_prod_map[pid]["sell_out_net_qty"] += val
+            elif ttype == "return":
+                inv_prod_map[pid]["sell_out_net_qty"] -= val
+        elif pid in prod_map:
+            if pid not in inv_prod_map:
+                inv_prod_map[pid] = {
+                    "product_id": pid,
+                    "product_name": prod_map[pid]["product_name"],
+                    "delivered_qty": Decimal("0"),
+                    "delivered_value_egp": Decimal("0"),
+                    "sell_out_net_qty": prod_map[pid]["sell_out_net_qty"],
+                }
 
     kpis = SalesDistributionKPIs(
         total_ordered_amount_egp=total_ordered_amount,
@@ -410,7 +435,7 @@ def get_sales_distribution_report(
     return SalesDistributionReportResponse(
         kpis=kpis,
         items=items,
-        by_product=[ProductSalesAgg(**p) for p in prod_map.values()],
+        by_product=[ProductSalesAgg(**p) for p in inv_prod_map.values()],
         by_distributor=[DistributorSalesAgg(**d) for d in dist_map.values()],
         invoiced_total_egp=invoiced_total_egp,
         invoiced_qty=invoiced_qty,
@@ -669,7 +694,7 @@ def get_inventory_report(
 ) -> InventoryReportResponse:
     _assert_report_access(current_user, "inventory")
 
-    is_global = current_user.role in ("admin", "marketing_manager")
+    is_global = current_user.role == "admin"
     is_bum = current_user.role == "business_unit_manager"
     is_rep = current_user.role == "rep"
     scoped_reps = _resolve_authorized_rep_ids(db, current_user, params.rep_id)
@@ -725,7 +750,7 @@ def get_inventory_report(
             )
         )
 
-    # 1. Main Warehouse level (Admin / Marketing Manager only, unless filtering by rep_id)
+    # 1. Main Warehouse level (Admin only, unless filtering by rep_id)
     if is_global and not params.rep_id:
         q = (
             select(
@@ -750,7 +775,7 @@ def get_inventory_report(
         for r in db.execute(q).all():
             _append_balance("warehouse", r.warehouse_name, r.warehouse_name, r.product_name, r.batch_number, r.expiry_date, r.quantity, r.base_unit)
 
-    # 2. BUM level (Admin / Marketing Manager see all BUMs; BUM sees only own balance)
+    # 2. BUM level (Admin sees all BUMs; BUM sees only own balance)
     if (is_global or is_bum) and not params.warehouse_id and not params.rep_id:
         bq = (
             select(
@@ -764,7 +789,7 @@ def get_inventory_report(
             .select_from(BumStockBalance)
             .join(User, User.id == BumStockBalance.bum_id)
             .join(Product, Product.id == BumStockBalance.product_id)
-            .join(Batch, Batch.id == BumStockBalance.batch_id)
+            .outerjoin(Batch, Batch.id == BumStockBalance.batch_id)
         )
         if is_bum:
             bq = bq.where(BumStockBalance.bum_id == current_user.id)
@@ -774,7 +799,7 @@ def get_inventory_report(
         for r in db.execute(bq).all():
             _append_balance("bum", r.bum_name, f"BUM: {r.bum_name}", r.product_name, r.batch_number, r.expiry_date, r.quantity, r.base_unit)
 
-    # 3. Rep level (Admin / Marketing Manager see all reps unless rep_id filtered; BUM/FLM see scoped reps; Rep sees own)
+    # 3. Rep level (Admin sees all reps unless rep_id filtered; BUM/FLM see scoped reps; Rep sees own)
     if not params.warehouse_id:
         if scoped_reps is None or len(scoped_reps) > 0:
             rq = (
@@ -789,7 +814,7 @@ def get_inventory_report(
                 .select_from(RepStockBalance)
                 .join(User, User.id == RepStockBalance.rep_id)
                 .join(Product, Product.id == RepStockBalance.product_id)
-                .join(Batch, Batch.id == RepStockBalance.batch_id)
+                .outerjoin(Batch, Batch.id == RepStockBalance.batch_id)
             )
             if scoped_reps is not None:
                 rq = rq.where(RepStockBalance.rep_id.in_(scoped_reps))
@@ -1118,26 +1143,15 @@ def get_targets_performance_report(
     role = current_user.role
     if role == "rep":
         q = q.where(and_(Target.scope_type == "rep", Target.scope_id == str(current_user.id)))
-    elif role == "first_line_manager":
+    elif role == "business_unit_manager":
         from app.services.org_scope import get_scoped_rep_ids
 
-        sub_ids = [str(r) for r in (get_scoped_rep_ids(db, current_user, include_inactive=True) or set())]
-        conditions = [and_(Target.scope_type == "flm_team", Target.scope_id == str(current_user.id))]
-        if sub_ids:
-            conditions.append(and_(Target.scope_type == "rep", Target.scope_id.in_(sub_ids)))
-        q = q.where(or_(*conditions))
-    elif role == "business_unit_manager":
-        from app.services.org_scope import get_scoped_flm_ids, get_scoped_rep_ids
-
         bu_reps = [str(r) for r in (get_scoped_rep_ids(db, current_user, include_inactive=True) or set())]
-        flm_ids = [str(f) for f in (get_scoped_flm_ids(db, current_user, include_inactive=True) or set())]
         conditions = [
             and_(Target.scope_type == "bum", Target.scope_id == str(current_user.id)),
         ]
         if bu_reps:
             conditions.append(and_(Target.scope_type == "rep", Target.scope_id.in_(bu_reps)))
-        if flm_ids:
-            conditions.append(and_(Target.scope_type == "flm_team", Target.scope_id.in_(flm_ids)))
         if conditions:
             q = q.where(or_(*conditions))
         else:

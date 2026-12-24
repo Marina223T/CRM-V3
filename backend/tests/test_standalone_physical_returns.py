@@ -124,7 +124,6 @@ def test_standalone_eligibility_multi_invoice_allocation_batch_and_permissions()
         flm = _mk_user(db, "first_line_manager", bu=bu, manager_id=bum.id)
         rep = _mk_user(db, "rep", bu=bu, manager_id=flm.id)
         other_rep = _mk_user(db, "rep", bu=f"OTHER-{uuid.uuid4().hex[:4]}")
-        mkt = _mk_user(db, "marketing_manager")
 
         dist1 = Distributor(name=f"SPR Dist1 {uuid.uuid4().hex[:6]}", code=f"SD1-{uuid.uuid4().hex[:6]}", is_active=True)
         dist2 = Distributor(name=f"SPR Dist2 {uuid.uuid4().hex[:6]}", code=f"SD2-{uuid.uuid4().hex[:6]}", is_active=True)
@@ -166,20 +165,6 @@ def test_standalone_eligibility_multi_invoice_allocation_batch_and_permissions()
         db.commit()
 
         client = TestClient(app)
-
-        # Marketing manager cannot list eligible customers or create returns
-        app.dependency_overrides[get_current_user] = lambda: _auth(mkt)
-        assert client.get("/api/v1/returns/eligible-customers").json()["items"] == []
-        mkt_create = client.post(
-            "/api/v1/returns",
-            json={
-                "customer_type": "distributor",
-                "customer_id": str(dist1.id),
-                "reason": "Expired",
-                "lines": [{"product_id": str(p_sold.id), "requested_package_quantity": "1"}],
-            },
-        )
-        assert mkt_create.status_code == 403
 
         # Other rep cannot see dist1's products
         app.dependency_overrides[get_current_user] = lambda: _auth(other_rep)
@@ -476,7 +461,6 @@ def test_multi_invoice_return_scoping_and_all_roles_rbac():
         bum = _mk_user(db, "business_unit_manager", bu="BU-RBAC")
         flm = _mk_user(db, "first_line_manager", manager_id=bum.id)
         rep = _mk_user(db, "rep", manager_id=flm.id, bu="BU-RBAC")
-        mkt = _mk_user(db, "marketing_manager")  # region=None
 
         dist = Distributor(name=f"RBAC Dist {uuid.uuid4().hex[:6]}", code=f"RD-{uuid.uuid4().hex[:6]}", is_active=True)
         hco = HCO(name=f"RBAC Clinic {uuid.uuid4().hex[:6]}", assigned_rep_id=rep.id, is_active=True)
@@ -521,23 +505,6 @@ def test_multi_invoice_return_scoping_and_all_roles_rbac():
             # Non-admin blocked from admin-only endpoints
             assert client.post(f"/api/v1/returns/{ret_id}/approve-credit", json={}).status_code == 403
             assert client.post(f"/api/v1/returns/{ret_id}/reject", json={"rejection_reason": "No"}).status_code == 403
-
-        # Marketing manager explicitly blocked (403) across Returns & Credit Notes endpoints
-        app.dependency_overrides[get_current_user] = lambda: _auth(mkt)
-        assert client.get("/api/v1/returns").status_code == 403
-        assert client.get(f"/api/v1/returns/{ret_id}").status_code == 403
-        assert client.get("/api/v1/returns/summary").status_code == 403
-        assert client.get("/api/v1/returns/expired-count").status_code == 403
-        assert client.get("/api/v1/invoices/credit-notes").status_code == 403
-        assert client.get("/api/v1/invoices/credit-notes/summary").status_code == 403
-        assert client.post(
-            "/api/v1/invoices/credit-notes",
-            json={
-                "invoice_id": str(inv1.id),
-                "reason": "Blocked",
-                "lines": [{"invoice_line_id": str(inv1.lines[0].id), "credited_package_quantity": "1"}],
-            },
-        ).status_code == 403
     finally:
         app.dependency_overrides.clear()
         db.close()

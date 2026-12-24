@@ -13,14 +13,12 @@ export function SellInTable({
   error,
   onRetry,
   onSelect,
-  onCreate,
 }: {
   orders?: SellInOrder[]
   loading?: boolean
   error?: string | null
   onRetry?: () => void
   onSelect: (orderId: string) => void
-  onCreate: () => void
 }) {
   const { t, lang } = useT()
   const [searchQuery, setSearchQuery] = useState('')
@@ -47,22 +45,27 @@ export function SellInTable({
   }
 
   const filteredOrders = searchQuery.trim()
-    ? orders.filter(
-        (order) =>
-          order.order_code.toLowerCase().includes(searchQuery.toLowerCase()) ||
-          (order.distributor_name && order.distributor_name.toLowerCase().includes(searchQuery.toLowerCase())),
-      )
+    ? orders.filter((order) => {
+        const q = searchQuery.toLowerCase()
+        return (
+          order.order_code.toLowerCase().includes(q) ||
+          (order.customer_name && order.customer_name.toLowerCase().includes(q)) ||
+          (order.distributor_name && order.distributor_name.toLowerCase().includes(q)) ||
+          (order.hco_name && order.hco_name.toLowerCase().includes(q))
+        )
+      })
     : orders
 
   if (orders.length === 0) {
     return (
       <div style={{ marginTop: '24px' }}>
-        <EmptyState message={t('salesOrders.emptyOrders')} />
-        <div style={{ display: 'flex', justifyContent: 'center', marginTop: '12px' }}>
-          <Button variant="secondary" onClick={onCreate}>
-            {t('salesOrders.createFirst')}
-          </Button>
-        </div>
+        <EmptyState
+          message={
+            lang === 'ar'
+              ? 'لا توجد أوامر بيع تاريخية. يتم احتساب تقارير Sell-in مباشرة من الفواتير الرسمية المصدرة.'
+              : 'No historical sales orders. Sell-in reporting is calculated directly from officially issued invoices.'
+          }
+        />
       </div>
     )
   }
@@ -88,7 +91,12 @@ export function SellInTable({
       />
       <div className="collection-list">
         {filteredOrders.map((order) => {
-          const distributorName = (lang === 'ar' && order.distributor_name_ar) ? order.distributor_name_ar : (order.distributor_name || 'Distributor')
+          const customerLabel =
+            (lang === 'ar' && (order.distributor_name_ar || order.hco_name_ar)) ||
+            order.customer_name ||
+            order.distributor_name ||
+            order.hco_name ||
+            'Customer'
           const units = order.lines.reduce((sum, item) => sum + Number(item.ordered_package_quantity), 0)
 
           return (
@@ -100,10 +108,11 @@ export function SellInTable({
             >
               <div>
                 <strong>
-                  {order.order_code} · {distributorName}
+                  {order.order_code} · {customerLabel}
                 </strong>
                 <span>
                   {units} {t('salesOrders.units')} · {formatDate(order.order_date, lang)}
+                  {order.source_warehouse_name ? ` · ${order.source_warehouse_name}` : ''}
                   {order.rep_name ? ` · Rep: ${order.rep_name}` : ''}
                 </span>
               </div>

@@ -43,7 +43,7 @@ class Target(Base):
     target_type = Column(String(50), nullable=False)
 
     # Organisational scope level
-    # company | business_unit | territory | flm_team | rep | distributor
+    # company | business_unit | territory | rep | distributor
     scope_type = Column(String(50), nullable=False)
 
     # UUID of the scoped entity (NULL = company-wide)
@@ -120,7 +120,7 @@ class Target(Base):
             name="chk_target_type_valid",
         ),
         CheckConstraint(
-            "scope_type IN ('company','bum','territory','flm_team','rep','distributor')",
+            "scope_type IN ('company','bum','territory','rep','distributor')",
             name="chk_target_scope_type_valid",
         ),
         CheckConstraint(

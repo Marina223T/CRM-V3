@@ -31,9 +31,7 @@ export function MenuSheet({
           ? 'مدير وحدة الأعمال'
           : accountType === 'First Line Manager'
             ? 'مشرف خط أول'
-            : accountType === 'Marketing Manager'
-              ? 'مدير التسويق'
-              : 'مندوب دعاية طبية'
+            : 'مندوب دعاية طبية'
       : accountType
 
   return (

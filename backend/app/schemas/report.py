@@ -19,7 +19,6 @@ class ReportFilterParams(BaseModel):
     start_date: Optional[datetime] = None
     end_date: Optional[datetime] = None
     territory_id: Optional[uuid.UUID] = None
-    flm_id: Optional[uuid.UUID] = None
     rep_id: Optional[uuid.UUID] = None
     distributor_id: Optional[uuid.UUID] = None
     hcp_id: Optional[uuid.UUID] = None
@@ -81,6 +80,7 @@ class DistributorSalesAgg(BaseModel):
 class InvoicedSalesItem(BaseModel):
     invoice_id: uuid.UUID
     invoice_number: str
+    rep_id: Optional[uuid.UUID] = None
     issue_date: date
     counterparty_name: str
     counterparty_type: str

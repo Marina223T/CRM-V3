@@ -43,31 +43,61 @@ import ReportsPage from '@/ui/pages/reports'
 import ProfilePage from '@/ui/pages/profile'
 import { AuthProvider, useAuth, canAccessPage } from '@/lib/auth'
 import { notificationApi } from '@/lib/notifications/notification-service'
+import { visitService, type VisitRecord as ApiVisitRecord } from '@/lib/visits/visit-service'
+import { emitDataChanged } from '@/lib/feedback/mutation-feedback'
 import { useLiveResource } from '@/lib/hooks/use-live-resource'
 import { LanguageProvider, useT } from '@/lib/i18n'
 import { GlobalToastHost } from './design-system/components/GlobalToastHost'
+import { StandardModal } from './design-system/components/Modal'
+import { Button } from './design-system/components/Button'
 import { installGlobalFetchMutationNotifier } from '@/lib/api/live-client'
 
 installGlobalFetchMutationNotifier()
 
 function AppContent() {
   const { user, role, signOut, isLoading } = useAuth()
-  const { t } = useT()
+  const { t, lang } = useT()
   const [pendingOcrDocId, setPendingOcrDocId] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null
     return new URLSearchParams(window.location.search).get('ocrDocId')
   })
   const [active, setActive] = useState(() => {
-    if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('ocrDocId')) {
+    if (typeof window === 'undefined') return 'Home'
+    if (new URLSearchParams(window.location.search).get('ocrDocId')) {
       return 'Invoices & Sell-in'
+    }
+    const hash = window.location.hash
+    if (hash.startsWith('#page=')) {
+      const fromHash = decodeURIComponent(hash.slice('#page='.length))
+      if (fromHash) return fromHash
+    }
+    try {
+      const saved = sessionStorage.getItem('navigen_active_page')
+      if (saved) return saved
+    } catch {
+      // ignore
     }
     return 'Home'
   })
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    try {
+      sessionStorage.setItem('navigen_active_page', active)
+    } catch {
+      // ignore
+    }
+    const targetHash = `#page=${encodeURIComponent(active)}`
+    if (window.location.hash !== targetHash) {
+      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}${targetHash}`)
+    }
+  }, [active])
   const [range, setRange] = useState('Month')
   const [overlay, setOverlay] = useState<string | null>(null)
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null)
   const [selectedStockProduct, setSelectedStockProduct] = useState<string>('')
   const [selectedInvoiceName, setSelectedInvoiceName] = useState<string | null>(null)
+  const [selectedInvoiceId, setSelectedInvoiceId] = useState<string | null>(null)
   const [notice, setNotice] = useState('')
   const [dark, setDark] = useState(false)
   const [profileOpen, setProfileOpen] = useState(false)
@@ -79,11 +109,41 @@ function AppContent() {
       if (!user?.id) return { unread_count: 0 }
       return notificationApi.getUnreadCount().catch(() => ({ unread_count: 0 }))
     },
-    ['dashboard', 'invoices', 'cash-in', 'visit-plans', 'visits', 'stock', 'sell-out', 'budgets', 'targets'],
+    ['dashboard', 'invoices', 'cash-in', 'visit-plans', 'visits', 'stock', 'sell-out', 'budgets', 'targets', 'daily-reports', 'returns', 'samples', 'notifications'],
     [user?.id],
     { enabled: Boolean(user?.id), silentError: true },
   )
   const unreadNotificationsCount = user?.id ? (unreadCountRes?.unread_count ?? 0) : 0
+
+  const { data: pendingInvitesRes, reload: reloadPendingInvites } = useLiveResource(
+    async () => {
+      if (!user?.id) return { items: [] as ApiVisitRecord[], total: 0 }
+      return visitService.fetchPendingJointInvites().catch(() => ({ items: [] as ApiVisitRecord[], total: 0 }))
+    },
+    ['visits', 'notifications'],
+    [user?.id],
+    { enabled: Boolean(user?.id), silentError: true },
+  )
+  const [dismissedInviteIds, setDismissedInviteIds] = useState<string[]>([])
+  const [inviteBusy, setInviteBusy] = useState(false)
+  const activeJointInvite = useMemo(() => {
+    const items = pendingInvitesRes?.items || []
+    return items.find((inv) => !dismissedInviteIds.includes(inv.id)) || null
+  }, [pendingInvitesRes, dismissedInviteIds])
+
+  // Poll unread notifications & pending joint-visit invites every 20s while tab is visible
+  useEffect(() => {
+    if (!user?.id) return
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return
+      notificationApi
+        .getUnreadCount()
+        .then((res) => setUnreadCountRes(res))
+        .catch(() => {})
+      void reloadPendingInvites()
+    }, 20000)
+    return () => clearInterval(timer)
+  }, [user?.id, setUnreadCountRes, reloadPendingInvites])
 
   // Tablet Landscape responsiveness: default to collapsed on screens < 1200px
   useEffect(() => {
@@ -135,18 +195,20 @@ function AppContent() {
   const overlayRef = useRef<string | null>(null)
   overlayRef.current = overlay
 
-  // Push a browser history entry when active page changes
+  // Push a browser history entry when active page changes (preserving search & hash)
   useEffect(() => {
     if (typeof window === 'undefined') return
-    window.history.pushState({ page: active }, '', window.location.pathname)
+    const targetHash = `#page=${encodeURIComponent(active)}`
+    const nextUrl = `${window.location.pathname}${window.location.search}${targetHash}`
+    if (window.location.hash !== targetHash) {
+      window.history.pushState({ page: active }, '', nextUrl)
+    }
   }, [active])
 
   // Browser Back / Alt+Left: delegate to goBack
   useEffect(() => {
     const handler = () => {
       goBack()
-      // Re-push so we always have an entry to pop next time
-      window.history.pushState({ page: active }, '', window.location.pathname)
     }
     window.addEventListener('popstate', handler)
     return () => window.removeEventListener('popstate', handler)
@@ -175,8 +237,9 @@ function AppContent() {
 
   // Opens invoice review; without a name it falls back to the first
   // pending invoice in the store (Home hero entry point).
-  const openInvoiceDetail = (invoiceName?: string | null) => {
+  const openInvoiceDetail = (invoiceName?: string | null, invoiceId?: string | null) => {
     setSelectedInvoiceName(invoiceName ?? null)
+    setSelectedInvoiceId(invoiceId ?? null)
     open('invoice detail')
   }
 
@@ -352,7 +415,7 @@ function AppContent() {
                 initialOcrDocId={pendingOcrDocId}
                 onClearInitialOcrDocId={() => setPendingOcrDocId(null)}
                 onAddInvoice={() => open('upload invoice')}
-                onItemInvoice={(invoice) => openInvoiceDetail(invoice.name)}
+                onItemInvoice={(invoice) => openInvoiceDetail(invoice.name, invoice.id)}
                 invoiceFilter={pageFilter['Invoices']}
                 onClearInvoiceFilter={() => clearPageFilter('Invoices')}
                 role={role}
@@ -430,8 +493,8 @@ function AppContent() {
           )}
           {active === 'Daily Report' && canAccessPage('Daily Report', role, user) && (
             <DailyReportPage
-              onNewVisit={() => setOverlay('visit')}
-              onAddDoctor={() => setOverlay('customer')}
+              onNewVisit={() => open('new visit')}
+              onAddDoctor={() => open('add doctor')}
             />
           )}
           {active === 'Budgets' && canAccessPage('Budgets', role, user) && (
@@ -466,7 +529,6 @@ function AppContent() {
           {active === 'Products & Batches' && canAccessPage('Products & Batches', role, user) && <AdminPage initialSubpage="products" role={role} />}
           {active === 'Territories' && canAccessPage('Territories', role, user) && <AdminPage initialSubpage="territories" role={role} />}
           {active === 'Audit log' && canAccessPage('Audit log', role, user) && <AdminPage initialSubpage="audit-log" />}
-          {active === 'Export logs' && canAccessPage('Export logs', role, user) && <AdminPage initialSubpage="export-logs" />}
           {active === 'Settings' && (canAccessPage('Settings', role, user) ? (
             <AdminPage
               initialSubpage="settings"
@@ -518,11 +580,7 @@ function AppContent() {
             ? t('app.adminAccount')
             : role === 'business_unit_manager'
               ? 'Business Unit Manager'
-              : role === 'first_line_manager'
-                ? 'First Line Manager'
-                : role === 'marketing_manager'
-                  ? 'Marketing Manager'
-                  : t('app.repAccount')
+              : t('app.repAccount')
         }
       />
 
@@ -610,6 +668,7 @@ function AppContent() {
       {/* Invoice Review Detail */}
       {overlay === 'invoice detail' && (
         <InvoiceReviewPage
+          invoiceId={selectedInvoiceId}
           invoiceName={selectedInvoiceName}
           role={role}
           onClose={() => setOverlay(null)}
@@ -652,6 +711,105 @@ function AppContent() {
           navigateTo('Visits')
         }}
       />
+
+      {/* Immediate Double Visit Invite Prompt on system open / live poll */}
+      <StandardModal
+        isOpen={Boolean(activeJointInvite)}
+        onClose={() => {
+          if (activeJointInvite) {
+            setDismissedInviteIds((prev) => [...prev, activeJointInvite.id])
+          }
+        }}
+        title={lang === 'ar' ? 'دعوة زيارة مزدوجة جديدة' : 'New Double Visit Invitation'}
+      >
+        {activeJointInvite && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+            <p style={{ margin: 0, fontSize: '13px', color: 'var(--muted-text)' }}>
+              {lang === 'ar'
+                ? `تمت دعوتك للمشاركة في زيارة مع ${activeJointInvite.hcp_name}`
+                : `You have been invited to join a visit with ${activeJointInvite.hcp_name}`}
+            </p>
+            <div
+              style={{
+                padding: '12px 14px',
+                borderRadius: '10px',
+                background: 'var(--input-bg, #f8fafc)',
+                border: '1px solid var(--border-soft)',
+                fontSize: '13px',
+                lineHeight: 1.6,
+              }}
+            >
+              <div>
+                <strong>{lang === 'ar' ? 'الطبيب / العميل: ' : 'Doctor / HCP: '}</strong>
+                {lang === 'ar' && activeJointInvite.hcp_name_ar ? activeJointInvite.hcp_name_ar : activeJointInvite.hcp_name}
+              </div>
+              <div>
+                <strong>{lang === 'ar' ? 'من المندوب: ' : 'Invited by: '}</strong>
+                {activeJointInvite.rep_name || 'Colleague'}
+              </div>
+              <div>
+                <strong>{lang === 'ar' ? 'التاريخ المجدول: ' : 'Planned Date: '}</strong>
+                {new Date(activeJointInvite.planned_date).toLocaleString(lang === 'ar' ? 'ar-EG' : 'en-US')}
+              </div>
+              {activeJointInvite.purpose && (
+                <div>
+                  <strong>{lang === 'ar' ? 'الغرض: ' : 'Purpose: '}</strong>
+                  {activeJointInvite.purpose}
+                </div>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+              <Button
+                variant="secondary"
+                disabled={inviteBusy}
+                onClick={() => setDismissedInviteIds((prev) => [...prev, activeJointInvite.id])}
+              >
+                {lang === 'ar' ? 'لاحقاً' : 'Later'}
+              </Button>
+              <Button
+                variant="secondary"
+                disabled={inviteBusy}
+                onClick={async () => {
+                  setInviteBusy(true)
+                  try {
+                    await visitService.respondJointVisit(activeJointInvite.id, 'Rejected')
+                    setDismissedInviteIds((prev) => [...prev, activeJointInvite.id])
+                    emitDataChanged('visits', 'notifications', 'dashboard')
+                    action(lang === 'ar' ? 'تم رفض الزيارة المزدوجة' : 'Double Visit rejected')
+                  } catch (err: unknown) {
+                    action(err instanceof Error ? err.message : 'Failed to reject invite')
+                  } finally {
+                    setInviteBusy(false)
+                  }
+                }}
+              >
+                {lang === 'ar' ? 'رفض' : 'Reject'}
+              </Button>
+              <Button
+                variant="primary"
+                disabled={inviteBusy}
+                onClick={async () => {
+                  setInviteBusy(true)
+                  try {
+                    await visitService.respondJointVisit(activeJointInvite.id, 'Accepted')
+                    setDismissedInviteIds((prev) => [...prev, activeJointInvite.id])
+                    emitDataChanged('visits', 'notifications', 'dashboard')
+                    action(lang === 'ar' ? 'تم قبول الزيارة وأضيفت إلى صفحة الزيارات' : 'Double Visit approved and added to your Visits')
+                    navigateTo('Visits')
+                  } catch (err: unknown) {
+                    action(err instanceof Error ? err.message : 'Failed to approve invite')
+                  } finally {
+                    setInviteBusy(false)
+                  }
+                }}
+              >
+                {lang === 'ar' ? 'موافقة وإضافة للزيارات' : 'Approve & Open Visits'}
+              </Button>
+            </div>
+          </div>
+        )}
+      </StandardModal>
     </div>
   )
 }

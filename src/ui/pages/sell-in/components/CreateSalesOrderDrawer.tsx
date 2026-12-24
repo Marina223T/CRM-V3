@@ -7,8 +7,16 @@ import { useAuth } from '@/lib/auth'
 import { useT } from '@/lib/i18n'
 import { formatCurrency } from '@/lib/format'
 import { sellOutApi, type DistributorRecord, type DistributorWarehouseRecord } from '@/lib/sell-out/sell-out-service'
+import { inventoryClient, warehouseClient, type WarehouseItem } from '@/lib/inventory/inventory-service'
 import { API_BASE } from '@/lib/api/base-url'
 import { sellInApi } from '@/lib/sell-in/sell-in-service'
+
+interface HcoCustomerItem {
+  id: string
+  name: string
+  name_ar?: string | null
+  hco_type?: string
+}
 
 interface ProductItem {
   id: string
@@ -52,8 +60,14 @@ export function CreateSalesOrderDrawer({
   const { t, lang } = useT()
   const { user } = useAuth()
 
+  const [sourceWarehouses, setSourceWarehouses] = useState<WarehouseItem[]>([])
+  const [sourceWarehouseId, setSourceWarehouseId] = useState('')
+  const [availableByProduct, setAvailableByProduct] = useState<Record<string, number>>({})
   const [distributors, setDistributors] = useState<DistributorRecord[]>([])
+  const [hcos, setHcos] = useState<HcoCustomerItem[]>([])
+  const [selectedCustomer, setSelectedCustomer] = useState('') // 'dist:<id>' or 'hco:<id>'
   const [distributorId, setDistributorId] = useState('')
+  const [hcoId, setHcoId] = useState('')
   const [warehouses, setWarehouses] = useState<DistributorWarehouseRecord[]>([])
   const [warehouseId, setWarehouseId] = useState('')
   const [products, setProducts] = useState<ProductItem[]>([])
@@ -65,20 +79,51 @@ export function CreateSalesOrderDrawer({
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [submitting, setSubmitting] = useState(false)
   const [loadingInitial, setLoadingInitial] = useState(true)
+  const [loadingStock, setLoadingStock] = useState(false)
+  const [stockError, setStockError] = useState('')
 
   useEffect(() => {
     let mounted = true
     async function loadData() {
       try {
-        const [distRes, prodRes] = await Promise.all([
+        const [whFirstPage, distRes, hcoRes, prodRes] = await Promise.all([
+          warehouseClient.list({ activeOnly: true, page: 1, pageSize: 100 }),
           sellOutApi.listDistributors({ is_active: true, page_size: 100 }),
-          fetch(`${API_BASE}/products?page_size=100`, { credentials: 'include' }).then((r) => r.json()),
+          fetch(`${API_BASE}/crm/hcos?status=active&limit=100`, { credentials: 'include' }).then(async (r) => {
+            if (!r.ok) throw new Error(`Failed to load HCO customers (${r.status})`)
+            return r.json()
+          }),
+          fetch(`${API_BASE}/products?is_active=true&page_size=100`, { credentials: 'include' }).then(async (r) => {
+            if (!r.ok) throw new Error(`Failed to load products (${r.status})`)
+            return r.json()
+          }),
         ])
+        let allWarehouses = whFirstPage?.items || []
+        if ((whFirstPage?.total_pages || 1) > 1) {
+          const restPages = await Promise.all(
+            Array.from({ length: whFirstPage.total_pages - 1 }, (_, i) =>
+              warehouseClient.list({ activeOnly: true, page: i + 2, pageSize: 100 }),
+            ),
+          )
+          for (const p of restPages) {
+            allWarehouses = allWarehouses.concat(p?.items || [])
+          }
+        }
         if (!mounted) return
+        const internalWhs = allWarehouses.filter(
+          (w) => w.warehouse_type !== 'external_distributor_hub' && w.is_active !== false,
+        )
+        setSourceWarehouses(internalWhs)
+        if (internalWhs.length > 0) setSourceWarehouseId(internalWhs[0].id)
         setDistributors(Array.isArray(distRes) ? distRes : (distRes as any)?.items || [])
-        setProducts(prodRes?.items || [])
-      } catch (err) {
-        console.error('Failed to load distributors/products', err)
+        setHcos(Array.isArray(hcoRes) ? hcoRes : hcoRes?.items || [])
+        setProducts(Array.isArray(prodRes) ? prodRes : prodRes?.items || [])
+      } catch (err: any) {
+        if (!mounted) return
+        setErrors((prev) => ({
+          ...prev,
+          general: err?.message || 'Failed to load warehouses, customers, or products from server.',
+        }))
       } finally {
         if (mounted) setLoadingInitial(false)
       }
@@ -90,19 +135,85 @@ export function CreateSalesOrderDrawer({
   }, [])
 
   useEffect(() => {
+    if (!sourceWarehouseId) {
+      setAvailableByProduct({})
+      setStockError('')
+      setLoadingStock(false)
+      return
+    }
+    let mounted = true
+    setLoadingStock(true)
+    setStockError('')
+    async function loadBalances() {
+      try {
+        const firstPage = await inventoryClient.listBalances({
+          warehouseId: sourceWarehouseId,
+          page: 1,
+          pageSize: 100,
+        })
+        let allItems = firstPage?.items || []
+        if ((firstPage?.total_pages || 1) > 1) {
+          const restPages = await Promise.all(
+            Array.from({ length: firstPage.total_pages - 1 }, (_, i) =>
+              inventoryClient.listBalances({
+                warehouseId: sourceWarehouseId,
+                page: i + 2,
+                pageSize: 100,
+              }),
+            ),
+          )
+          for (const p of restPages) {
+            allItems = allItems.concat(p?.items || [])
+          }
+        }
+        if (!mounted) return
+        const map: Record<string, number> = {}
+        for (const item of allItems) {
+          if (item.batch_id) {
+            const avail = Math.max(0, Number(item.quantity || 0) - Number(item.reserved_quantity || 0))
+            map[item.product_id] = (map[item.product_id] || 0) + avail
+          }
+        }
+        setAvailableByProduct(map)
+      } catch (err: any) {
+        if (!mounted) return
+        setAvailableByProduct({})
+        setStockError(err?.message || 'Failed to load stock availability for the selected warehouse.')
+      } finally {
+        if (mounted) setLoadingStock(false)
+      }
+    }
+    loadBalances()
+    return () => {
+      mounted = false
+    }
+  }, [sourceWarehouseId])
+
+  useEffect(() => {
     if (!distributorId) {
       setWarehouses([])
       setWarehouseId('')
       return
     }
     let mounted = true
-    sellOutApi.listDistributorWarehouses(distributorId, { is_active: true }).then((whs: any) => {
-      if (!mounted) return
-      const list = whs?.items || (Array.isArray(whs) ? whs : [])
-      setWarehouses(list)
-      if (list.length > 0) setWarehouseId(list[0].id)
-      else setWarehouseId('')
-    })
+    sellOutApi
+      .listDistributorWarehouses(distributorId, { is_active: true })
+      .then((whs: any) => {
+        if (!mounted) return
+        const list = whs?.items || (Array.isArray(whs) ? whs : [])
+        setWarehouses(list)
+        if (list.length > 0) setWarehouseId(list[0].id)
+        else setWarehouseId('')
+      })
+      .catch((err: any) => {
+        if (!mounted) return
+        setWarehouses([])
+        setWarehouseId('')
+        setErrors((prev) => ({
+          ...prev,
+          warehouse: err?.message || 'Failed to load distributor warehouses.',
+        }))
+      })
     return () => {
       mounted = false
     }
@@ -154,17 +265,43 @@ export function CreateSalesOrderDrawer({
 
   const total = Math.max(0, subtotal - discountAmount)
 
+  const handleCustomerChange = (val: string) => {
+    setSelectedCustomer(val)
+    if (val.startsWith('dist:')) {
+      setDistributorId(val.slice(5))
+      setHcoId('')
+    } else if (val.startsWith('hco:')) {
+      setHcoId(val.slice(4))
+      setDistributorId('')
+      setWarehouses([])
+      setWarehouseId('')
+    } else {
+      setDistributorId('')
+      setHcoId('')
+      setWarehouses([])
+      setWarehouseId('')
+    }
+  }
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     const errs: Record<string, string> = {}
 
-    if (!distributorId) errs.distributor = 'Distributor is required.'
-    if (!warehouseId) errs.warehouse = 'Distributor delivery warehouse is required.'
+    if (!sourceWarehouseId) errs.sourceWarehouse = 'Navigen source warehouse is required.'
+    else if (loadingStock) errs.sourceWarehouse = 'Stock availability is still loading. Please wait.'
+    else if (stockError) errs.sourceWarehouse = stockError
+    if (!distributorId && !hcoId) errs.customer = 'Customer / account is required.'
 
     lines.forEach((line, idx) => {
       if (!line.productId) errs[`line_${idx}_product`] = 'Product is required.'
-      if (!line.quantity || Number(line.quantity) <= 0) {
+      const qtyNum = Number(line.quantity)
+      if (!line.quantity || qtyNum <= 0) {
         errs[`line_${idx}_qty`] = 'Valid positive quantity required.'
+      } else if (sourceWarehouseId && line.productId) {
+        const avail = availableByProduct[line.productId] ?? 0
+        if (qtyNum > avail) {
+          errs[`line_${idx}_qty`] = `Insufficient stock in selected warehouse (available: ${avail}).`
+        }
       }
     })
 
@@ -177,8 +314,10 @@ export function CreateSalesOrderDrawer({
     setErrors({})
     try {
       await sellInApi.createOrder({
-        distributor_id: distributorId,
-        distributor_warehouse_id: warehouseId,
+        source_warehouse_id: sourceWarehouseId,
+        distributor_id: distributorId || undefined,
+        distributor_warehouse_id: distributorId && warehouseId ? warehouseId : undefined,
+        hco_id: hcoId || undefined,
         discount_type: discountType,
         discount_value: discountValue ? Number(discountValue) : undefined,
         notes: notes || undefined,
@@ -221,14 +360,15 @@ export function CreateSalesOrderDrawer({
       }
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
-          {/* Distributor */}
+          {/* Navigen Source Warehouse */}
           <div>
             <label style={{ display: 'block', fontSize: '13px', fontWeight: 500, marginBottom: '6px' }}>
-              Distributor *
+              {lang === 'ar' ? 'مخزن الصرف (شركة نافيجين) *' : 'Source Warehouse (Navigen Inventory) *'}
             </label>
             <select
-              value={distributorId}
-              onChange={(e) => setDistributorId(e.target.value)}
+              aria-label="Source Warehouse (Navigen Inventory)"
+              value={sourceWarehouseId}
+              onChange={(e) => setSourceWarehouseId(e.target.value)}
               disabled={loadingInitial}
               style={{
                 width: '100%',
@@ -239,25 +379,39 @@ export function CreateSalesOrderDrawer({
                 color: 'var(--heading-text)',
               }}
             >
-              <option value="">Select commercial distributor...</option>
-              {distributors.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.name} {d.name_ar ? `(${d.name_ar})` : ''} - {d.code}
+              <option value="">
+                {loadingInitial
+                  ? 'Loading source warehouses...'
+                  : sourceWarehouses.length === 0
+                  ? 'No active Navigen warehouses found'
+                  : 'Select Navigen source warehouse...'}
+              </option>
+              {sourceWarehouses.map((w) => (
+                <option key={w.id} value={w.id}>
+                  {w.name} ({w.code})
                 </option>
               ))}
             </select>
-            {errors.distributor && <FieldError message={errors.distributor} />}
+            {(errors.sourceWarehouse || stockError) && (
+              <FieldError message={errors.sourceWarehouse || stockError} />
+            )}
+            {loadingStock && !stockError && (
+              <p style={{ marginTop: '4px', fontSize: '12px', color: 'var(--muted-text)' }}>
+                Loading stock availability...
+              </p>
+            )}
           </div>
 
-          {/* Destination Warehouse */}
+          {/* Customer / Account (Distributors & HCOs) */}
           <div>
             <label style={{ display: 'block', fontSize: '13px', fontWeight: 500, marginBottom: '6px' }}>
-              Destination Warehouse Depot *
+              {lang === 'ar' ? 'العميل / الحساب *' : 'Customer / Account *'}
             </label>
             <select
-              value={warehouseId}
-              onChange={(e) => setWarehouseId(e.target.value)}
-              disabled={!distributorId || warehouses.length === 0}
+              aria-label="Customer / Account"
+              value={selectedCustomer}
+              onChange={(e) => handleCustomerChange(e.target.value)}
+              disabled={loadingInitial}
               style={{
                 width: '100%',
                 padding: '10px 12px',
@@ -268,16 +422,65 @@ export function CreateSalesOrderDrawer({
               }}
             >
               <option value="">
-                {!distributorId ? 'Select distributor first' : warehouses.length === 0 ? 'No active warehouses' : 'Select warehouse depot...'}
+                {loadingInitial
+                  ? 'Loading customers...'
+                  : distributors.length === 0 && hcos.length === 0
+                  ? 'No active customers found'
+                  : 'Select customer / account...'}
               </option>
-              {warehouses.map((w) => (
-                <option key={w.id} value={w.id}>
-                  {w.name} {w.code ? `(${w.code})` : ''} - {w.governorate || ''}
-                </option>
-              ))}
+              {distributors.length > 0 && (
+                <optgroup label={lang === 'ar' ? 'الموزعون' : 'Distributors'}>
+                  {distributors.map((d) => (
+                    <option key={`dist:${d.id}`} value={`dist:${d.id}`}>
+                      {d.name} {d.name_ar ? `(${d.name_ar})` : ''} - {d.code}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {hcos.length > 0 && (
+                <optgroup label={lang === 'ar' ? 'الصيدليات والمستشفيات (HCO)' : 'Pharmacies & Hospitals (HCO)'}>
+                  {hcos.map((h) => (
+                    <option key={`hco:${h.id}`} value={`hco:${h.id}`}>
+                      {h.name} {h.name_ar ? `(${h.name_ar})` : ''} ({h.hco_type || 'hco'})
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </select>
-            {errors.warehouse && <FieldError message={errors.warehouse} />}
+            {errors.customer && <FieldError message={errors.customer} />}
           </div>
+
+          {/* Optional External Receiving Warehouse (shown only for Distributor orders) */}
+          {distributorId && (
+            <div>
+              <label style={{ display: 'block', fontSize: '13px', fontWeight: 500, marginBottom: '6px' }}>
+                {lang === 'ar' ? 'مخزن الاستلام الخارجي (اختياري)' : 'External Receiving Warehouse (Optional)'}
+              </label>
+              <select
+                value={warehouseId}
+                onChange={(e) => setWarehouseId(e.target.value)}
+                disabled={warehouses.length === 0}
+                style={{
+                  width: '100%',
+                  padding: '10px 12px',
+                  borderRadius: '8px',
+                  border: '1px solid var(--border-soft)',
+                  background: 'var(--surface-raised)',
+                  color: 'var(--heading-text)',
+                }}
+              >
+                <option value="">
+                  {warehouses.length === 0 ? 'No external receiving warehouses' : 'Select receiving warehouse...'}
+                </option>
+                {warehouses.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.name} {w.code ? `(${w.code})` : ''} - {w.governorate || ''}
+                  </option>
+                ))}
+              </select>
+              {errors.warehouse && <FieldError message={errors.warehouse} />}
+            </div>
+          )}
 
           {/* Order Lines */}
           <div>
@@ -320,11 +523,14 @@ export function CreateSalesOrderDrawer({
                         }}
                       >
                         <option value="">Select product...</option>
-                        {products.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.name} ({p.code})
-                          </option>
-                        ))}
+                        {products.map((p) => {
+                          const avail = sourceWarehouseId ? (availableByProduct[p.id] ?? 0) : null
+                          return (
+                            <option key={p.id} value={p.id}>
+                              {p.name} ({p.code}){avail !== null ? ` — Avail: ${avail}` : ''}
+                            </option>
+                          )
+                        })}
                       </select>
                       {lines.length > 1 && (
                         <button

@@ -65,15 +65,12 @@ def _accessible_distributor_ids(db: Session, current_user: User) -> Optional[Lis
     Returns the list of distributor UUIDs the current user may access.
     Returns None for Admin (unrestricted global access).
     For other roles, scope is based on associated rep territory assignments.
-    Marketing Managers have no Cash In access.
     """
     if current_user.role == "admin":
         return None
 
-    if current_user.role == "marketing_manager":
-        return []  # Empty list = no access
 
-    # For rep/flm/bum: scope to distributors linked to their orders
+    # For rep/bum: scope to distributors linked to their orders
     from sqlalchemy import or_
     from app.models.sell_in import SellInOrder
     from app.models.invoice import Invoice as Inv
@@ -82,7 +79,7 @@ def _accessible_distributor_ids(db: Session, current_user: User) -> Optional[Lis
 
     if current_user.role == "rep":
         q = q.filter(or_(Inv.created_by_id == current_user.id, Inv.employee_id == current_user.id))
-    elif current_user.role in ("first_line_manager", "business_unit_manager"):
+    elif current_user.role == "business_unit_manager":
         from app.services.org_scope import get_scoped_rep_ids
 
         rep_ids = list(get_scoped_rep_ids(db, current_user, include_inactive=True) or set())
@@ -169,9 +166,6 @@ class CashInService:
         - Transitions invoice status to 'partially_paid' or 'fully_paid'.
         - Full audit log entry.
         """
-        # Marketing managers have no cash-in access
-        if current_user.role == "marketing_manager":
-            raise HTTPException(status_code=403, detail="Marketing Managers do not have Cash In access.")
 
         # Idempotency check
         if payload.idempotency_key:
@@ -359,8 +353,6 @@ class CashInService:
                 status_code=403,
                 detail="Medical Representatives cannot void cash receipts.",
             )
-        if current_user.role == "marketing_manager":
-            raise HTTPException(status_code=403, detail="Marketing Managers do not have Cash In access.")
 
         receipt = (
             db.query(CashReceipt)
@@ -429,8 +421,6 @@ class CashInService:
         page: int = 1,
         page_size: int = 25,
     ) -> Dict[str, Any]:
-        if current_user.role == "marketing_manager":
-            return {"items": [], "total": 0, "page": page, "page_size": page_size}
 
         q = db.query(CashReceipt)
 
@@ -478,8 +468,6 @@ class CashInService:
         receipt_id: uuid.UUID,
         current_user: User,
     ) -> Dict[str, Any]:
-        if current_user.role == "marketing_manager":
-            raise HTTPException(status_code=403, detail="Marketing Managers do not have Cash In access.")
 
         receipt = db.query(CashReceipt).filter(CashReceipt.id == receipt_id).first()
         if not receipt:
@@ -504,16 +492,6 @@ class CashInService:
         Real KPIs derived from confirmed database records.
         collection_rate = (total_collected / total_invoiced) * 100 if total_invoiced > 0 else 0
         """
-        if current_user.role == "marketing_manager":
-            return {
-                "total_collected": Decimal("0.00"),
-                "receipt_count": 0,
-                "outstanding_receivables": Decimal("0.00"),
-                "overdue_receivables": Decimal("0.00"),
-                "collection_rate": Decimal("0.00"),
-                "period_start": date_from,
-                "period_end": date_to,
-            }
 
         accessible = _accessible_distributor_ids(db, current_user)
 
@@ -631,8 +609,6 @@ class CashInService:
         date_from: Optional[date] = None,
         date_to: Optional[date] = None,
     ) -> Dict[str, Any]:
-        if current_user.role == "marketing_manager":
-            return {"granularity": granularity, "points": []}
 
         accessible = _accessible_distributor_ids(db, current_user)
 
@@ -675,8 +651,6 @@ class CashInService:
     ) -> Dict[str, Any]:
         from app.models.hco import HCO
 
-        if current_user.role == "marketing_manager":
-            return {"items": [], "total": 0}
 
         accessible = _accessible_distributor_ids(db, current_user)
 
@@ -745,7 +719,7 @@ class CashInService:
         if hco_ids:
             hco_q = db.query(HCO).filter(HCO.id.in_(hco_ids)).order_by(HCO.name.asc())
             if current_user.role != "admin":
-                if current_user.role in ("business_unit_manager", "first_line_manager", "rep"):
+                if current_user.role in ("business_unit_manager", "rep"):
                     from app.services.org_scope import get_scoped_rep_ids
 
                     scoped_reps = get_scoped_rep_ids(db, current_user) or set()

@@ -8,8 +8,6 @@ import { InvoiceToolbar, type InvoiceFiltersState, STATUS_KEYS, DATE_KEYS, SOURC
 import { InvoiceListItem } from '@/ui/pages/invoices/components/InvoiceListItem'
 import type { StoredInvoice, InvoiceCalculatedSummary, CollectionInvoice, InvoicePaymentStatus } from '@/types/domain'
 import { useLiveResource } from '@/lib/hooks/use-live-resource'
-import { emitDataChanged } from '@/lib/feedback/mutation-feedback'
-import { CreateManualInvoiceModal } from '@/ui/pages/invoices/components/CreateManualInvoiceModal'
 import { invoiceApi, type InvoiceRecord as ApiInvoiceRecord } from '@/lib/invoices/invoice-service'
 import { canPerformAction, useAuth } from '@/lib/auth'
 import { useT } from '@/lib/i18n'
@@ -18,7 +16,6 @@ import { PaidInvoicesView, type PaidInvoiceRecord } from './components/PaidInvoi
 import { sellInApi } from '@/lib/sell-in/sell-in-service'
 import { SellInMetrics } from '@/ui/pages/sell-in/components/SellInMetrics'
 import { SellInTable } from '@/ui/pages/sell-in/components/SellInTable'
-import { CreateSalesOrderDrawer } from '@/ui/pages/sell-in/components/CreateSalesOrderDrawer'
 import { SalesOrderDetailDrawer } from '@/ui/pages/sell-in/components/SalesOrderDetailDrawer'
 import { OcrDocumentInbox } from '@/ui/pages/invoices/components/OcrDocumentInbox'
 import { OcrUploadModal } from '@/ui/pages/invoices/components/OcrUploadModal'
@@ -51,7 +48,6 @@ export default function InvoicesSellInPage({
   const { user } = useAuth()
   const [isExporting, setIsExporting] = useState(false)
   const [activeTab, setActiveTab] = useState<'invoices' | 'paid' | 'sell-in' | 'ocr'>(initialTab)
-  const [createManualOpen, setCreateManualOpen] = useState(false)
 
   useEffect(() => {
     if (initialTab) {
@@ -59,9 +55,16 @@ export default function InvoicesSellInPage({
     }
   }, [initialTab])
 
-  const { data: liveInvoicesRes } = useLiveResource(
+  const {
+    data: liveInvoicesRes,
+    loading: invoicesLoading,
+    error: invoicesError,
+    reload: reloadInvoices,
+  } = useLiveResource(
     () => invoiceApi.getInvoices({ page_size: 100 }),
     ['invoices', 'cash-in', 'sell-in'],
+    [],
+    { errorFallback: 'Failed to load invoices from server.' },
   )
 
   const {
@@ -124,7 +127,7 @@ export default function InvoicesSellInPage({
           : 'Last month'
       return {
         id: inv.id,
-        name: `${inv.invoice_number} · ${customerName}`,
+        name: `${inv.status !== 'draft' ? `Invoice No. ${inv.invoice_number}` : inv.invoice_number} · ${customerName}`,
         meta: `${inv.issue_date || ''} · ${inv.currency || 'EGP'} ${total.toLocaleString()}`,
         status: statusLabel,
         amount: `${inv.currency || 'EGP'} ${total.toLocaleString()}`,
@@ -284,7 +287,6 @@ export default function InvoicesSellInPage({
     activeFilters.source !== 'All sources'
 
   // --- Sell-in Tab State ---
-  const [createOrderOpen, setCreateOrderOpen] = useState(false)
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null)
   const [notice, setNotice] = useState('')
 
@@ -351,19 +353,10 @@ export default function InvoicesSellInPage({
                 <FileSpreadsheet size={15} color="currentColor" />
                 <span>{lang === 'ar' ? 'تصدير الفواتير المؤكدة (إكسيل)' : 'Export Confirmed (Excel)'}</span>
               </Button>
-              {role !== 'rep' && (
-                <Button variant="secondary" onClick={() => setCreateManualOpen(true)} style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
-                  <Plus data-icon="inline-start" /> {lang === 'ar' ? 'إنشاء فاتورة يدوية' : 'Create Invoice'}
-                </Button>
-              )}
               <Button variant="primary" onClick={onAddInvoice} style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
                 <Plus data-icon="inline-start" /> {t('invoices.addNew')}
               </Button>
             </>
-          ) : activeTab === 'sell-in' ? (
-            <Button variant="primary" onClick={() => setCreateOrderOpen(true)}>
-              <Plus data-icon="inline-start" /> {t('salesOrders.createTitle')}
-            </Button>
           ) : null}
         </div>
       </div>
@@ -504,8 +497,8 @@ export default function InvoicesSellInPage({
           <span>{t('invoicesSellIn.tabSellIn')}</span>
         </button>
 
-        {/* OCR Intake tab — available to admin/business_unit_manager/first_line_manager */}
-        {(role === 'admin' || role === 'business_unit_manager' || role === 'first_line_manager') && (
+        {/* OCR Intake tab — available to admin/business_unit_manager */}
+        {(role === 'admin' || role === 'business_unit_manager') && (
           <button
             type="button"
             role="tab"
@@ -613,12 +606,23 @@ export default function InvoicesSellInPage({
                 : undefined
             }
           >
-            {sortedInvoices.length > 0 ? (
+            {invoicesLoading && roleScopedInvoices.length === 0 ? (
+              <div style={{ textAlign: 'center', padding: '48px 0', color: 'var(--muted-text)' }}>
+                <p>{lang === 'ar' ? 'جاري تحميل الفواتير...' : 'Loading invoices...'}</p>
+              </div>
+            ) : invoicesError ? (
+              <div role="alert" style={{ textAlign: 'center', padding: '48px 0', color: 'var(--rose-text, #ef4444)' }}>
+                <p>{invoicesError}</p>
+                <Button variant="secondary" onClick={reloadInvoices} style={{ marginTop: '12px' }}>
+                  {t('common.retry') || 'Retry'}
+                </Button>
+              </div>
+            ) : sortedInvoices.length > 0 ? (
               sortedInvoices.map((invoice) => {
                 const pSummary = invoicePaymentMap.get(invoice.name)
                 return (
                   <InvoiceListItem
-                    key={invoice.name}
+                    key={invoice.id}
                     item={invoice}
                     paidAmount={pSummary?.paidAmount}
                     remainingBalance={pSummary?.remainingBalance}
@@ -648,17 +652,18 @@ export default function InvoicesSellInPage({
       {/* TAB 3: SELL-IN CONTENT */}
       {activeTab === 'sell-in' && (
         <div role="tabpanel" aria-label={t('invoicesSellIn.tabSellIn')}>
-          <SellInMetrics kpis={sellInKpis} />
-          <div style={{ marginTop: '24px' }}>
-            <SellInTable
-              orders={sellInOrders}
-              loading={sellInLoading}
-              error={sellInError}
-              onRetry={reloadSellIn}
-              onSelect={setSelectedOrderId}
-              onCreate={() => setCreateOrderOpen(true)}
-            />
-          </div>
+          <SellInMetrics kpis={sellInKpis} invoices={liveInvoicesRes?.items || []} />
+          {(sellInOrders.length > 0 || sellInError) && (
+            <div style={{ marginTop: '24px' }}>
+              <SellInTable
+                orders={sellInOrders}
+                loading={sellInLoading}
+                error={sellInError}
+                onRetry={reloadSellIn}
+                onSelect={setSelectedOrderId}
+              />
+            </div>
+          )}
         </div>
       )}
 
@@ -677,18 +682,7 @@ export default function InvoicesSellInPage({
         </div>
       )}
 
-      {/* Sell-in Modals / Drawers */}
-      {createOrderOpen && (
-        <CreateSalesOrderDrawer
-          onClose={() => setCreateOrderOpen(false)}
-          onSaved={() => {
-            setCreateOrderOpen(false)
-            reloadSellIn()
-            notify(t('salesOrders.createSuccess'))
-          }}
-        />
-      )}
-
+      {/* Sell-in Detail Drawer */}
       {selectedOrderId && (
         <SalesOrderDetailDrawer
           orderId={selectedOrderId}
@@ -701,19 +695,6 @@ export default function InvoicesSellInPage({
       )}
 
       {notice && !onAction && <Toast message={notice} />}
-
-      {/* Manual Invoice Creation Modal */}
-      {createManualOpen && (
-        <CreateManualInvoiceModal
-          isOpen={createManualOpen}
-          onClose={() => setCreateManualOpen(false)}
-          onCreated={() => {
-            setCreateManualOpen(false)
-            emitDataChanged('invoices', 'sell-in', 'cash-in', 'dashboard', 'reports')
-            notify(lang === 'ar' ? 'تم إنشاء مسودة الفاتورة بنجاح.' : 'Draft invoice created successfully.')
-          }}
-        />
-      )}
 
       {/* OCR Upload Modal */}
       <OcrUploadModal

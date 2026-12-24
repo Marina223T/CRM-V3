@@ -9,8 +9,6 @@ import {
 test('formatUserRoleLabel and isValidUuid validate roles and UUIDs', () => {
   assert.equal(formatUserRoleLabel('admin'), 'Administrator')
   assert.equal(formatUserRoleLabel('business_unit_manager'), 'Business Unit Manager')
-  assert.equal(formatUserRoleLabel('first_line_manager'), 'First-Line Manager')
-  assert.equal(formatUserRoleLabel('marketing_manager'), 'Marketing Manager')
   assert.equal(formatUserRoleLabel('rep'), 'Medical Rep')
 
   assert.equal(isValidUuid('550e8400-e29b-41d4-a716-446655440000'), true)
@@ -90,7 +88,7 @@ test('fetchEligibleUsers calls /ocr/employees for non-admin roles and surfaces e
   }) as typeof fetch
 
   try {
-    const users = await fetchEligibleUsers('first_line_manager')
+    const users = await fetchEligibleUsers('business_unit_manager')
     assert.ok(calledUrl.endsWith('/ocr/employees'))
     assert.equal(users.length, 1)
     assert.equal(users[0].name, 'Territory Rep')
@@ -101,7 +99,7 @@ test('fetchEligibleUsers calls /ocr/employees for non-admin roles and surfaces e
         headers: { 'Content-Type': 'application/json' },
       })) as typeof fetch
 
-    await assert.rejects(() => fetchEligibleUsers('marketing_manager'), /Forbidden/)
+    await assert.rejects(() => fetchEligibleUsers('rep'), /Forbidden/)
   } finally {
     globalThis.fetch = originalFetch
   }

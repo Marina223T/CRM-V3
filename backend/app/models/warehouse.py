@@ -26,7 +26,7 @@ class Warehouse(Base):
     code = Column(String(50), nullable=False)
     name = Column(String(200), nullable=False)
     name_ar = Column(String(200), nullable=True)
-    warehouse_type = Column(String(50), nullable=False, default="main", server_default="main")  # main, regional, distributor, buffer
+    warehouse_type = Column(String(50), nullable=False, default="internal", server_default="internal")  # internal, external_distributor_hub
     status = Column(String(50), nullable=False, default="active", server_default="active")  # active, inactive, maintenance, near_capacity
     
     # Location

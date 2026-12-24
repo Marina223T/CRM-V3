@@ -91,7 +91,7 @@ export function NotificationsDrawer({
     }
   }, [loadNotifications])
 
-  useLiveRefresh(['invoices', 'cash-in', 'visit-plans', 'visits', 'stock', 'sell-out', 'budgets', 'targets'], () => {
+  useLiveRefresh(['invoices', 'cash-in', 'visit-plans', 'visits', 'stock', 'sell-out', 'budgets', 'targets', 'daily-reports', 'returns', 'samples', 'notifications'], () => {
     void loadNotifications()
   })
 
@@ -123,7 +123,7 @@ export function NotificationsDrawer({
     try {
       await notificationApi.markAllRead()
       setNotifications((prev) => prev.map((n) => ({ ...n, unread: false })))
-      emitDataChanged('dashboard')
+      emitDataChanged('notifications')
       onAction?.(lang === 'ar' ? 'تم تحديد جميع الإشعارات كمقروءة' : 'All notifications marked as read')
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to mark all read')
@@ -135,7 +135,7 @@ export function NotificationsDrawer({
       try {
         await Promise.all(notifications.map((n) => notificationApi.dismiss(n.id)))
         setNotifications([])
-        emitDataChanged('dashboard')
+        emitDataChanged('notifications')
         onAction?.(lang === 'ar' ? 'تم مسح الإشعارات' : 'All notifications cleared')
       } catch (err: unknown) {
         setError(err instanceof Error ? err.message : 'Failed to dismiss notifications')
@@ -148,7 +148,7 @@ export function NotificationsDrawer({
       try {
         await notificationApi.markRead(item.id)
         setNotifications((prev) => prev.map((n) => (n.id === item.id ? { ...n, unread: false } : n)))
-        emitDataChanged('dashboard')
+        emitDataChanged('notifications')
       } catch {
         // Keep unread on error
       }
@@ -164,6 +164,7 @@ export function NotificationsDrawer({
     { key: 'invoices', label: lang === 'ar' ? 'الفواتير' : 'Invoices', icon: FileText },
     { key: 'collections', label: lang === 'ar' ? 'التحصيلات' : 'Collections', icon: BadgeDollarSign },
     { key: 'warehouses', label: lang === 'ar' ? 'المستودعات' : 'Warehouses', icon: WarehouseIcon },
+    { key: 'visits', label: lang === 'ar' ? 'الزيارات' : 'Visits', icon: Activity },
     { key: 'sell_out', label: lang === 'ar' ? 'المبيعات' : 'Sell-out', icon: Activity },
     { key: 'system', label: lang === 'ar' ? 'النظام' : 'System', icon: Settings2 },
   ]

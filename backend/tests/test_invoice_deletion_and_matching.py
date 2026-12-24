@@ -88,7 +88,6 @@ class TestInvoiceDeletionAndMatching(unittest.TestCase):
         cls.bum_b = _make_user(cls.db, f"del_bum_b_{cls.uid}@navigen.com", "business_unit_manager", f"BUM B {cls.uid}", "BU-Beta")
         cls.rep_a = _make_user(cls.db, f"del_rep_a_{cls.uid}@navigen.com", "rep", f"Rep A {cls.uid}", "BU-Alpha", manager_id=cls.bum_a.id)
         cls.rep_b = _make_user(cls.db, f"del_rep_b_{cls.uid}@navigen.com", "rep", f"Rep B {cls.uid}", "BU-Beta", manager_id=cls.bum_b.id)
-        cls.mkt = _make_user(cls.db, f"del_mkt_{cls.uid}@navigen.com", "marketing_manager", f"Mkt {cls.uid}", "BU-Alpha")
 
         cls.dist = Distributor(
             code=f"DIST-DEL-{cls.uid}",
@@ -115,7 +114,6 @@ class TestInvoiceDeletionAndMatching(unittest.TestCase):
         cls.bum_b_client = _client_for(cls.bum_b.email)
         cls.rep_a_client = _client_for(cls.rep_a.email)
         cls.rep_b_client = _client_for(cls.rep_b.email)
-        cls.mkt_client = _client_for(cls.mkt.email)
 
     @classmethod
     def tearDownClass(cls):
@@ -197,9 +195,8 @@ class TestInvoiceDeletionAndMatching(unittest.TestCase):
     def test_02_unauthorized_and_cross_org_invoice_deletion_rejected(self):
         inv = self._create_invoice(status="draft", rep_id=self.rep_a.id)
 
-        # Rep and marketing_manager cannot delete commercial invoices
+        # Rep cannot delete commercial invoices
         self.assertEqual(self.rep_a_client.delete(f"/api/v1/invoices/{inv.id}").status_code, 403)
-        self.assertEqual(self.mkt_client.delete(f"/api/v1/invoices/{inv.id}").status_code, 403)
 
         # BUM in a different business_unit (BU-Beta vs BU-Alpha) cannot delete
         self.assertEqual(self.bum_b_client.delete(f"/api/v1/invoices/{inv.id}").status_code, 403)

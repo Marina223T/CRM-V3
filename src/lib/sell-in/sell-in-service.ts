@@ -28,11 +28,17 @@ export interface SellInOrderLine {
 export interface SellInOrder {
   id: string
   order_code: string
-  distributor_id: string
-  distributor_name?: string
-  distributor_name_ar?: string
-  distributor_warehouse_id: string
-  distributor_warehouse_name?: string
+  distributor_id?: string | null
+  distributor_name?: string | null
+  distributor_name_ar?: string | null
+  distributor_warehouse_id?: string | null
+  distributor_warehouse_name?: string | null
+  hco_id?: string | null
+  hco_name?: string | null
+  hco_name_ar?: string | null
+  customer_name?: string | null
+  source_warehouse_id?: string | null
+  source_warehouse_name?: string | null
   created_by_id: string
   created_by_name?: string
   rep_id?: string
@@ -70,6 +76,10 @@ export interface SellInSummaryKPIs {
   fulfilled_count: number
   cancelled_count: number
   total_revenue_egp: string
+  issued_invoices_count?: number
+  issued_invoices_value_egp?: string
+  outstanding_receivables_egp?: string
+  cash_collected_egp?: string
   total_units_ordered: string
   total_units_dispatched: string
   total_units_delivered: string
@@ -121,8 +131,10 @@ export interface SellInDispatch {
 }
 
 export interface CreateOrderPayload {
-  distributor_id: string
-  distributor_warehouse_id: string
+  distributor_id?: string
+  distributor_warehouse_id?: string
+  hco_id?: string
+  source_warehouse_id?: string
   rep_id?: string
   territory_id?: string
   order_date?: string

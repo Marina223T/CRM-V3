@@ -4,6 +4,7 @@
  */
 
 import { API_BASE } from '@/lib/api/base-url'
+import { formatValidationDetail } from '@/lib/feedback/mutation-feedback'
 
 function getCsrfToken(): string | null {
   if (typeof document === 'undefined') return null
@@ -32,7 +33,7 @@ async function apiRequest<T>(endpoint: string, options: RequestInit = {}): Promi
     try {
       const data = await res.json()
       if (data.detail) {
-        errorDetail = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail)
+        errorDetail = formatValidationDetail(data.detail, errorDetail)
       }
     } catch {
       // Non-JSON response
@@ -216,7 +217,7 @@ export interface RepStockBalanceItem {
   product_id: string
   product_name?: string | null
   product_code?: string | null
-  batch_id: string
+  batch_id: string | null
   batch_number?: string | null
   expiry_date?: string | null
   quantity: number
@@ -238,7 +239,7 @@ export interface RepStockAllocationItem {
   product_id: string
   product_name?: string | null
   product_code?: string | null
-  batch_id: string
+  batch_id: string | null
   batch_number?: string | null
   expiry_date?: string | null
   stock_movement_id: string
@@ -494,7 +495,7 @@ export const inventoryClient = {
     bumId: string
     sourceWarehouseId: string
     productId: string
-    batchId: string
+    batchId: string | null
     packagingId?: string | null
     quantity: number
     month: string
@@ -508,7 +509,7 @@ export const inventoryClient = {
         bum_id: data.bumId,
         source_warehouse_id: data.sourceWarehouseId,
         product_id: data.productId,
-        batch_id: data.batchId,
+        batch_id: data.batchId || null,
         packaging_id: data.packagingId || null,
         quantity: data.quantity,
         month: data.month,
@@ -521,7 +522,7 @@ export const inventoryClient = {
   releaseBumToRep: (data: {
     repId: string
     productId: string
-    batchId: string
+    batchId: string | null
     packagingId?: string | null
     quantity: number
     month: string
@@ -534,7 +535,7 @@ export const inventoryClient = {
       body: JSON.stringify({
         rep_id: data.repId,
         product_id: data.productId,
-        batch_id: data.batchId,
+        batch_id: data.batchId || null,
         packaging_id: data.packagingId || null,
         quantity: data.quantity,
         month: data.month,
@@ -553,7 +554,7 @@ export interface BumStockBalanceItem {
   product_id: string
   product_name?: string | null
   product_code?: string | null
-  batch_id: string
+  batch_id: string | null
   batch_number?: string | null
   expiry_date?: string | null
   quantity: number
@@ -578,7 +579,7 @@ export interface StockReleaseItem {
   product_id: string
   product_name?: string | null
   product_code?: string | null
-  batch_id: string
+  batch_id: string | null
   batch_number?: string | null
   expiry_date?: string | null
   packaging_id?: string | null

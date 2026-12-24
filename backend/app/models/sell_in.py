@@ -36,13 +36,25 @@ class SellInOrder(Base):
     distributor_id = Column(
         UUID(as_uuid=True),
         ForeignKey("distributors.id", ondelete="RESTRICT"),
-        nullable=False,
+        nullable=True,
         index=True,
     )
     distributor_warehouse_id = Column(
         UUID(as_uuid=True),
         ForeignKey("distributor_warehouses.id", ondelete="RESTRICT"),
-        nullable=False,
+        nullable=True,
+        index=True,
+    )
+    hco_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("hcos.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
+    source_warehouse_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("warehouses.id", ondelete="RESTRICT"),
+        nullable=True,
         index=True,
     )
 
@@ -106,6 +118,8 @@ class SellInOrder(Base):
     # Relationships (use selectin to avoid OUTER JOIN in FOR UPDATE locks)
     distributor = relationship("Distributor", foreign_keys=[distributor_id], lazy="selectin")
     distributor_warehouse = relationship("DistributorWarehouse", foreign_keys=[distributor_warehouse_id], lazy="selectin")
+    hco = relationship("HCO", foreign_keys=[hco_id], lazy="selectin")
+    source_warehouse = relationship("Warehouse", foreign_keys=[source_warehouse_id], lazy="selectin")
     creator = relationship("User", foreign_keys=[created_by_id], lazy="selectin")
     rep = relationship("User", foreign_keys=[rep_id], lazy="selectin")
     territory = relationship("Territory", foreign_keys=[territory_id], lazy="selectin")
@@ -218,7 +232,7 @@ class SellInDispatch(Base):
     destination_distributor_warehouse_id = Column(
         UUID(as_uuid=True),
         ForeignKey("distributor_warehouses.id", ondelete="RESTRICT"),
-        nullable=False,
+        nullable=True,
         index=True,
     )
 

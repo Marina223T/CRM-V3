@@ -36,6 +36,10 @@ export interface DailyReportItem {
   id: string
   rep_id: string
   rep_name?: string | null
+  rep_role?: string | null
+  manager_id?: string | null
+  manager_name?: string | null
+  can_approve?: boolean
   report_date: string
   status: 'draft' | 'submitted' | 'approved' | 'rejected'
   version?: number
@@ -84,6 +88,39 @@ export interface DailyReportHistoryItem {
   previous_reviewed_at?: string | null
   details?: Record<string, unknown> | null
   created_at: string
+}
+
+export interface DailyReportActivityItem {
+  id: string
+  visit_code: string
+  hcp_id: string
+  hcp_name?: string | null
+  hcp_name_ar?: string | null
+  hco_name?: string | null
+  visit_type: 'planned' | 'unplanned' | string
+  status: string
+  outcome?: string | null
+  reaction?: string | null
+  notes?: string | null
+  next_visit_date?: string | null
+  not_visited_reason?: string | null
+  activity_time?: string | null
+  samples_quantity: number
+}
+
+export interface DailyReportActivitySummary {
+  total_actual_visits: number
+  planned_completed: number
+  unplanned_completed: number
+  not_visited_count: number
+  follow_ups_count: number
+}
+
+export interface DailyReportDetailsResponse {
+  report: DailyReportItem
+  activities: DailyReportActivityItem[]
+  summary: DailyReportActivitySummary
+  history: DailyReportHistoryItem[]
 }
 
 export interface DailyReportSummary {
@@ -183,6 +220,12 @@ export const dailyReportsApi = {
     const qs = sp.toString()
     const res = await fetch(`${API_BASE}/daily-reports/summary${qs ? `?${qs}` : ''}`, { credentials: 'include' })
     if (!res.ok) throw new Error(await parseError(res, 'Failed to load daily report summary'))
+    return res.json()
+  },
+
+  async getReportDetails(reportId: string): Promise<DailyReportDetailsResponse> {
+    const res = await fetch(`${API_BASE}/daily-reports/${encodeURIComponent(reportId)}/details`, { credentials: 'include' })
+    if (!res.ok) throw new Error(await parseError(res, 'Failed to load daily report details'))
     return res.json()
   },
 

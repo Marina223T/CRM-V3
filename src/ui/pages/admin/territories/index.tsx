@@ -77,7 +77,7 @@ export default function AdminTerritoriesPage() {
         if (!active) return
         const items = res.items || []
         setManagers(
-          items.filter((u) => u.role === 'business_unit_manager' || u.role === 'first_line_manager')
+          items.filter((u) => u.role === 'business_unit_manager')
         )
         setReps(items.filter((u) => u.role === 'rep'))
       })

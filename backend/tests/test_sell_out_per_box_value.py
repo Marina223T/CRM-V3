@@ -102,7 +102,6 @@ def test_sell_out_per_box_price_and_dashboard_consistency():
     db = SessionLocal()
     try:
         admin = _get_or_create_user(db, "admin")
-        mkt = _get_or_create_user(db, "marketing_manager")
         dist, wh, prod, pkg = _seed_sellout_catalog(db)
         client = TestClient(app)
 
@@ -138,7 +137,7 @@ def test_sell_out_per_box_price_and_dashboard_consistency():
         assert Decimal(str(t1["total_value_egp"])) == Decimal("240.00")
         assert "4800" not in res1.text
 
-        # Check sell-out summary, admin dashboard, and marketing sales-distribution report
+        # Check sell-out summary and admin dashboard
         sum_res = client.get(
             "/api/v1/sell-out/analytics/summary",
             params={"distributor_id": str(dist.id), "start_date": "2025-01-01", "end_date": "2025-01-31"},
@@ -156,17 +155,6 @@ def test_sell_out_per_box_price_and_dashboard_consistency():
         assert dash_res.status_code == 200, dash_res.text
         assert "4800" not in dash_res.text
         assert Decimal(str(dash_res.json()["sell_out"]["net_sell_out_egp"])) >= Decimal("240.00")
-
-        app.dependency_overrides[get_current_user] = lambda: _auth(mkt)
-        mkt_res = client.get(
-            "/api/v1/reports/sales-distribution",
-            params={"distributor_id": str(dist.id), "start_date": "2025-01-01", "end_date": "2025-01-31"},
-        )
-        assert mkt_res.status_code == 200, mkt_res.text
-        assert Decimal(str(mkt_res.json()["kpis"]["sell_out_net_qty"])) == Decimal("40")
-        assert "4800" not in mkt_res.text
-
-        app.dependency_overrides[get_current_user] = lambda: _auth(admin)
 
         # 2. Explicit total 240 with price 120 on 2 boxes -> stays 240
         res2 = client.post(

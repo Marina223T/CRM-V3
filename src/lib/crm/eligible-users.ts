@@ -13,8 +13,6 @@ export interface EligibleUserOption {
 const ROLE_LABELS: Record<string, string> = {
   admin: 'Administrator',
   business_unit_manager: 'Business Unit Manager',
-  first_line_manager: 'First-Line Manager',
-  marketing_manager: 'Marketing Manager',
   rep: 'Medical Rep',
 }
 

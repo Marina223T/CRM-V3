@@ -194,7 +194,7 @@ class RepStockBalance(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     rep_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
     product_id = Column(UUID(as_uuid=True), ForeignKey("products.id", ondelete="RESTRICT"), nullable=False, index=True)
-    batch_id = Column(UUID(as_uuid=True), ForeignKey("batches.id", ondelete="RESTRICT"), nullable=False, index=True)
+    batch_id = Column(UUID(as_uuid=True), ForeignKey("batches.id", ondelete="RESTRICT"), nullable=True, index=True)
 
     quantity = Column(Numeric(14, 4), nullable=False, default=Decimal("0.0000"), server_default="0.0000")
     reserved_quantity = Column(Numeric(14, 4), nullable=False, default=Decimal("0.0000"), server_default="0.0000")
@@ -222,7 +222,8 @@ class RepStockBalance(Base):
         CheckConstraint("reserved_quantity = trunc(reserved_quantity)", name="chk_rep_stock_balances_res_integer"),
         CheckConstraint("quarantine_quantity = trunc(quarantine_quantity)", name="chk_rep_stock_balances_quar_integer"),
         CheckConstraint("damaged_quantity = trunc(damaged_quantity)", name="chk_rep_stock_balances_dmg_integer"),
-        Index("uq_rep_stock_balance_rep_prod_batch", "rep_id", "product_id", "batch_id", unique=True),
+        Index("uq_rep_stock_balance_rep_prod_batch", "rep_id", "product_id", "batch_id", unique=True, postgresql_where=(batch_id.is_not(None))),
+        Index("uq_rep_stock_balance_rep_prod_unbatched", "rep_id", "product_id", unique=True, postgresql_where=(batch_id.is_(None))),
     )
 
 
@@ -236,7 +237,7 @@ class RepStockDeduction(Base):
     ocr_document_id = Column(UUID(as_uuid=True), ForeignKey("invoice_documents.id", ondelete="SET NULL"), nullable=True, index=True)
     rep_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
     product_id = Column(UUID(as_uuid=True), ForeignKey("products.id", ondelete="RESTRICT"), nullable=False, index=True)
-    batch_id = Column(UUID(as_uuid=True), ForeignKey("batches.id", ondelete="RESTRICT"), nullable=False, index=True)
+    batch_id = Column(UUID(as_uuid=True), ForeignKey("batches.id", ondelete="RESTRICT"), nullable=True, index=True)
 
     quantity = Column(Numeric(14, 4), nullable=False)
     base_unit = Column(String(50), nullable=False, default="unit", server_default="unit")
@@ -267,7 +268,7 @@ class BumStockBalance(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     bum_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
     product_id = Column(UUID(as_uuid=True), ForeignKey("products.id", ondelete="RESTRICT"), nullable=False, index=True)
-    batch_id = Column(UUID(as_uuid=True), ForeignKey("batches.id", ondelete="RESTRICT"), nullable=False, index=True)
+    batch_id = Column(UUID(as_uuid=True), ForeignKey("batches.id", ondelete="RESTRICT"), nullable=True, index=True)
 
     quantity = Column(Numeric(14, 4), nullable=False, default=Decimal("0.0000"), server_default="0.0000")
     reserved_quantity = Column(Numeric(14, 4), nullable=False, default=Decimal("0.0000"), server_default="0.0000")
@@ -289,7 +290,8 @@ class BumStockBalance(Base):
         CheckConstraint("quantity >= reserved_quantity", name="chk_bum_stock_balances_avail_non_negative"),
         CheckConstraint("quantity = trunc(quantity)", name="chk_bum_stock_balances_qty_integer"),
         CheckConstraint("reserved_quantity = trunc(reserved_quantity)", name="chk_bum_stock_balances_res_integer"),
-        Index("uq_bum_stock_balance_bum_prod_batch", "bum_id", "product_id", "batch_id", unique=True),
+        Index("uq_bum_stock_balance_bum_prod_batch", "bum_id", "product_id", "batch_id", unique=True, postgresql_where=(batch_id.is_not(None))),
+        Index("uq_bum_stock_balance_bum_prod_unbatched", "bum_id", "product_id", unique=True, postgresql_where=(batch_id.is_(None))),
     )
 
 
@@ -346,7 +348,7 @@ class StockRelease(Base):
     to_user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
 
     product_id = Column(UUID(as_uuid=True), ForeignKey("products.id", ondelete="RESTRICT"), nullable=False, index=True)
-    batch_id = Column(UUID(as_uuid=True), ForeignKey("batches.id", ondelete="RESTRICT"), nullable=False, index=True)
+    batch_id = Column(UUID(as_uuid=True), ForeignKey("batches.id", ondelete="RESTRICT"), nullable=True, index=True)
     packaging_id = Column(UUID(as_uuid=True), ForeignKey("product_packagings.id", ondelete="SET NULL"), nullable=True)
 
     entered_quantity = Column(Numeric(14, 4), nullable=False)

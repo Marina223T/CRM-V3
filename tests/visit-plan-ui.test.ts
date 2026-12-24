@@ -21,8 +21,6 @@ describe('VisitPlan Approval Queue, Title & Route Date Regression Tests', () => 
     assert.equal(canReviewVisitPlan('admin', adminId, adminId, 'marina', 'marina'), true)
     assert.equal(canReviewVisitPlan('admin', 'other-rep', adminId, 'Rep', 'marina'), true)
 
-    assert.equal(canReviewVisitPlan('first_line_manager', 'flm-1', 'flm-1', 'FLM', 'FLM'), false)
-    assert.equal(canReviewVisitPlan('first_line_manager', 'rep-1', 'flm-1', 'Rep', 'FLM'), true)
     assert.equal(canReviewVisitPlan('business_unit_manager', 'bum-1', 'bum-1', 'BUM', 'BUM'), false)
     assert.equal(canReviewVisitPlan('business_unit_manager', 'rep-1', 'bum-1', 'Rep', 'BUM'), true)
     assert.equal(canReviewVisitPlan('rep', 'rep-2', 'rep-1', 'Rep2', 'Rep1'), false)

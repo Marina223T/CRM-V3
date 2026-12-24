@@ -42,8 +42,6 @@ export interface UserListTableProps {
 const ROLE_DISPLAY_NAMES: Record<string, string> = {
   admin: 'Administrator',
   business_unit_manager: 'Business Unit Manager',
-  first_line_manager: 'First Line Manager',
-  marketing_manager: 'Marketing Manager',
   rep: 'Medical Representative',
 }
 
@@ -406,7 +404,7 @@ export function UserListTable({ initialTab = 'all' }: UserListTableProps) {
   const eligibleManagers = users.filter(
     (u) =>
       u.status === 'active' &&
-      (u.role === 'admin' || u.role === 'business_unit_manager' || u.role === 'first_line_manager')
+      (u.role === 'admin' || u.role === 'business_unit_manager')
   )
 
   return (
@@ -567,8 +565,6 @@ export function UserListTable({ initialTab = 'all' }: UserListTableProps) {
               <option value="all">All Roles</option>
               <option value="admin">Administrator</option>
               <option value="business_unit_manager">Business Unit Manager</option>
-              <option value="first_line_manager">First Line Manager</option>
-              <option value="marketing_manager">Marketing Manager</option>
               <option value="rep">Medical Representative</option>
             </select>
 
@@ -881,7 +877,7 @@ export function UserListTable({ initialTab = 'all' }: UserListTableProps) {
               Organizational Reporting Lines
             </h3>
             <p style={{ margin: '4px 0 0', fontSize: '12px', color: 'var(--muted-text)' }}>
-              Enforced Structure: Admin → BUM → FLM → Rep. Marketing Manager reports directly to Admin.
+              Enforced Structure: Admin → BUM → Rep.
             </p>
           </div>
 
@@ -945,9 +941,7 @@ export function UserListTable({ initialTab = 'all' }: UserListTableProps) {
                     disabled={currentUser?.id === editingUser.id}
                   >
                     <option value="rep">Medical Representative</option>
-                    <option value="first_line_manager">First Line Manager</option>
                     <option value="business_unit_manager">Business Unit Manager</option>
-                    <option value="marketing_manager">Marketing Manager</option>
                     <option value="admin">Administrator</option>
                   </select>
                 </label>
@@ -1187,9 +1181,7 @@ export function UserListTable({ initialTab = 'all' }: UserListTableProps) {
                   }}
                 >
                   <option value="rep">Medical Representative</option>
-                  <option value="first_line_manager">First Line Manager</option>
                   <option value="business_unit_manager">Business Unit Manager</option>
-                  <option value="marketing_manager">Marketing Manager</option>
                   <option value="admin">Administrator</option>
                 </select>
               </label>
@@ -1377,16 +1369,12 @@ function HierarchyItem({ node, level }: { node: adminService.HierarchyNode; leve
                 ? 'var(--ocean-bg)'
                 : node.role === 'business_unit_manager'
                 ? 'rgba(16, 185, 129, 0.1)'
-                : node.role === 'first_line_manager'
-                ? 'rgba(245, 158, 11, 0.1)'
                 : 'rgba(99, 102, 241, 0.1)',
             color:
               node.role === 'admin'
                 ? 'var(--ocean)'
                 : node.role === 'business_unit_manager'
                 ? '#10b981'
-                : node.role === 'first_line_manager'
-                ? '#f59e0b'
                 : '#6366f1',
           }}
         >

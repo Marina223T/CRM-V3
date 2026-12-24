@@ -701,6 +701,225 @@ class TestAdminDashboardBusinessLogic(unittest.TestCase):
         self.assertEqual(d_cust["period_start"], str(TODAY))
         self.assertEqual(d_cust["period_end"], str(TODAY))
 
+    def test_09_company_quota_uses_company_target_only_and_handles_missing(self):
+        """Company quota reads scope_type='company' only, never sums BUM/Rep targets, and handles missing target."""
+        from app.models.target import Target
+
+        existing_comp = self.db.query(Target).filter(
+            Target.scope_type == "company",
+            Target.target_type == "sales_value",
+            Target.status == "active",
+        ).all()
+        for t in existing_comp:
+            t.status = "archived"
+        self.db.commit()
+
+        comp_tgt = None
+        try:
+            res_no_comp = self.admin_client.get("/api/v1/admin/dashboard?date_range=month")
+            self.assertEqual(res_no_comp.status_code, 200)
+            eq_none = res_no_comp.json()["enterprise_quota"]
+            self.assertFalse(eq_none["target_configured"])
+            self.assertIsNone(eq_none["target_amount_egp"])
+            self.assertIsNone(eq_none["achievement_pct"])
+
+            comp_tgt = Target(
+                name="Company Quota Target",
+                period_type="monthly",
+                scope_type="company",
+                scope_id="company",
+                target_type="sales_value",
+                target_value=Decimal("20000.00"),
+                period_start=datetime.combine(TODAY.replace(day=1), datetime.min.time(), tzinfo=timezone.utc),
+                period_end=datetime.combine(TODAY, datetime.max.time(), tzinfo=timezone.utc),
+                status="active",
+                created_by_id=self.admin.id,
+            )
+            self.db.add(comp_tgt)
+            self.db.commit()
+
+            res_with = self.admin_client.get("/api/v1/admin/dashboard?date_range=month")
+            self.assertEqual(res_with.status_code, 200)
+            eq = res_with.json()["enterprise_quota"]
+            self.assertTrue(eq["target_configured"])
+            self.assertEqual(eq["target_amount_egp"], 20000.0)
+            self.assertEqual(eq["achieved_amount_egp"], 8500.0)
+            self.assertEqual(eq["achievement_pct"], 42.5)
+        finally:
+            self.db.rollback()
+            if comp_tgt is not None and comp_tgt in self.db:
+                self.db.delete(comp_tgt)
+            for t in existing_comp:
+                t.status = "active"
+            self.db.commit()
+
+    def test_10_top_rep_ranks_by_eligible_net_issued_invoices_and_excludes_non_reps(self):
+        """Top Rep ranks active rep users by net issued invoice sales (total - credited) in period."""
+        from app.models.invoice import Invoice
+
+        rep2 = _create_user(self.db, f"rep2_{uuid.uuid4().hex[:6]}@test.local", "rep", "Top Rep Two")
+        bum = _create_user(self.db, f"bum_{uuid.uuid4().hex[:6]}@test.local", "business_unit_manager", "Not A Rep BUM")
+
+        inv_rep2 = Invoice(
+            invoice_number=f"INV-TOP-{uuid.uuid4().hex[:6]}",
+            distributor_id=self.dist.id,
+            employee_id=rep2.id,
+            issue_date=TODAY,
+            currency="EGP",
+            status="partially_credited",
+            subtotal=Decimal("15000.00"),
+            total_amount=Decimal("15000.00"),
+            credited_amount=Decimal("2000.00"),
+            remaining_receivable=Decimal("13000.00"),
+            created_by_id=self.admin.id,
+        )
+        inv_bum = Invoice(
+            invoice_number=f"INV-BUM-{uuid.uuid4().hex[:6]}",
+            distributor_id=self.dist.id,
+            employee_id=bum.id,
+            issue_date=TODAY,
+            currency="EGP",
+            status="issued",
+            subtotal=Decimal("99000.00"),
+            total_amount=Decimal("99000.00"),
+            credited_amount=Decimal("0.00"),
+            remaining_receivable=Decimal("99000.00"),
+            created_by_id=self.admin.id,
+        )
+        self.db.add_all([inv_rep2, inv_bum])
+        self.db.commit()
+        try:
+            res = self.admin_client.get("/api/v1/admin/dashboard?date_range=month")
+            self.assertEqual(res.status_code, 200)
+            top_reps = res.json()["top_reps"]
+            self.assertGreaterEqual(len(top_reps), 1)
+            self.assertEqual(top_reps[0]["id"], str(rep2.id))
+            self.assertEqual(top_reps[0]["name"], "Top Rep Two")
+            self.assertEqual(top_reps[0]["sales_egp"], 13000.0)
+            self.assertFalse(any(r["id"] == str(bum.id) for r in top_reps))
+        finally:
+            self.db.delete(inv_rep2)
+            self.db.delete(inv_bum)
+            self.db.delete(rep2)
+            self.db.delete(bum)
+            self.db.commit()
+
+    def test_11_recent_activities_include_invoice_entity_id_and_admin_can_fetch_invoice(self):
+        """Timeline invoice activity exposes entity_id and Admin can fetch that invoice via /invoices/{id}."""
+        res = self.admin_client.get("/api/v1/admin/dashboard?date_range=month")
+        self.assertEqual(res.status_code, 200)
+        acts = res.json()["recent_activities"]
+        inv_act = next((a for a in acts if a["activity_type"] == "invoice"), None)
+        self.assertIsNotNone(inv_act)
+        self.assertTrue(inv_act.get("entity_id"))
+
+        inv_res = self.admin_client.get(f"/api/v1/invoices/{inv_act['entity_id']}")
+        self.assertEqual(inv_res.status_code, 200)
+        self.assertEqual(inv_res.json()["id"], inv_act["entity_id"])
+
+    def test_12_doctor_call_frequency_math_exclusions_and_periods(self):
+        """Doctor Call Frequency computes Calls/Unique HCPs, excludes cancelled/HCO visits, and respects period."""
+        from app.models.hcp import HCP
+        from app.models.hco import HCO
+        from app.services.admin_dashboard_service import calculate_doctor_visit_frequency
+
+        hcps = []
+        created_visits = []
+        hco = None
+        future_day = TODAY + timedelta(days=365)
+        try:
+            for i in range(9):
+                h = HCP(
+                    full_name=f"Freq HCP {i} {uuid.uuid4().hex[:4]}",
+                    professional_title="Dr.",
+                    hcp_type="doctor",
+                    classification="Class A",
+                    region="Cairo",
+                    is_active=True,
+                )
+                self.db.add(h)
+                hcps.append(h)
+            hco = HCO(name=f"Freq HCO {uuid.uuid4().hex[:4]}", hco_type="pharmacy", is_active=True)
+            self.db.add(hco)
+            self.db.flush()
+
+            # Scenario A: 9 completed visits to 9 distinct HCPs on future_day -> avg = 1.0
+            for i, h in enumerate(hcps):
+                v = Visit(
+                    visit_code=f"V-9X9-{i}-{uuid.uuid4().hex[:4]}",
+                    rep_id=self.rep.id,
+                    hcp_id=h.id,
+                    planned_date=datetime.combine(future_day, datetime.min.time(), tzinfo=timezone.utc),
+                    actual_date=datetime.combine(future_day, datetime.min.time(), tzinfo=timezone.utc),
+                    status="completed",
+                )
+                self.db.add(v)
+                created_visits.append(v)
+
+            # Cancelled and scheduled visits on same day -> must be excluded
+            v_cancel = Visit(
+                visit_code=f"V-CAN-{uuid.uuid4().hex[:4]}",
+                rep_id=self.rep.id,
+                hcp_id=hcps[0].id,
+                planned_date=datetime.combine(future_day, datetime.min.time(), tzinfo=timezone.utc),
+                actual_date=datetime.combine(future_day, datetime.min.time(), tzinfo=timezone.utc),
+                status="cancelled",
+            )
+            v_sched = Visit(
+                visit_code=f"V-SCH-{uuid.uuid4().hex[:4]}",
+                rep_id=self.rep.id,
+                hcp_id=hcps[1].id,
+                hco_id=hco.id,
+                planned_date=datetime.combine(future_day, datetime.min.time(), tzinfo=timezone.utc),
+                status="scheduled",
+            )
+            self.db.add_all([v_cancel, v_sched])
+            created_visits.extend([v_cancel, v_sched])
+            self.db.commit()
+
+            freq_a = calculate_doctor_visit_frequency(self.db, future_day, future_day)
+            self.assertEqual(freq_a.total_completed_doctor_visits, 9)
+            self.assertEqual(freq_a.distinct_doctors_visited, 9)
+            self.assertEqual(freq_a.average_visits_per_doctor, 1.0)
+
+            # Scenario B: 9 completed visits to 3 distinct HCPs on future_day + 1 -> avg = 3.0
+            future_day_b = future_day + timedelta(days=1)
+            for i in range(9):
+                v = Visit(
+                    visit_code=f"V-9X3-{i}-{uuid.uuid4().hex[:4]}",
+                    rep_id=self.rep.id,
+                    hcp_id=hcps[i % 3].id,
+                    planned_date=datetime.combine(future_day_b, datetime.min.time(), tzinfo=timezone.utc),
+                    actual_date=datetime.combine(future_day_b, datetime.min.time(), tzinfo=timezone.utc),
+                    status="completed",
+                )
+                self.db.add(v)
+                created_visits.append(v)
+            self.db.commit()
+
+            freq_b = calculate_doctor_visit_frequency(self.db, future_day_b, future_day_b)
+            self.assertEqual(freq_b.total_completed_doctor_visits, 9)
+            self.assertEqual(freq_b.distinct_doctors_visited, 3)
+            self.assertEqual(freq_b.average_visits_per_doctor, 3.0)
+
+            # Scenario C: empty period -> 0 calls, 0 HCPs, 0.0 avg (no division by zero)
+            empty_day = future_day + timedelta(days=30)
+            freq_empty = calculate_doctor_visit_frequency(self.db, empty_day, empty_day)
+            self.assertEqual(freq_empty.total_completed_doctor_visits, 0)
+            self.assertEqual(freq_empty.distinct_doctors_visited, 0)
+            self.assertEqual(freq_empty.average_visits_per_doctor, 0.0)
+        finally:
+            self.db.rollback()
+            for v in created_visits:
+                if v.id:
+                    self.db.query(Visit).filter(Visit.id == v.id).delete(synchronize_session=False)
+            for h in hcps:
+                if h.id:
+                    self.db.query(HCP).filter(HCP.id == h.id).delete(synchronize_session=False)
+            if hco and hco.id:
+                self.db.query(HCO).filter(HCO.id == hco.id).delete(synchronize_session=False)
+            self.db.commit()
+
 
 if __name__ == "__main__":
     unittest.main()

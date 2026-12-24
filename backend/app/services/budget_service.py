@@ -34,22 +34,17 @@ class BudgetService:
         scope_type: str,
         scope_id: Optional[str],
     ) -> None:
-        from app.services.org_scope import get_scoped_flm_ids, is_rep_in_scope
+        from app.services.org_scope import is_rep_in_scope
 
         if actor.role == "admin":
             return
-        if actor.role in ("business_unit_manager", "first_line_manager"):
+        if actor.role == "business_unit_manager":
             if scope_type == "rep" and scope_id:
                 try:
                     target_uuid = uuid.UUID(scope_id)
                 except ValueError:
                     raise HTTPException(status_code=422, detail="Invalid employee scope_id UUID.")
-                in_rep_scope = is_rep_in_scope(db, actor, target_uuid, include_inactive=False)
-                in_flm_scope = False
-                if actor.role == "business_unit_manager":
-                    flm_ids = get_scoped_flm_ids(db, actor, include_inactive=False) or set()
-                    in_flm_scope = target_uuid in flm_ids
-                if not (in_rep_scope or in_flm_scope):
+                if not is_rep_in_scope(db, actor, target_uuid, include_inactive=False):
                     raise HTTPException(
                         status_code=403,
                         detail="Cannot allocate budget to an employee outside your organizational scope.",
@@ -72,79 +67,36 @@ class BudgetService:
         parent_budget_id: Optional[uuid.UUID] = None,
         exclude_budget_id: Optional[uuid.UUID] = None,
     ) -> Optional[uuid.UUID]:
-        if actor.role not in ("business_unit_manager", "first_line_manager") or scope_type != "rep":
+        if actor.role != "business_unit_manager" or scope_type != "rep":
             return parent_budget_id
 
         parent: Optional[Budget] = None
-        if actor.role == "business_unit_manager":
-            if parent_budget_id is not None:
-                parent = db.query(Budget).filter(Budget.id == parent_budget_id).with_for_update().first()
-                if not parent:
-                    raise HTTPException(status_code=404, detail="Parent BUM budget not found.")
-            else:
-                parent = (
-                    db.query(Budget)
-                    .filter(
-                        Budget.scope_type == "bum",
-                        Budget.scope_id == str(actor.id),
-                        Budget.status == "active",
-                        Budget.period_start <= period_start,
-                        Budget.period_end >= period_end,
-                    )
-                    .order_by(Budget.amount_allocated.desc())
-                    .with_for_update()
-                    .first()
-                )
-                if not parent:
-                    raise HTTPException(
-                        status_code=400,
-                        detail="No active BUM budget covers this period to distribute from.",
-                    )
-
-            if parent.scope_type != "bum" or parent.scope_id != str(actor.id):
-                raise HTTPException(status_code=403, detail="Parent budget does not belong to your BUM scope.")
+        if parent_budget_id is not None:
+            parent = db.query(Budget).filter(Budget.id == parent_budget_id).with_for_update().first()
+            if not parent:
+                raise HTTPException(status_code=404, detail="Parent BUM budget not found.")
         else:
-            # First Line Manager: may only allocate from a budget explicitly assigned to their management scope
-            flm_terr_ids = {
-                str(r[0])
-                for r in db.query(UserTerritoryAssignment.territory_id)
-                .filter(UserTerritoryAssignment.user_id == actor.id, UserTerritoryAssignment.is_active.is_(True))
-                .all()
-            }
-            if parent_budget_id is not None:
-                parent = db.query(Budget).filter(Budget.id == parent_budget_id).first()
-                if not parent:
-                    raise HTTPException(status_code=404, detail="Parent manager budget not found.")
-                is_flm_owned = (parent.scope_type == "rep" and parent.scope_id == str(actor.id)) or (
-                    parent.scope_type == "territory" and parent.scope_id in flm_terr_ids
+            parent = (
+                db.query(Budget)
+                .filter(
+                    Budget.scope_type == "bum",
+                    Budget.scope_id == str(actor.id),
+                    Budget.status == "active",
+                    Budget.period_start <= period_start,
+                    Budget.period_end >= period_end,
                 )
-                if not is_flm_owned:
-                    raise HTTPException(
-                        status_code=403,
-                        detail="Parent budget is not explicitly assigned to your management scope.",
-                    )
-            else:
-                from sqlalchemy import or_
+                .order_by(Budget.amount_allocated.desc())
+                .with_for_update()
+                .first()
+            )
+            if not parent:
+                raise HTTPException(
+                    status_code=400,
+                    detail="No active BUM budget covers this period to distribute from.",
+                )
 
-                scope_filters = [(Budget.scope_type == "rep") & (Budget.scope_id == str(actor.id))]
-                if flm_terr_ids:
-                    scope_filters.append((Budget.scope_type == "territory") & (Budget.scope_id.in_(flm_terr_ids)))
-                parent = (
-                    db.query(Budget)
-                    .filter(
-                        or_(*scope_filters),
-                        Budget.status == "active",
-                        Budget.period_start <= period_start,
-                        Budget.period_end >= period_end,
-                    )
-                    .order_by(Budget.amount_allocated.desc())
-                    .first()
-                )
-                if not parent:
-                    raise HTTPException(
-                        status_code=400,
-                        detail="No active budget is explicitly assigned to your management scope to distribute from.",
-                    )
+        if parent.scope_type != "bum" or parent.scope_id != str(actor.id):
+            raise HTTPException(status_code=403, detail="Parent budget does not belong to your BUM scope.")
 
         if parent.status != "active":
             raise HTTPException(status_code=400, detail="Parent budget must be active to distribute from.")
@@ -181,17 +133,12 @@ class BudgetService:
         if b.scope_type == "rep":
             if b.scope_id == str(actor.id):
                 return True
-            if actor.role == "business_unit_manager":
-                from app.services.org_scope import get_scoped_flm_ids
-                flm_ids = {str(f) for f in (get_scoped_flm_ids(db, actor, include_inactive=True) or set())}
-                if b.scope_id in flm_ids:
-                    return True
             scoped = get_scoped_rep_ids(db, actor, include_inactive=True)
             if scoped is not None:
                 return b.scope_id in {str(r) for r in scoped}
             return False
         if b.scope_type == "territory":
-            if actor.role in ("business_unit_manager", "first_line_manager"):
+            if actor.role == "business_unit_manager":
                 return True
             terr_ids = {
                 str(r[0])
@@ -377,7 +324,7 @@ class BudgetService:
             if payload.amount_allocated is not None
             else Decimal(str(b.amount_allocated)).quantize(Decimal("0.01"))
         )
-        if b.parent_budget_id or (actor.role in ("business_unit_manager", "first_line_manager") and b.scope_type == "rep"):
+        if b.parent_budget_id or (actor.role == "business_unit_manager" and b.scope_type == "rep"):
             BudgetService._validate_and_resolve_parent_budget(
                 db=db,
                 actor=actor,
@@ -603,9 +550,9 @@ class BudgetService:
         actor: User,
         ip: Optional[str] = None,
     ) -> BudgetAllocationLogResponse:
-        from app.services.org_scope import get_scoped_flm_ids, is_rep_in_scope
+        from app.services.org_scope import is_rep_in_scope
 
-        if actor.role not in ("admin", "business_unit_manager", "first_line_manager"):
+        if actor.role not in ("admin", "business_unit_manager"):
             raise HTTPException(status_code=403, detail="Only Admins and authorized Managers can reallocate budgets.")
 
         # Validate recipient is active and in actor's hierarchy
@@ -614,12 +561,7 @@ class BudgetService:
             raise HTTPException(status_code=404, detail="Recipient employee not found or inactive.")
 
         if actor.role != "admin":
-            in_rep = is_rep_in_scope(db, actor, recipient.id, include_inactive=False)
-            in_flm = False
-            if actor.role == "business_unit_manager":
-                flm_ids = get_scoped_flm_ids(db, actor, include_inactive=False) or set()
-                in_flm = recipient.id in flm_ids
-            if not (in_rep or in_flm):
+            if not is_rep_in_scope(db, actor, recipient.id, include_inactive=False):
                 raise HTTPException(status_code=403, detail="Recipient employee is outside your authorized hierarchy.")
 
         # Lock source budget with FOR UPDATE

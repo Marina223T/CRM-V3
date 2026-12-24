@@ -530,12 +530,20 @@ function ProductCommercialPerformanceMatrix({
 
                     {/* Sell-Out (Secondary Sales Value & Quantity Net of Returns) */}
                     <td style={{ padding: '14px 14px' }}>
-                      <div style={{ fontWeight: 800, color: 'var(--heading-text, #0F172A)' }}>
-                        {formatCurrencyCompact(p.sell_out_value_egp, 'EGP', locale)}
-                      </div>
-                      <div style={{ fontSize: '0.74rem', color: 'var(--muted-text, #64748B)' }}>
-                        {p.sell_out_quantity.toLocaleString()} {isAr ? 'وحدة (صافي)' : 'units net'}
-                      </div>
+                      {p.sell_out_value_egp === 0 && p.sell_out_quantity === 0 ? (
+                        <div style={{ fontSize: '0.78rem', color: 'var(--muted-text, #64748B)' }}>
+                          {isAr ? 'لا توجد حركات Sell-out مسجلة' : 'No Sell-out transactions recorded.'}
+                        </div>
+                      ) : (
+                        <>
+                          <div style={{ fontWeight: 800, color: 'var(--heading-text, #0F172A)' }}>
+                            {formatCurrencyCompact(p.sell_out_value_egp, 'EGP', locale)}
+                          </div>
+                          <div style={{ fontSize: '0.74rem', color: 'var(--muted-text, #64748B)' }}>
+                            {p.sell_out_quantity.toLocaleString()} {isAr ? 'وحدة (صافي)' : 'units net'}
+                          </div>
+                        </>
+                      )}
                     </td>
 
                     {/* Invoiced Net Revenue Attributable */}
@@ -557,7 +565,13 @@ function ProductCommercialPerformanceMatrix({
                               {achievePct.toFixed(1)}%
                             </span>
                             <span style={{ color: 'var(--muted-text, #64748B)', fontSize: '0.72rem' }}>
-                              {isAr ? 'الهدف' : 'Target'}: {p.target_type === 'units_sold' ? `${p.target_value?.toLocaleString()} u` : formatCurrencyCompact(p.target_value ?? 0, 'EGP', locale)}
+                              {isAr ? 'الهدف' : 'Target'}:{' '}
+                              {p.target_type === 'sales_quantity' ||
+                              p.target_type === 'sellout_quantity' ||
+                              p.target_type === 'sample_quantity' ||
+                              p.target_type === 'units_sold'
+                                ? `${p.target_value?.toLocaleString()} ${isAr ? 'وحدة' : 'units'}`
+                                : formatCurrencyCompact(p.target_value ?? 0, 'EGP', locale)}
                             </span>
                           </div>
                           <div style={{ width: '90px', height: '6px', background: 'var(--border-subtle, #E2E8F0)', borderRadius: '4px', overflow: 'hidden' }}>
@@ -710,9 +724,20 @@ export function AdminDashboard({
       badgeVariant: a.badge_variant as any,
       icon: a.activity_type === 'invoice' ? DollarSign : CalendarCheck,
       detail: a.detail || undefined,
-      onClick: () => setActive(a.activity_type === 'invoice' ? 'Invoices' : 'Visits'),
+      onClick: () => {
+        if (a.activity_type === 'invoice') {
+          const invoiceId = a.entity_id || a.id.replace(/^inv-/, '')
+          if (onNavigateWithFilter) {
+            onNavigateWithFilter('Invoices & Sell-in', { filter: invoiceId })
+          } else {
+            setActive('Invoices & Sell-in')
+          }
+          return
+        }
+        setActive('Visits')
+      },
     }))
-  }, [dashboardData, isAr, setActive])
+  }, [dashboardData, isAr, onNavigateWithFilter, setActive])
 
   const revKpi = dashboardData?.revenue
   const sellOutKpi = dashboardData?.sell_out
@@ -812,9 +837,7 @@ export function AdminDashboard({
               ? revenueTrendPoints
               : undefined
           }
-          onClick={() =>
-            onNavigateWithFilter ? onNavigateWithFilter('Reports', { filter: 'sales-performance' }) : setActive('Reports')
-          }
+          onClick={() => setActive('Invoices & Sell-in')}
         />
 
         {/* KPI 2: Sell-out Dashboard Card — Purple */}
@@ -834,9 +857,7 @@ export function AdminDashboard({
           isPositive={(sellOutKpi?.growth_pct ?? 0) >= 0}
           variant="purple"
           icon={Package}
-          onClick={() =>
-            onNavigateWithFilter ? onNavigateWithFilter('Reports', { filter: 'sales-distribution' }) : setActive('Reports')
-          }
+          onClick={() => setActive('Sell-out')}
         />
 
         {/* KPI 3: Cash Collected — Green */}
@@ -862,17 +883,25 @@ export function AdminDashboard({
         {/* KPI 4: Doctor Call Frequency — Teal */}
         <MetricCard
           title={isAr ? 'تردد زيارات الأطباء' : 'Doctor Call Frequency'}
-          value={`${dashboardData?.doctor_frequency?.average_visits_per_doctor ?? 0} ${isAr ? 'زيارة/طبيب' : 'avg/HCP'}`}
+          value={
+            (dashboardData?.doctor_frequency?.distinct_doctors_visited ?? 0) > 0
+              ? `${dashboardData?.doctor_frequency?.average_visits_per_doctor ?? 0} ${isAr ? 'زيارة/طبيب' : 'avg/HCP'}`
+              : isAr
+              ? 'لا توجد زيارات'
+              : 'No HCP calls'
+          }
           subtext={
-            isAr
-              ? `${dashboardData?.doctor_frequency?.total_completed_doctor_visits ?? 0} زيارة لـ ${dashboardData?.doctor_frequency?.distinct_doctors_visited ?? 0} طبيب`
-              : `${dashboardData?.doctor_frequency?.total_completed_doctor_visits ?? 0} calls to ${dashboardData?.doctor_frequency?.distinct_doctors_visited ?? 0} HCPs`
+            (dashboardData?.doctor_frequency?.distinct_doctors_visited ?? 0) > 0
+              ? isAr
+                ? `${dashboardData?.doctor_frequency?.total_completed_doctor_visits ?? 0} زيارة لـ ${dashboardData?.doctor_frequency?.distinct_doctors_visited ?? 0} طبيب`
+                : `${dashboardData?.doctor_frequency?.total_completed_doctor_visits ?? 0} calls to ${dashboardData?.doctor_frequency?.distinct_doctors_visited ?? 0} HCPs`
+              : isAr
+              ? 'لا توجد زيارات أطباء مكتملة في هذه الفترة'
+              : 'No completed HCP visits in this period'
           }
           variant="teal"
           icon={CalendarCheck}
-          onClick={() =>
-            onNavigateWithFilter ? onNavigateWithFilter('Reports', { filter: 'visits-medical' }) : setActive('Reports')
-          }
+          onClick={() => setActive('Visits')}
         />
 
         {/* KPI 5: Strategic Quota Attainment Hero Card — Navy */}
@@ -887,7 +916,9 @@ export function AdminDashboard({
               : 'No company target set'
           }
           subtitle={
-            isAr
+            quota?.target_amount_egp != null
+              ? `${formatCurrencyCompact(quota.achieved_amount_egp ?? revKpi?.net_revenue_egp ?? 0, 'EGP', lang)} / ${formatCurrencyCompact(quota.target_amount_egp, 'EGP', lang)}`
+              : isAr
               ? `${quota?.active_reps_count ?? 0} مندوب ميداني نشط عبر الجمهورية`
               : `${quota?.active_reps_count ?? 0} active field reps across all BUs`
           }
@@ -896,8 +927,8 @@ export function AdminDashboard({
           footerRight={
             quota?.achievement_pct == null
               ? isAr
-                ? 'غير محدد'
-                : 'Unconfigured'
+                ? 'إعداد في الأهداف ←'
+                : 'Configure in Targets →'
               : quota.achievement_pct >= 100
               ? isAr
                 ? 'متجاوز للمستهدف'
@@ -906,9 +937,7 @@ export function AdminDashboard({
               ? 'على المسار'
               : 'On Track'
           }
-          onClick={() =>
-            onNavigateWithFilter ? onNavigateWithFilter('Reports', { filter: 'targets-performance' }) : setActive('Reports')
-          }
+          onClick={() => setActive('Targets')}
         />
       </div>
 
@@ -943,9 +972,7 @@ export function AdminDashboard({
           <DoctorVisitFrequencyWidget
             frequency={dashboardData?.doctor_frequency}
             lang={lang}
-            onNavigate={() =>
-              onNavigateWithFilter ? onNavigateWithFilter('Reports', { filter: 'visits-medical' }) : setActive('Reports')
-            }
+            onNavigate={() => setActive('Visits')}
           />
         </div>
       </div>
@@ -987,7 +1014,7 @@ export function AdminDashboard({
               </h4>
             </div>
             <span style={{ fontSize: '0.75rem', color: 'var(--muted-text, #64748B)', fontWeight: 700 }}>
-              {isAr ? 'حسب نسبة الهدف' : 'By Quota %'}
+              {isAr ? 'حسب صافي المبيعات' : 'By Net Sales'}
             </span>
           </div>
 
@@ -1037,11 +1064,13 @@ export function AdminDashboard({
 
                   <div style={{ textAlign: isAr ? 'left' : 'right' }}>
                     <div style={{ fontWeight: 800, color: '#059669', fontSize: '0.98rem' }}>
-                      {(rep.achievement_pct ?? 0).toFixed(1)}%
-                    </div>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--muted-text, #64748B)' }}>
                       {formatCurrencyCompact(rep.sales_egp, 'EGP', lang)}
                     </div>
+                    {rep.achievement_pct != null && (
+                      <div style={{ fontSize: '0.75rem', color: 'var(--muted-text, #64748B)' }}>
+                        {rep.achievement_pct.toFixed(1)}% {isAr ? 'من الهدف' : 'of target'}
+                      </div>
+                    )}
                   </div>
                 </div>
               ))

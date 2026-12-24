@@ -5,6 +5,7 @@ import { StandardModal } from '@/ui/design-system/components/Modal'
 import { Button } from '@/ui/design-system/components/Button'
 import { FieldError } from '@/ui/design-system/components/FieldError'
 import { useT } from '@/lib/i18n'
+import { formatDate } from '@/lib/format'
 import { targetsApi, type Target } from '@/lib/targets/targets-service'
 import { emitDataChanged, showSuccessToast } from '@/lib/feedback/mutation-feedback'
 
@@ -117,7 +118,7 @@ export function SubmitManualAchievementModal({
             <option value="">{isAr ? '— اختر مستهدفاً نشطاً —' : '— Select active target —'}</option>
             {activeTargets.map((t) => (
               <option key={t.id} value={t.id}>
-                {t.name} ({t.period_start.slice(0, 10)} → {t.period_end.slice(0, 10)})
+                {t.name} ({formatDate(t.period_start, lang)} → {formatDate(t.period_end, lang)})
               </option>
             ))}
           </select>
@@ -141,6 +142,11 @@ export function SubmitManualAchievementModal({
           <div>
             <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, marginBottom: '6px' }}>
               {isAr ? 'تاريخ التحقيق' : 'Achievement Date'} *
+              {achievementDate && (
+                <span style={{ marginInlineStart: '6px', fontWeight: 700, color: 'var(--sky, #0284c7)' }}>
+                  ({formatDate(achievementDate, lang)})
+                </span>
+              )}
             </label>
             <input
               type="date"

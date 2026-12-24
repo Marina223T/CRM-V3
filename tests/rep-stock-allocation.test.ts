@@ -13,14 +13,12 @@ describe('Rep Stock Allocation Frontend Helpers & Integration', () => {
   it('enforces role visibility and filters eligible rep recipients', () => {
     assert.equal(canAllocateToRepRole('admin'), true)
     assert.equal(canAllocateToRepRole('business_unit_manager'), true)
-    assert.equal(canAllocateToRepRole('first_line_manager'), true)
     assert.equal(canAllocateToRepRole('rep'), false)
-    assert.equal(canAllocateToRepRole('marketing_manager'), false)
 
     const reps = filterEligibleRepRecipients([
       { id: '1', name: 'Admin User', role: 'admin', roleLabel: 'Admin' },
       { id: '2', name: 'Rep One', role: 'rep', roleLabel: 'Medical Rep' },
-      { id: '3', name: 'FLM User', role: 'first_line_manager', roleLabel: 'First Line Manager' },
+      { id: '3', name: 'BUM User', role: 'business_unit_manager', roleLabel: 'Business Unit Manager' },
     ])
     assert.deepEqual(reps.map((r) => r.id), ['2'])
   })

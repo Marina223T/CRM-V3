@@ -150,8 +150,37 @@ def test_rep_kpis_exclude_pre_creation_days_and_other_reps(monkeypatch):
             current_user=rep_b,
         )
 
-        # Rep A has not submitted today (after 18:00 deadline) -> only today (1 missing), NOT 4 prior days,
-        # and NOT Rep B's late/missing reports.
+        # Rep A has no visits or approved plan items on today -> 0 missing reports (days with no work are not flagged).
+        summary_a_empty = daily_report_service.get_daily_report_summary(
+            db=db,
+            current_user=rep_a,
+            start_date=now_cairo.date() - timedelta(days=6),
+            end_date=now_cairo.date(),
+        )
+        assert summary_a_empty["late_reports"] == 0
+        assert summary_a_empty["missing_reports_count"] == 0
+
+        # Once Rep A has an approved VisitPlanItem on today (2026-12-21) after deadline -> only today (1 missing),
+        # NOT 4 prior pre-creation days, and NOT Rep B's late/missing reports.
+        from app.models.hcp import HCP
+        from app.models.visit_plan import VisitPlan, VisitPlanItem
+
+        hcp = HCP(full_name=f"Dr Missing {uuid.uuid4().hex[:5]}", region="North region", is_active=True)
+        db.add(hcp)
+        db.flush()
+        vp = VisitPlan(
+            rep_id=rep_a.id,
+            title="Plan For Missing Check",
+            period_start=now_cairo.date(),
+            period_end=now_cairo.date(),
+            status="approved",
+        )
+        db.add(vp)
+        db.flush()
+        vpi = VisitPlanItem(plan_id=vp.id, hcp_id=hcp.id, planned_date=now_cairo.date(), status="planned")
+        db.add(vpi)
+        db.commit()
+
         summary_a = daily_report_service.get_daily_report_summary(
             db=db,
             current_user=rep_a,
@@ -163,6 +192,14 @@ def test_rep_kpis_exclude_pre_creation_days_and_other_reps(monkeypatch):
         assert all(m["rep_id"] == str(rep_a.id) for m in summary_a["missing_reports"])
         assert summary_a["missing_reports"][0]["report_date"] == now_cairo.date()
     finally:
+        from app.models.hcp import HCP
+        from app.models.visit_plan import VisitPlan, VisitPlanItem
+
+        vp_ids = [r[0] for r in db.query(VisitPlan.id).filter(VisitPlan.rep_id == rep_a.id).all()]
+        if vp_ids:
+            db.query(VisitPlanItem).filter(VisitPlanItem.plan_id.in_(vp_ids)).delete(synchronize_session=False)
+            db.query(VisitPlan).filter(VisitPlan.id.in_(vp_ids)).delete(synchronize_session=False)
+        db.commit()
         _cleanup_rep(db, rep_a.id)
         _cleanup_rep(db, rep_b.id)
         db.close()

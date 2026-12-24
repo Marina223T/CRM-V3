@@ -10,7 +10,7 @@ import {
   type WarehouseItem,
 } from '@/lib/inventory/inventory-service'
 import { productService, type ProductItem } from '@/lib/products/product-service'
-import { emitDataChanged, showErrorToast } from '@/lib/feedback/mutation-feedback'
+import { createSubmissionKey, emitDataChanged, showErrorToast } from '@/lib/feedback/mutation-feedback'
 import {
   filterEligibleRepRecipients,
   filterHealthyWarehouseBatches,
@@ -50,6 +50,7 @@ export function RepAllocationModal({
 
   const [saving, setSaving] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
+  const [idempotencyKey, setIdempotencyKey] = useState<string>(() => createSubmissionKey())
 
   useEffect(() => {
     if (!isOpen) return
@@ -57,6 +58,7 @@ export function RepAllocationModal({
     void (async () => {
       await Promise.resolve()
       if (cancelled) return
+      setIdempotencyKey(createSubmissionKey())
       setRefsLoading(true)
       setRefsError(null)
       setSubmitError(null)
@@ -159,8 +161,9 @@ export function RepAllocationModal({
         quantity: check.quantity,
         reason: reason.trim(),
         notes: notes.trim() || undefined,
-        idempotencyKey: `rep-alloc-${repId}-${warehouseId}-${productId}-${Date.now()}`,
+        idempotencyKey,
       })
+      setIdempotencyKey(createSubmissionKey())
       emitDataChanged('stock', 'warehouses', 'products', 'dashboard')
       const repName = reps.find((r) => r.id === repId)?.name || 'Rep'
       onSuccess(`Allocated ${res.total_quantity} units to ${repName}`)

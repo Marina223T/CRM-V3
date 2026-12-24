@@ -27,9 +27,7 @@ export function AllocateTargetModal({
   const isAr = lang === 'ar'
 
   const [scopeOptions, setScopeOptions] = useState<TargetScopeOptions | null>(null)
-  const [recipientType, setRecipientType] = useState<'flm_team' | 'rep'>(
-    role === 'first_line_manager' || role === 'business_unit_manager' ? 'rep' : 'flm_team',
-  )
+  const [recipientType] = useState<'rep'>('rep')
   const [recipientId, setRecipientId] = useState('')
   const [amount, setAmount] = useState('')
   const [notes, setNotes] = useState('')
@@ -58,9 +56,8 @@ export function AllocateTargetModal({
 
   const eligibleRecipients = useMemo(() => {
     if (!scopeOptions) return []
-    if (recipientType === 'flm_team') return scopeOptions.flms
     return scopeOptions.reps
-  }, [scopeOptions, recipientType])
+  }, [scopeOptions])
 
   if (!isOpen || !parentTarget) return null
 
@@ -150,25 +147,6 @@ export function AllocateTargetModal({
             <strong style={{ fontSize: '14px', color: '#059669' }}>{available.toLocaleString()}</strong>
           </div>
         </div>
-
-        {role !== 'first_line_manager' && role !== 'business_unit_manager' && (
-          <div>
-            <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '6px' }}>
-              {isAr ? 'نوع المستلم' : 'Recipient Role'}
-            </label>
-            <select
-              value={recipientType}
-              onChange={(e) => {
-                setRecipientType(e.target.value as 'flm_team' | 'rep')
-                setRecipientId('')
-              }}
-              style={{ width: '100%', padding: '8px 10px', borderRadius: '8px', border: '1px solid var(--border-input)' }}
-            >
-              <option value="flm_team">{isAr ? 'مشرف خط أول (FLM)' : 'First Line Manager (FLM)'}</option>
-              <option value="rep">{isAr ? 'مندوب مبيعات (Rep)' : 'Medical Representative (Rep)'}</option>
-            </select>
-          </div>
-        )}
 
         <div>
           <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '6px' }}>

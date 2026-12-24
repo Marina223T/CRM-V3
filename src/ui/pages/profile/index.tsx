@@ -22,8 +22,6 @@ function getRoleDisplayLabel(role: UserRole | string, isAr: boolean): string {
   const labels: Record<string, { en: string; ar: string }> = {
     admin: { en: 'Administrator', ar: 'مسؤول النظام' },
     business_unit_manager: { en: 'Business Unit Manager', ar: 'مدير وحدة الأعمال' },
-    first_line_manager: { en: 'First Line Manager', ar: 'مشرف خط أول' },
-    marketing_manager: { en: 'Marketing Manager', ar: 'مدير التسويق' },
     rep: { en: 'Medical Representative', ar: 'مندوب دعاية طبية' },
   }
   const entry = labels[role]

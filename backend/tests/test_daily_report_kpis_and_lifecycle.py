@@ -545,3 +545,153 @@ def test_cancellation_and_rescheduling_exclusion_and_duplicate_prevention(monkey
     finally:
         _cleanup(db, [rep.id], [hcp1.id, hcp2.id])
         db.close()
+
+
+def test_flm_bum_admin_daily_report_approval_chain_and_details(monkeypatch):
+    """
+    Verify:
+    - Rep -> direct manager (FLM) approval; unrelated FLM gets 403.
+    - BUM -> Admin approval only (another BUM gets 403; BUM cannot self-approve).
+    - get_daily_report_details includes actual completed visits and excludes scheduled visits.
+    """
+    db = SessionLocal()
+    cairo_tz = ZoneInfo("Africa/Cairo")
+    now_cairo = datetime(2026, 12, 21, 14, 0, 0, tzinfo=cairo_tz)
+    sfx = uuid.uuid4().hex[:6]
+
+    created_ts = (now_cairo - timedelta(days=2)).astimezone(ZoneInfo("UTC"))
+    admin_u = _mk_user(db, "admin", created_ts)
+    bum1 = _mk_user(db, "business_unit_manager", created_ts)
+    bum2 = _mk_user(db, "business_unit_manager", created_ts)
+    flm1 = _mk_user(db, "first_line_manager", created_ts, manager_id=bum1.id)
+    flm_other = _mk_user(db, "first_line_manager", created_ts, manager_id=bum2.id)
+    rep1 = _mk_user(db, "rep", created_ts, manager_id=flm1.id)
+    hcp = HCP(full_name=f"Dr DR Chain {sfx}", region="North region", is_active=True, assigned_rep_id=rep1.id)
+    hcp2 = HCP(full_name=f"Dr DR Sched {sfx}", region="North region", is_active=True, assigned_rep_id=rep1.id)
+    db.add_all([hcp, hcp2])
+    db.commit()
+
+    try:
+        cfg = daily_report_service.get_or_create_business_plan_config(db)
+        cfg.working_days = [6, 0, 1, 2, 3]
+        cfg.timezone_name = "Africa/Cairo"
+        db.commit()
+        monkeypatch.setattr(daily_report_service, "get_local_now", lambda db_arg: (now_cairo, cfg))
+
+        # 1 completed visit + 1 scheduled visit for rep1 today
+        v_done = Visit(
+            visit_code=f"V-DONE-{sfx}",
+            hcp_id=hcp.id,
+            rep_id=rep1.id,
+            planned_date=now_cairo,
+            actual_date=now_cairo,
+            visit_date=now_cairo.date(),
+            is_unplanned=True,
+            status="completed",
+            outcome="Product detailed",
+        )
+        v_sched = Visit(
+            visit_code=f"V-SCH-{sfx}",
+            hcp_id=hcp2.id,
+            rep_id=rep1.id,
+            planned_date=now_cairo + timedelta(hours=2),
+            visit_date=now_cairo.date(),
+            is_unplanned=False,
+            status="scheduled",
+        )
+        db.add_all([v_done, v_sched])
+        db.commit()
+
+        # Rep submits report -> details count only completed visit (1), not scheduled
+        rep_report = daily_report_service.submit_daily_report(
+            db, DailyReportSubmitRequest(report_date=now_cairo.date(), summary_notes="Visited doctor"), rep1
+        )
+        db.commit()
+
+        details = daily_report_service.get_daily_report_details(db, rep_report.id, flm1)
+        assert details["summary"]["total_actual_visits"] == 1
+        assert len(details["activities"]) == 1
+        assert details["activities"][0]["visit_code"] == v_done.visit_code
+
+        # Unrelated FLM, indirect BUM, and non-manager Admin CANNOT approve rep1's report (403)
+        for unauth in (flm_other, bum1, admin_u):
+            with pytest.raises(HTTPException) as exc_unauth:
+                daily_report_service.approve_daily_report(db, rep_report.id, unauth)
+            assert exc_unauth.value.status_code == 403
+            db.rollback()
+
+        # Admin still has system-wide view access over rep1's report (can_approve == False)
+        assert daily_report_service.can_user_review_report(db, admin_u, rep1.id) is False
+        assert any(r.id == rep_report.id for r in daily_report_service.list_daily_reports(db, admin_u))
+
+        # Direct FLM rejects with mandatory reason -> rejection reason & history preserved
+        rej_rep = daily_report_service.reject_daily_report(
+            db, rep_report.id, DailyReportRejectRequest(reason="Need visit outcome notes"), flm1
+        )
+        db.commit()
+        assert rej_rep.status == "rejected"
+        assert rej_rep.rejection_reason == "Need visit outcome notes"
+
+        # Rep resubmits -> direct FLM approves
+        daily_report_service.update_and_resubmit_daily_report(
+            db, rep_report.id, DailyReportUpdateRequest(summary_notes="Updated with outcome notes"), rep1
+        )
+        db.commit()
+        approved_rep = daily_report_service.approve_daily_report(db, rep_report.id, flm1)
+        db.commit()
+        assert approved_rep.status == "approved"
+
+        # Admin Correction remains a separate audited action
+        from app.models.audit_log import AuditLog
+        from app.schemas.daily_report import DailyReportAdminCorrectRequest
+        corrected = daily_report_service.admin_correct_daily_report(
+            db,
+            rep_report.id,
+            DailyReportAdminCorrectRequest(correction_reason="Audit adjustment", summary_notes="Corrected notes", status="approved"),
+            admin_u,
+        )
+        db.commit()
+        assert corrected.admin_corrected_by_id == admin_u.id
+        assert corrected.admin_corrected_at is not None
+        assert corrected.admin_correction_reason == "Audit adjustment"
+        assert db.query(AuditLog).filter(AuditLog.action == "DAILY_REPORT_ADMIN_CORRECTED", AuditLog.target_id == str(rep_report.id)).first() is not None
+
+        # FLM submits -> only actual direct manager (bum1) approves; unrelated bum2 and admin_u get 403
+        flm_report = daily_report_service.submit_daily_report(
+            db, DailyReportSubmitRequest(report_date=now_cairo.date(), summary_notes="FLM coaching day"), flm1
+        )
+        db.commit()
+        for unauth_flm in (bum2, admin_u, flm1):
+            with pytest.raises(HTTPException) as exc_flm:
+                daily_report_service.approve_daily_report(db, flm_report.id, unauth_flm)
+            assert exc_flm.value.status_code == 403
+            db.rollback()
+        approved_flm = daily_report_service.approve_daily_report(db, flm_report.id, bum1)
+        db.commit()
+        assert approved_flm.status == "approved"
+
+        # BUM submits own report -> another BUM gets 403, self-approve gets 403, Admin approves
+        bum_report = daily_report_service.submit_daily_report(
+            db, DailyReportSubmitRequest(report_date=now_cairo.date(), summary_notes="BUM field supervision"), bum1
+        )
+        db.commit()
+
+        with pytest.raises(HTTPException) as exc_self:
+            daily_report_service.approve_daily_report(db, bum_report.id, bum1)
+        assert exc_self.value.status_code == 403
+        db.rollback()
+
+        with pytest.raises(HTTPException) as exc_other_bum:
+            daily_report_service.approve_daily_report(db, bum_report.id, bum2)
+        assert exc_other_bum.value.status_code == 403
+        db.rollback()
+
+        # Admin sees BUM report and approves it
+        all_admin_reports = daily_report_service.list_daily_reports(db, admin_u)
+        assert any(r.id == bum_report.id for r in all_admin_reports)
+        approved_bum = daily_report_service.approve_daily_report(db, bum_report.id, admin_u)
+        db.commit()
+        assert approved_bum.status == "approved"
+    finally:
+        _cleanup(db, [rep1.id, flm1.id, flm_other.id, bum1.id, bum2.id, admin_u.id], [hcp.id, hcp2.id])
+        db.close()

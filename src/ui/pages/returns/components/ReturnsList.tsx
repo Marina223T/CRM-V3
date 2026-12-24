@@ -154,7 +154,7 @@ export function ReturnsList({
                 >
                   <td style={{ padding: '12px 14px', fontWeight: 700 }}>{cn.credit_note_number}</td>
                   <td style={{ padding: '12px 14px' }}>{cn.invoice_number || cn.invoice_id}</td>
-                  <td style={{ padding: '12px 14px' }}>{cn.distributor_name || '—'}</td>
+                  <td style={{ padding: '12px 14px' }}>{cn.customer_name || cn.hco_name || cn.distributor_name || '—'}</td>
                   <td style={{ padding: '12px 14px' }}>{formatDate(cn.issue_date)}</td>
                   <td style={{ padding: '12px 14px' }}>{cn.lines?.length ?? 0}</td>
                   <td style={{ padding: '12px 14px', fontWeight: 600 }}>

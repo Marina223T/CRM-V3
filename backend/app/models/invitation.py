@@ -19,8 +19,6 @@ from app.db.base import Base
 _USER_ROLE_ENUM = PGEnum(
     "admin",
     "business_unit_manager",
-    "first_line_manager",
-    "marketing_manager",
     "rep",
     name="user_role",
     create_type=False,

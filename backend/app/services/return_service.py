@@ -207,11 +207,6 @@ class ReturnService:
         page: int = 1,
         page_size: int = 50,
     ) -> Tuple[List[Dict[str, Any]], int]:
-        if current_user.role == "marketing_manager":
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Marketing Managers cannot access customer return requests.",
-            )
 
         query = db.query(ReturnRequest).options(
             selectinload(ReturnRequest.lines).selectinload(ReturnRequestLine.product),
@@ -269,11 +264,6 @@ class ReturnService:
 
     @staticmethod
     def get_return(db: Session, return_id: uuid.UUID, current_user: User) -> Dict[str, Any]:
-        if current_user.role == "marketing_manager":
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Marketing Managers cannot access customer return requests.",
-            )
         ret = db.query(ReturnRequest).filter(ReturnRequest.id == return_id).first()
         if not ret:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Return request not found.")
@@ -305,11 +295,6 @@ class ReturnService:
         customer_id: uuid.UUID,
         current_user: User,
     ) -> Any:
-        if current_user.role == "marketing_manager":
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Marketing Managers cannot create or access customer return requests.",
-            )
         if customer_type == "distributor":
             dist = db.query(Distributor).filter(Distributor.id == customer_id, Distributor.is_active.is_(True)).first()
             if not dist:
@@ -403,8 +388,6 @@ class ReturnService:
 
     @staticmethod
     def get_eligible_customers(db: Session, current_user: User) -> List[Dict[str, Any]]:
-        if current_user.role == "marketing_manager":
-            return []
 
         from app.services.crm_service import get_authorized_rep_ids
         accessible_reps = _accessible_rep_ids(db, current_user)
@@ -550,11 +533,6 @@ class ReturnService:
         current_user: User,
         ip: Optional[str] = None,
     ) -> Dict[str, Any]:
-        if current_user.role == "marketing_manager":
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Marketing Managers cannot create return requests.",
-            )
 
         if payload.idempotency_key:
             dup = db.query(ReturnRequest).filter(ReturnRequest.idempotency_key == payload.idempotency_key).first()
@@ -1110,7 +1088,7 @@ class ReturnService:
                     received_package_quantity=line_in.received_package_quantity,
                     received_quantity=recv_base_qty,
                     base_unit=req_line.base_unit,
-                    inspection_status="quarantine",
+                    inspection_status="pending_inspection",
                     quarantine_quantity=recv_base_qty,
                     receipt_movement_id=None,
                     created_at=now,
@@ -1123,7 +1101,7 @@ class ReturnService:
             all_received = all(l.received_quantity >= l.requested_quantity - Decimal("0.0001") for l in ret.lines)
             ret.receiving_status = "received" if all_received else "partially_received"
             if ret.inspection_status in ("not_started", "pending_inspection"):
-                ret.inspection_status = "in_quarantine"
+                ret.inspection_status = "pending_inspection"
             if ret.status not in ("approved",):
                 ret.status = "received" if all_received else "partially_received"
             ret.updated_at = now
@@ -1273,7 +1251,7 @@ class ReturnService:
                 received_package_quantity=line_in.received_package_quantity,
                 received_quantity=recv_base_qty,
                 base_unit=req_line.base_unit,
-                inspection_status="quarantine",
+                inspection_status="pending_inspection",
                 quarantine_quantity=recv_base_qty,
                 receipt_movement_id=movement.id,
                 created_at=now,
@@ -1322,9 +1300,8 @@ class ReturnService:
         ip: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
-        Inspects quarantined return receipt lines and classifies them into:
-        - saleable (released to StockBalance.quantity)
-        - quarantine (kept in StockBalance.quarantine_quantity)
+        Inspects pending return receipt lines and classifies them into:
+        - saleable (released to StockBalance.quantity, subject to expiry/quality checks)
         - damaged (moved to StockBalance.damaged_quantity)
         """
         if actor.role != "admin":
@@ -1338,6 +1315,7 @@ class ReturnService:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Return request not found.")
 
         now = datetime.now(timezone.utc)
+        today = now.date()
 
         for item in payload.lines:
             rcpt_line = (
@@ -1359,7 +1337,7 @@ class ReturnService:
             if rcpt_line.receipt.rep_id is None:
                 ReturnService._ensure_warehouse_receive_access(db, rcpt_line.receipt.warehouse_id, actor)
 
-            total_split = item.saleable_quantity + item.quarantine_quantity + item.damaged_quantity
+            total_split = item.saleable_quantity + item.damaged_quantity
             if abs(total_split - rcpt_line.received_quantity) > Decimal("0.0001"):
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
@@ -1368,6 +1346,20 @@ class ReturnService:
                         f"({rcpt_line.received_quantity})."
                     ),
                 )
+
+            if item.saleable_quantity > Decimal("0.0000") and rcpt_line.batch_id is not None:
+                batch = db.query(Batch).filter(Batch.id == rcpt_line.batch_id).first()
+                if batch and (
+                    (batch.expiry_date is not None and batch.expiry_date <= today)
+                    or batch.status in ("expired", "damaged")
+                ):
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=(
+                            f"Cannot classify expired or damaged batch '{batch.batch_number}' "
+                            f"(expiry: {batch.expiry_date}) as Saleable. Classify as Damaged instead."
+                        ),
+                    )
 
             req_line = (
                 db.query(ReturnRequestLine)
@@ -1378,7 +1370,7 @@ class ReturnService:
 
             # Compute deltas from previous disposition on this receipt line
             delta_saleable = item.saleable_quantity - rcpt_line.saleable_quantity
-            delta_quarantine = item.quarantine_quantity - rcpt_line.quarantine_quantity
+            delta_quarantine = Decimal("0.0000") - rcpt_line.quarantine_quantity
             delta_damaged = item.damaged_quantity - rcpt_line.damaged_quantity
 
             if rcpt_line.receipt.rep_id is not None:
@@ -1428,7 +1420,7 @@ class ReturnService:
                         reference_number=rcpt_line.receipt.receipt_number,
                         reason=(
                             f"Return Inspection Release ({ret.return_number}): "
-                            f"saleable={item.saleable_quantity}, quarantine={item.quarantine_quantity}, damaged={item.damaged_quantity}"
+                            f"saleable={item.saleable_quantity}, damaged={item.damaged_quantity}"
                         ),
                         notes=item.inspection_notes,
                         actor_id=actor.id,
@@ -1466,7 +1458,7 @@ class ReturnService:
                 req_line.damaged_quantity += delta_damaged
 
             rcpt_line.saleable_quantity = item.saleable_quantity
-            rcpt_line.quarantine_quantity = item.quarantine_quantity
+            rcpt_line.quarantine_quantity = Decimal("0.0000")
             rcpt_line.damaged_quantity = item.damaged_quantity
             rcpt_line.inspected_by_id = actor.id
             rcpt_line.inspected_at = now
@@ -1476,26 +1468,20 @@ class ReturnService:
                 rcpt_line.inspection_status = "saleable"
             elif abs(item.damaged_quantity - rcpt_line.received_quantity) <= Decimal("0.0001"):
                 rcpt_line.inspection_status = "damaged"
-            elif abs(item.quarantine_quantity - rcpt_line.received_quantity) <= Decimal("0.0001"):
-                rcpt_line.inspection_status = "quarantine"
             else:
                 rcpt_line.inspection_status = "partial"
 
-        any_quarantine = any(l.quarantine_quantity > Decimal("0.0001") for l in ret.lines)
         all_received_inspected = all(
             l.quarantine_quantity <= Decimal("0.0001") and l.received_quantity > Decimal("0.0000")
             for l in ret.lines
         )
         if all_received_inspected:
             ret.inspection_status = "completed"
-        elif any_quarantine:
-            ret.inspection_status = "in_quarantine"
+        else:
+            ret.inspection_status = "pending_inspection"
 
-        if ret.status not in ("approved", "rejected"):
-            if all_received_inspected:
-                ret.status = "inspected"
-            elif ret.status == "inspected" and any_quarantine:
-                ret.status = "received" if ret.receiving_status == "received" else "partially_received"
+        if ret.status not in ("approved", "rejected") and all_received_inspected:
+            ret.status = "inspected"
         ret.updated_at = now
 
         log_action(
@@ -1692,11 +1678,6 @@ class ReturnService:
         Count distinct return requests in the user's scope that have at least one
         recorded receipt line whose batch expiry_date was on or before its recorded receipt date.
         """
-        if current_user.role == "marketing_manager":
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Marketing Managers cannot access customer return requests.",
-            )
         q = (
             db.query(func.count(func.distinct(ReturnRequest.id)))
             .join(ReturnReceipt, ReturnReceipt.return_request_id == ReturnRequest.id)
@@ -1716,11 +1697,6 @@ class ReturnService:
 
     @staticmethod
     def get_returns_summary(db: Session, current_user: User) -> Dict[str, int]:
-        if current_user.role == "marketing_manager":
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Marketing Managers cannot access customer return requests.",
-            )
         q = db.query(ReturnRequest)
         scope_filter = ReturnService._scope_filter(db, current_user)
         if scope_filter is not None:

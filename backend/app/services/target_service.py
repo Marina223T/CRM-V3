@@ -68,7 +68,7 @@ _CAIRO_TZ = ZoneInfo("Africa/Cairo")
 _IDEMPOTENCY_LOCK = threading.Lock()
 _IDEMPOTENCY_CACHE: Dict[Tuple[str, str], Tuple[uuid.UUID, float]] = {}
 _IDEMPOTENCY_TTL_SECONDS = 300.0
-_UUID_SCOPE_TYPES = {"rep", "flm_team", "bum", "territory", "distributor"}
+_UUID_SCOPE_TYPES = {"rep", "bum", "territory", "distributor"}
 
 
 def _safe_uuid(value: Optional[str]) -> Optional[uuid.UUID]:
@@ -160,9 +160,6 @@ def _resolve_scope_rep_ids(db: Session, target: Target) -> Optional[List[uuid.UU
     if st == "rep":
         uid = _safe_uuid(sid)
         return [uid] if uid else []
-    if st == "flm_team":
-        uid = _safe_uuid(sid)
-        return _get_subordinate_rep_ids(db, uid) if uid else []
     if st == "bum":
         from app.services.org_scope import get_scoped_rep_ids
 
@@ -205,12 +202,6 @@ def _resolve_scope_name(db: Session, scope_type: str, scope_id: Optional[str]) -
             return scope_id
         u = db.get(User, uid)
         return u.full_name if u else scope_id
-    if scope_type == "flm_team":
-        uid = _safe_uuid(scope_id)
-        if not uid:
-            return scope_id
-        u = db.get(User, uid)
-        return f"Team of {u.full_name}" if u else scope_id
     return scope_id
 
 
@@ -222,7 +213,7 @@ def _calc_sales_value(db: Session, target: Target) -> Tuple[Decimal, str, str, d
     """
     SUM(net invoice value) from confirmed invoices (net of credit notes) in period.
     Eligible statuses: issued, partially_credited, fully_credited, partially_paid, fully_paid.
-    scope: rep/territory/distributor/flm_team/business_unit/company
+    scope: rep/territory/distributor/business_unit/company
     """
     from app.models.invoice import Invoice, InvoiceLine
     from app.models.hco import HCO
@@ -309,7 +300,7 @@ def _calc_sales_quantity(db: Session, target: Target) -> Tuple[Decimal, str, str
     """
     SUM(net invoiced quantity in base units) from confirmed invoices (net of credit notes) in period.
     Eligible statuses: issued, partially_credited, fully_credited, partially_paid, fully_paid.
-    scope: rep/territory/distributor/flm_team/business_unit/company
+    scope: rep/territory/distributor/business_unit/company
     """
     from app.models.invoice import Invoice, InvoiceLine
     from app.models.hco import HCO
@@ -572,7 +563,7 @@ CALCULATORS = {
 def _get_manual_achievement_totals(db: Session, target: Target) -> Tuple[Decimal, Decimal]:
     """Return (approved_manual_achieved, pending_manual_achieved) for target (and active child allocations if parent)."""
     target_ids = [target.id]
-    if target.scope_type in ("bum", "flm_team"):
+    if target.scope_type == "bum":
         child_ids = db.execute(
             select(Target.id).where(
                 Target.parent_target_id == target.id,
@@ -693,11 +684,6 @@ def _apply_permission_filter(q, current_user: User, db: Session):
     if role == "admin":
         return q  # see all
 
-    if role == "marketing_manager":
-        # Marketing manager has no access to targets
-        from sqlalchemy import literal
-        return q.where(literal(False))
-
     if role == "rep":
         # Only targets explicitly scoped to this rep
         return q.where(
@@ -707,32 +693,16 @@ def _apply_permission_filter(q, current_user: User, db: Session):
             )
         )
 
-    if role == "first_line_manager":
+    if role == "business_unit_manager":
         from app.services.org_scope import get_scoped_rep_ids
 
         rep_ids = get_scoped_rep_ids(db, current_user, include_inactive=True) or set()
         rep_id_strs = [str(r) for r in rep_ids]
         conditions = [
-            and_(Target.scope_type == "flm_team", Target.scope_id == str(current_user.id)),
-        ]
-        if rep_id_strs:
-            conditions.append(and_(Target.scope_type == "rep", Target.scope_id.in_(rep_id_strs)))
-        return q.where(or_(*conditions))
-
-    if role == "business_unit_manager":
-        from app.services.org_scope import get_scoped_flm_ids, get_scoped_rep_ids
-
-        rep_ids = get_scoped_rep_ids(db, current_user, include_inactive=True) or set()
-        rep_id_strs = [str(r) for r in rep_ids]
-        flm_ids = get_scoped_flm_ids(db, current_user, include_inactive=True) or set()
-        flm_id_strs = [str(f) for f in flm_ids]
-        conditions = [
             and_(Target.scope_type == "bum", Target.scope_id == str(current_user.id)),
         ]
         if rep_id_strs:
             conditions.append(and_(Target.scope_type == "rep", Target.scope_id.in_(rep_id_strs)))
-        if flm_id_strs:
-            conditions.append(and_(Target.scope_type == "flm_team", Target.scope_id.in_(flm_id_strs)))
         if not conditions:
             from sqlalchemy import literal
             return q.where(literal(False))
@@ -836,20 +806,11 @@ def _assert_can_manage_target(
     scope_id: Optional[str],
 ) -> None:
     from fastapi import HTTPException
-    from app.services.org_scope import get_scoped_flm_ids, is_rep_in_scope
+    from app.services.org_scope import is_rep_in_scope
 
     if current_user.role == "admin":
         return
     if current_user.role == "business_unit_manager":
-        if scope_type == "flm_team":
-            flm_uid = _safe_uuid(scope_id)
-            scoped_flms = get_scoped_flm_ids(db, current_user, include_inactive=False) or set()
-            if not flm_uid or flm_uid not in scoped_flms:
-                raise HTTPException(
-                    status_code=403,
-                    detail="Cannot assign target to a First Line Manager outside your Business Unit scope.",
-                )
-            return
         if scope_type == "rep":
             rep_uid = _safe_uuid(scope_id)
             if not rep_uid or not is_rep_in_scope(db, current_user, rep_uid, include_inactive=False):
@@ -860,22 +821,9 @@ def _assert_can_manage_target(
             return
         raise HTTPException(
             status_code=403,
-            detail="Business Unit Managers can only allocate targets to FLMs or Representatives within their scope.",
+            detail="Business Unit Managers can only allocate targets to Representatives within their scope.",
         )
-    if current_user.role == "first_line_manager":
-        if scope_type != "rep":
-            raise HTTPException(
-                status_code=403,
-                detail="First Line Managers can only allocate targets to Representatives within their team.",
-            )
-        rep_uid = _safe_uuid(scope_id)
-        if not rep_uid or not is_rep_in_scope(db, current_user, rep_uid, include_inactive=False):
-            raise HTTPException(
-                status_code=403,
-                detail="Cannot set target for a representative outside your organizational scope.",
-            )
-        return
-    raise HTTPException(status_code=403, detail="Only Admins or authorized Managers (for scoped team) can manage targets.")
+    raise HTTPException(status_code=403, detail="Only Admins or Business Unit Managers (for scoped team) can manage targets.")
 
 
 def _validate_parent_target_cap(
@@ -891,7 +839,7 @@ def _validate_parent_target_cap(
     exclude_target_id: Optional[uuid.UUID] = None,
 ) -> None:
     """If an active parent target exists for the manager's scope, ensure scoped rep targets do not exceed it."""
-    if current_user.role not in ("business_unit_manager", "first_line_manager") or scope_type != "rep":
+    if current_user.role != "business_unit_manager" or scope_type != "rep":
         return
 
     from fastapi import HTTPException
@@ -908,10 +856,7 @@ def _validate_parent_target_cap(
     else:
         parent_q = parent_q.where(Target.product_id.is_(None))
 
-    if current_user.role == "first_line_manager":
-        parent_q = parent_q.where(Target.scope_type == "flm_team", Target.scope_id == str(current_user.id))
-    else:
-        parent_q = parent_q.where(Target.scope_type == "bum", Target.scope_id == str(current_user.id))
+    parent_q = parent_q.where(Target.scope_type == "bum", Target.scope_id == str(current_user.id))
 
     parent_target = db.execute(parent_q.order_by(Target.target_value.desc())).scalar_one_or_none()
     if parent_target is None:
@@ -1207,7 +1152,7 @@ def get_target_achievement(db: Session, target_id: uuid.UUID, current_user: User
     remaining = max(Decimal("0.00"), Decimal(str(target.target_value)) - achieved)
 
     target_ids = [target.id]
-    if target.scope_type in ("bum", "flm_team"):
+    if target.scope_type == "bum":
         target_ids.extend(
             db.execute(
                 select(Target.id).where(Target.parent_target_id == target.id, Target.status != "archived")
@@ -1252,7 +1197,7 @@ def submit_manual_achievement(
     from fastapi import HTTPException
     from app.services.audit_service import log_action
 
-    if current_user.role not in ("rep", "first_line_manager", "business_unit_manager"):
+    if current_user.role not in ("rep", "business_unit_manager"):
         raise HTTPException(
             status_code=403,
             detail="Only Rep, FLM, and BUM accounts can submit manual achievement entries.",
@@ -1352,7 +1297,7 @@ def submit_manual_achievement(
 def list_pending_manual_achievements(db: Session, current_user: User) -> list[dict]:
     from fastapi import HTTPException
 
-    if current_user.role not in ("admin", "business_unit_manager", "first_line_manager"):
+    if current_user.role not in ("admin", "business_unit_manager"):
         raise HTTPException(status_code=403, detail="Only managers and Administrators can view pending achievement approvals.")
 
     q = (
@@ -1364,7 +1309,7 @@ def list_pending_manual_achievements(db: Session, current_user: User) -> list[di
     if current_user.role != "admin":
         q = q.where(
             User.manager_id == current_user.id,
-            User.role.in_(("rep", "first_line_manager")),
+            User.role == "rep",
         )
     rows = db.execute(q).scalars().all()
     return [_serialize_manual_entry(db, r) for r in rows]
@@ -1379,7 +1324,7 @@ def decide_manual_achievement(
     from fastapi import HTTPException
     from app.services.audit_service import log_action
 
-    if approver.role not in ("admin", "business_unit_manager", "first_line_manager"):
+    if approver.role not in ("admin", "business_unit_manager"):
         raise HTTPException(status_code=403, detail="You do not have permission to approve or reject achievements.")
 
     entry = db.execute(
@@ -1476,10 +1421,10 @@ def update_target(db: Session, target_id: uuid.UUID, payload: TargetUpdate, curr
         from fastapi import HTTPException
         raise HTTPException(status_code=422, detail="period_end must be after period_start.")
 
-    if current_user.role in ("business_unit_manager", "first_line_manager") and effective_scope_type != "rep":
+    if current_user.role == "business_unit_manager" and effective_scope_type != "rep":
         from fastapi import HTTPException
         raise HTTPException(status_code=403, detail="Managers cannot reassign a target to a higher-level scope.")
-    if current_user.role in ("business_unit_manager", "first_line_manager") and effective_scope_id:
+    if current_user.role == "business_unit_manager" and effective_scope_id:
         _assert_can_manage_target(db, current_user, effective_scope_type, effective_scope_id)
 
     effective_status = update_data.get("status", target.status)
@@ -1522,12 +1467,21 @@ def update_target(db: Session, target_id: uuid.UUID, payload: TargetUpdate, curr
         setattr(target, field, value)
     target.updated_by_id = current_user.id
 
+    def _json_safe(val: object) -> object:
+        if isinstance(val, Decimal):
+            return str(val)
+        if isinstance(val, (datetime, date)):
+            return val.isoformat()
+        if isinstance(val, uuid.UUID):
+            return str(val)
+        return val
+
     log = TargetAuditLog(
         target_id=target.id,
         action="updated",
         actor_id=current_user.id,
         old_value=old_snapshot,
-        new_value={k: str(v) if isinstance(v, Decimal) else v for k, v in update_data.items()},
+        new_value={k: _json_safe(v) for k, v in update_data.items()},
     )
     db.add(log)
     db.commit()
@@ -1577,9 +1531,6 @@ def get_summary(db: Session, current_user: User) -> dict:
     target_id_set = {t.id for t in targets}
 
     for t in targets:
-        # Avoid double-counting child allocations when parent target is also in scope
-        if t.parent_target_id and t.parent_target_id in target_id_set:
-            continue
         try:
             achieved, auto_av, app_man, pend_man, pct, _, _, _ = compute_achievement_breakdown(db, t)
         except Exception:
@@ -1711,7 +1662,7 @@ def get_rep_leaderboard(
     period_start: Optional[str] = None,
     period_end: Optional[str] = None,
 ) -> dict:
-    if current_user.role not in ("admin", "first_line_manager", "business_unit_manager"):
+    if current_user.role not in ("admin", "business_unit_manager"):
         from fastapi import HTTPException
         raise HTTPException(status_code=403, detail="Insufficient permissions for leaderboard.")
 
@@ -1773,7 +1724,7 @@ def allocate_from_parent_target(
 ) -> dict:
     """
     Distribute part or all of a parent target's unallocated amount to an eligible
-    subordinate FLM (flm_team) or Rep (rep) within the manager's hierarchy.
+    subordinate Rep (rep) within the manager's hierarchy.
     Uses SELECT ... FOR UPDATE on the parent target to prevent concurrent over-allocation.
     """
     from fastapi import HTTPException
@@ -1792,11 +1743,8 @@ def allocate_from_parent_target(
     elif current_user.role == "business_unit_manager":
         if parent.scope_type != "bum" or parent.scope_id != str(current_user.id):
             raise HTTPException(status_code=403, detail="You can only allocate from your own assigned BUM target.")
-    elif current_user.role == "first_line_manager":
-        if parent.scope_type != "flm_team" or parent.scope_id != str(current_user.id):
-            raise HTTPException(status_code=403, detail="You can only allocate from your own FLM team target.")
     else:
-        raise HTTPException(status_code=403, detail="Only Admins, BUMs, or FLMs can allocate targets.")
+        raise HTTPException(status_code=403, detail="Only Admins or BUMs can allocate targets.")
 
     _assert_can_manage_target(db, current_user, payload.recipient_scope_type, payload.recipient_scope_id)
 
@@ -1889,55 +1837,35 @@ def get_scope_options(db: Session, current_user: User) -> dict:
     from fastapi import HTTPException
     from app.models.territory import Territory
     from app.models.sell_out import Distributor
-    from app.services.org_scope import get_scoped_flm_ids, get_scoped_rep_ids
+    from app.services.org_scope import get_scoped_rep_ids
 
     role = current_user.role
-    if role not in ("admin", "business_unit_manager", "first_line_manager", "rep"):
+    if role not in ("admin", "business_unit_manager", "rep"):
         raise HTTPException(
             status_code=403,
             detail="You do not have permission to view target scope options.",
         )
 
     reps_q = select(User).where(and_(User.role == "rep", User.is_active.is_(True)))
-    flms_q = select(User).where(and_(User.role == "first_line_manager", User.is_active.is_(True)))
     bums_q = select(User).where(and_(User.role == "business_unit_manager", User.is_active.is_(True)))
 
     if role == "admin":
         rep_rows = db.execute(reps_q.order_by(User.full_name)).scalars().all()
-        flm_rows = db.execute(flms_q.order_by(User.full_name)).scalars().all()
         bum_rows = db.execute(bums_q.order_by(User.full_name)).scalars().all()
         territories = db.execute(select(Territory).where(Territory.is_active.is_(True)).order_by(Territory.name)).scalars().all()
         distributors = db.execute(select(Distributor).where(Distributor.is_active.is_(True)).order_by(Distributor.name)).scalars().all()
     elif role == "business_unit_manager":
         scoped_rep_ids = list(get_scoped_rep_ids(db, current_user, include_inactive=False) or set())
-        scoped_flm_ids = list(get_scoped_flm_ids(db, current_user, include_inactive=False) or set())
         rep_rows = (
             db.execute(reps_q.where(User.id.in_(scoped_rep_ids)).order_by(User.full_name)).scalars().all()
             if scoped_rep_ids
-            else []
-        )
-        flm_rows = (
-            db.execute(flms_q.where(User.id.in_(scoped_flm_ids)).order_by(User.full_name)).scalars().all()
-            if scoped_flm_ids
             else []
         )
         bum_rows = [current_user] if current_user.is_active else []
         territories = db.execute(select(Territory).where(Territory.is_active.is_(True)).order_by(Territory.name)).scalars().all()
         distributors = db.execute(select(Distributor).where(Distributor.is_active.is_(True)).order_by(Distributor.name)).scalars().all()
-    elif role == "first_line_manager":
-        scoped_rep_ids = list(get_scoped_rep_ids(db, current_user, include_inactive=False) or set())
-        rep_rows = (
-            db.execute(reps_q.where(User.id.in_(scoped_rep_ids)).order_by(User.full_name)).scalars().all()
-            if scoped_rep_ids
-            else []
-        )
-        flm_rows = [current_user] if current_user.is_active else []
-        bum_rows = []
-        territories = db.execute(select(Territory).where(Territory.is_active.is_(True)).order_by(Territory.name)).scalars().all()
-        distributors = db.execute(select(Distributor).where(Distributor.is_active.is_(True)).order_by(Distributor.name)).scalars().all()
     else:  # rep
         rep_rows = [current_user] if current_user.is_active else []
-        flm_rows = []
         bum_rows = []
         territories = []
         distributors = []
@@ -1946,10 +1874,6 @@ def get_scope_options(db: Session, current_user: User) -> dict:
         "reps": [
             {"id": str(u.id), "name": u.full_name, "email": u.email}
             for u in rep_rows
-        ],
-        "flms": [
-            {"id": str(u.id), "name": u.full_name, "email": u.email}
-            for u in flm_rows
         ],
         "bums": [
             {"id": str(u.id), "name": u.full_name, "email": u.email}

@@ -5,12 +5,12 @@ export function canManageVisitLifecycle(
   role?: string,
   currentUserId?: string,
 ): boolean {
-  if (!role || role === 'marketing_manager') return false
+  if (!role) return false
   if (role === 'rep') {
     if (!currentUserId || !visit.repId) return false
     return visit.repId === currentUserId
   }
-  return role === 'admin' || role === 'first_line_manager' || role === 'business_unit_manager'
+  return role === 'admin' || role === 'business_unit_manager'
 }
 
 export function canMarkNotVisited(

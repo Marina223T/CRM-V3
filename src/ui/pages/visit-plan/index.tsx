@@ -174,7 +174,7 @@ export default function VisitPlanPage({
     window.setTimeout(() => setToastMessage(null), 3500)
   }
 
-  const isManager = role === 'admin' || role === 'first_line_manager' || role === 'business_unit_manager'
+  const isManager = role === 'admin' || role === 'business_unit_manager'
 
   const isOwnPlan = (plan: VisitPlan): boolean => {
     // Prefer stable ID comparison when both sides are available

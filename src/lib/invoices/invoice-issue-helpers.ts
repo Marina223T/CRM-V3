@@ -13,7 +13,7 @@ export function canDeleteDraftInvoice(
   status: string | null | undefined
 ): boolean {
   return (
-    ['admin', 'business_unit_manager', 'first_line_manager'].includes(String(role || '')) &&
+    ['admin', 'business_unit_manager'].includes(String(role || '')) &&
     String(status || '').toLowerCase() === 'draft'
   )
 }

@@ -17,7 +17,6 @@ class TestCrossOrgReportsAuth(unittest.TestCase):
         cls.flm_b = User(id=uuid.uuid4(), email=f"flm_b_{suffix}@navigen.test", full_name=f"FLM B {suffix}", role="first_line_manager", manager_id=cls.bum_b.id, is_active=True)
         cls.rep_a = User(id=uuid.uuid4(), email=f"rep_a_{suffix}@navigen.test", full_name=f"Rep A {suffix}", role="rep", manager_id=cls.flm_a.id, is_active=True)
         cls.rep_b = User(id=uuid.uuid4(), email=f"rep_b_{suffix}@navigen.test", full_name=f"Rep B {suffix}", role="rep", manager_id=cls.flm_b.id, is_active=True)
-        cls.mkt = User(id=uuid.uuid4(), email=f"mkt_{suffix}@navigen.test", full_name=f"MKT {suffix}", role="marketing_manager", is_active=True)
         cls.client = TestClient(app)
 
     @classmethod
@@ -75,8 +74,8 @@ class TestCrossOrgReportsAuth(unittest.TestCase):
         finally:
             app.dependency_overrides.clear()
 
-    def test_04_marketing_manager_rejected_on_financial_report(self):
-        app.dependency_overrides[get_current_user] = lambda: self.mkt
+    def test_04_rep_rejected_on_financial_report(self):
+        app.dependency_overrides[get_current_user] = lambda: self.rep_a
         try:
             r = self.client.get("/api/v1/reports/financial")
             self.assertEqual(r.status_code, 403)

@@ -12,14 +12,11 @@ from app.db.base import Base
 ALL_STANDARD_PAGES = [
     "Dashboard",
     "Clients",
-    "Invoices",
     "Stock",
-    "Sell-in",
     "Sell-out",
     "Distribution Overview",
     "Invoices & Sell-in",
     "Warehouses",
-    "Performance Analytics",
     "Cash In",
     "Returns",
     "Targets",
@@ -73,31 +70,9 @@ DEFAULT_ROLE_PERMISSIONS: Dict[str, Dict[str, Any]] = {
         "can_delete_data": False,
         "can_transfer_doctor": True,
         "pages": [
-            "Dashboard", "Clients", "Stock", "Visits", "Visit plan", "Daily Report",
-            "Sell-out", "Performance Analytics", "Targets", "Budgets",
+            "Dashboard", "Clients", "Stock", "Warehouses", "Visits", "Visit plan", "Daily Report",
+            "Sell-out", "Targets", "Budgets",
             "Reports", "Territories",
-        ],
-    },
-    "first_line_manager": {
-        "can_edit_prices": False,
-        "can_approve_invoices": False,
-        "can_export": True,
-        "can_delete_data": False,
-        "can_transfer_doctor": True,
-        "pages": [
-            "Dashboard", "Clients", "Stock", "Visits", "Visit plan", "Daily Report",
-            "Sell-out", "Performance Analytics", "Targets", "Budgets",
-            "Reports", "Territories",
-        ],
-    },
-    "marketing_manager": {
-        "can_edit_prices": False,
-        "can_approve_invoices": False,
-        "can_export": True,
-        "can_delete_data": False,
-        "can_transfer_doctor": False,
-        "pages": [
-            "Dashboard", "Reports", "Products & Batches", "Performance Analytics",
         ],
     },
     "rep": {
@@ -107,9 +82,9 @@ DEFAULT_ROLE_PERMISSIONS: Dict[str, Dict[str, Any]] = {
         "can_delete_data": False,
         "can_transfer_doctor": False,
         "pages": [
-            "Dashboard", "Clients", "Invoices", "Stock", "Sell-in", "Sell-out",
+            "Dashboard", "Clients", "Stock", "Sell-out",
             "Distribution Overview", "Invoices & Sell-in", "Warehouses",
-            "Performance Analytics", "Cash In", "Returns", "Targets",
+            "Cash In", "Returns", "Targets",
             "Visits", "Visit plan", "Daily Report", "Budgets", "Reports",
         ],
     },
@@ -128,8 +103,6 @@ _UNRESTRICTED_OPERATIONAL_CEILINGS: Dict[str, bool] = {
 ROLE_PERMISSION_CEILINGS: Dict[str, Dict[str, bool]] = {
     "admin": dict(_UNRESTRICTED_OPERATIONAL_CEILINGS),
     "business_unit_manager": dict(_UNRESTRICTED_OPERATIONAL_CEILINGS),
-    "first_line_manager": dict(_UNRESTRICTED_OPERATIONAL_CEILINGS),
-    "marketing_manager": dict(_UNRESTRICTED_OPERATIONAL_CEILINGS),
     "rep": dict(_UNRESTRICTED_OPERATIONAL_CEILINGS),
 }
 
@@ -138,8 +111,6 @@ ROLE_PERMISSION_CEILINGS: Dict[str, Dict[str, bool]] = {
 ROLE_ALLOWED_PAGES: Dict[str, list[str]] = {
     "admin": ALL_PAGES,
     "business_unit_manager": ALL_OPERATIONAL_PAGES,
-    "first_line_manager": ALL_OPERATIONAL_PAGES,
-    "marketing_manager": ALL_OPERATIONAL_PAGES,
     "rep": ALL_OPERATIONAL_PAGES,
 }
 

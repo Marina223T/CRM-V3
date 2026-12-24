@@ -74,8 +74,12 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
       headers,
     })
   } catch (err) {
+    const errorInfo =
+      err instanceof Error
+        ? { name: err.name, message: err.message }
+        : { raw: String(err) }
     if (process.env.NODE_ENV !== 'production') {
-      console.error('[targetsApi] Network failure:', { url, method: init.method || 'GET', err })
+      console.error('[targetsApi] Network failure:', { url, method: init.method || 'GET', ...errorInfo })
     }
     throw new Error(
       'Unable to connect to the server. Please verify the backend service is running and try again.'
@@ -89,6 +93,9 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
       console.error(`[targetsApi] HTTP ${res.status} (${init.method || 'GET'} ${path}): ${message}`)
     }
     throw new Error(message)
+  }
+  if (res.status === 204) {
+    return {} as T
   }
   return res.json()
 }
@@ -107,7 +114,6 @@ export type ScopeType =
   | 'company'
   | 'bum'
   | 'territory'
-  | 'flm_team'
   | 'rep'
   | 'distributor'
 
@@ -392,11 +398,11 @@ export const targetsApi = {
     return apiFetch(`/targets/${targetId}/achievement`)
   },
 
-  /** Distribute part or all of a parent target to a subordinate FLM or Rep. */
+  /** Distribute part or all of a parent target to a subordinate Rep. */
   allocateTarget(
     parentTargetId: string,
     payload: {
-      recipient_scope_type: 'flm_team' | 'rep'
+      recipient_scope_type: 'rep'
       recipient_scope_id: string
       amount: number
       name?: string

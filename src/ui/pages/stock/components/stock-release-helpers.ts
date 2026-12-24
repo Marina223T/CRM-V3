@@ -53,7 +53,7 @@ export function validateStockReleaseDraft(input: {
     }
   }
   if (!input.productId || !input.batchId) {
-    return { valid: false, enteredQuantity: 0, baseQuantity: 0, error: 'Product and batch are required' }
+    return { valid: false, enteredQuantity: 0, baseQuantity: 0, error: 'Product and batch or unbatched stock are required' }
   }
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(input.month.trim())) {
     return { valid: false, enteredQuantity: 0, baseQuantity: 0, error: 'Month must be in YYYY-MM format' }

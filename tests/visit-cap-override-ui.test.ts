@@ -16,7 +16,6 @@ test('Doctor Visit Cap Admin Override UI & Permission Rules', async (t) => {
   await t.test('offers Allow extra visit action ONLY to admin when cap is exceeded', () => {
     assert.equal(isDoctorCapExceededError(capError), true)
     assert.equal(canOfferCapOverride('admin', capError), true)
-    assert.equal(canOfferCapOverride('first_line_manager', capError), false)
     assert.equal(canOfferCapOverride('business_unit_manager', capError), false)
     assert.equal(canOfferCapOverride('rep', capError), false)
     assert.equal(canOfferCapOverride('admin', 'Some unrelated network error'), false)

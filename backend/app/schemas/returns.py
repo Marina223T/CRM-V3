@@ -44,9 +44,10 @@ class ReturnReceiveCreate(BaseModel):
 
 
 class ReturnInspectLineInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     receipt_line_id: uuid.UUID
     saleable_quantity: Decimal = Field(Decimal("0.0000"), ge=0)
-    quarantine_quantity: Decimal = Field(Decimal("0.0000"), ge=0)
     damaged_quantity: Decimal = Field(Decimal("0.0000"), ge=0)
     inspection_notes: Optional[str] = None
 

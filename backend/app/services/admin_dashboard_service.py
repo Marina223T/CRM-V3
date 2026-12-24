@@ -398,15 +398,18 @@ def get_product_commercial_matrix(
 
     prod_ids = [p.id for p in products]
 
-    # 2. Sell-In quantities & values in period (Source of Truth: confirmed Invoices net of credits)
-    si_q = (
+    # 2. Sell-In & Attributable Net Invoiced Revenue (Source of Truth: eligible issued invoice lines net of credits)
+    inv_line_q = (
         select(
             InvoiceLine.product_id,
-            func.coalesce(func.sum(InvoiceLine.invoiced_quantity - InvoiceLine.credited_quantity), Decimal("0.00")).label("deliv_qty"),
             func.coalesce(
-                func.sum(InvoiceLine.line_total - InvoiceLine.credited_amount),
+                func.sum(func.coalesce(InvoiceLine.invoiced_quantity, Decimal("0.00")) - func.coalesce(InvoiceLine.credited_quantity, Decimal("0.00"))),
                 Decimal("0.00"),
-            ).label("deliv_val"),
+            ).label("net_qty"),
+            func.coalesce(
+                func.sum(func.coalesce(InvoiceLine.line_total, Decimal("0.00")) - func.coalesce(InvoiceLine.credited_amount, Decimal("0.00"))),
+                Decimal("0.00"),
+            ).label("net_val"),
         )
         .select_from(InvoiceLine)
         .join(Invoice, Invoice.id == InvoiceLine.invoice_id)
@@ -415,12 +418,17 @@ def get_product_commercial_matrix(
                 Invoice.status.in_(ELIGIBLE_INVOICE_STATUSES),
                 Invoice.issue_date >= start_date,
                 Invoice.issue_date <= end_date,
-                InvoiceLine.product_id.in_(prod_ids),
             )
         )
         .group_by(InvoiceLine.product_id)
     )
-    si_rows = {r.product_id: (Decimal(str(r.deliv_qty)), Decimal(str(r.deliv_val))) for r in db.execute(si_q).all()}
+    si_rows: Dict[Optional[uuid.UUID], Tuple[Decimal, Decimal]] = {}
+    inv_rows: Dict[Optional[uuid.UUID], Decimal] = {}
+    for r in db.execute(inv_line_q).all():
+        qty_val = Decimal(str(r.net_qty or "0.00"))
+        net_val = Decimal(str(r.net_val or "0.00"))
+        si_rows[r.product_id] = (qty_val, net_val)
+        inv_rows[r.product_id] = net_val
 
     # 3. Sell-Out secondary sales in period
     so_q = (
@@ -457,29 +465,6 @@ def get_product_commercial_matrix(
         elif ttype == "return":
             so_data[pid]["net_qty"] -= q
             so_data[pid]["net_val"] -= v
-
-    # 4. Attributable Invoiced Net Revenue (lines of eligible issued invoices)
-    inv_q = (
-        select(
-            InvoiceLine.product_id,
-            func.coalesce(
-                func.sum(InvoiceLine.line_total - InvoiceLine.credited_amount),
-                Decimal("0.00"),
-            ).label("net_inv_rev"),
-        )
-        .select_from(InvoiceLine)
-        .join(Invoice, Invoice.id == InvoiceLine.invoice_id)
-        .where(
-            and_(
-                Invoice.status.in_(ELIGIBLE_INVOICE_STATUSES),
-                Invoice.issue_date >= start_date,
-                Invoice.issue_date <= end_date,
-                InvoiceLine.product_id.in_(prod_ids),
-            )
-        )
-        .group_by(InvoiceLine.product_id)
-    )
-    inv_rows = {r.product_id: Decimal(str(r.net_inv_rev)) for r in db.execute(inv_q).all()}
 
     # 5. Product-level Targets (Target.product_id == Product.id)
     target_q = (
@@ -534,6 +519,37 @@ def get_product_commercial_matrix(
                 target_value=target_val,
                 target_type=target_type,
                 achievement_pct=achieve_pct,
+            )
+        )
+
+    # Include any unmapped invoice lines (product_id IS NULL) or issued invoices missing line items
+    # so matrix totals always reconcile 100% with calculate_invoice_net_revenue for the same period.
+    period_net_rev, _, _, _ = calculate_invoice_net_revenue(db, start_date, end_date)
+    sum_all_line_rev = sum(inv_rows.values(), Decimal("0.00"))
+    unattributed_header_diff = period_net_rev - sum_all_line_rev
+    unmapped_line_val = inv_rows.get(None, Decimal("0.00"))
+    unmapped_line_qty = si_rows[None][0] if None in si_rows else Decimal("0.00")
+    total_unmapped_rev = unmapped_line_val + unattributed_header_diff
+
+    if total_unmapped_rev != Decimal("0.00") or unmapped_line_qty != Decimal("0.00"):
+        results.append(
+            AdminDashboardProductPerformance(
+                product_id="00000000-0000-0000-0000-000000000000",
+                product_code="UNMAPPED",
+                product_name="Unmapped / Header-Only Invoice Revenue",
+                product_name_ar="إيرادات فواتير غير مربوطة بصنف",
+                business_unit="General",
+                business_unit_ar="عام",
+                dosage_form=None,
+                strength=None,
+                sell_in_quantity=float(unmapped_line_qty),
+                sell_in_value_egp=float(total_unmapped_rev),
+                sell_out_quantity=0.0,
+                sell_out_value_egp=0.0,
+                net_invoice_revenue_egp=float(total_unmapped_rev),
+                target_value=None,
+                target_type=None,
+                achievement_pct=None,
             )
         )
 
@@ -666,41 +682,30 @@ def get_top_reps_leaderboard(
     end_date: date,
     limit: int = 5,
 ) -> List[AdminDashboardTopRep]:
-    """Top field representatives by sales volume / achievement in the period."""
-    # Find reps with delivered sell-in orders
-    net_factor = case(
-        (SellInOrder.subtotal > 0, SellInOrder.total_amount / SellInOrder.subtotal),
-        else_=Decimal("1"),
-    )
-    deliv_val_expr = (
-        SellInDispatchLine.delivered_quantity
-        * (SellInOrderLine.line_total / SellInOrderLine.ordered_quantity)
-        * net_factor
+    """Top field representatives by eligible net issued invoice sales in the period."""
+    net_sales_expr = func.coalesce(
+        func.sum(Invoice.total_amount - Invoice.credited_amount),
+        Decimal("0.00"),
     )
     q = (
         select(
             User.id,
             User.full_name,
-            func.coalesce(
-                func.sum(deliv_val_expr),
-                Decimal("0.00"),
-            ).label("total_sales"),
+            net_sales_expr.label("total_sales"),
         )
-        .select_from(User)
-        .join(SellInOrder, SellInOrder.rep_id == User.id)
-        .join(SellInDispatch, SellInDispatch.order_id == SellInOrder.id)
-        .join(SellInDispatchLine, SellInDispatchLine.dispatch_id == SellInDispatch.id)
-        .join(SellInOrderLine, SellInOrderLine.id == SellInDispatchLine.order_line_id)
+        .select_from(Invoice)
+        .join(User, User.id == Invoice.employee_id)
         .where(
             and_(
                 User.role == "rep",
-                SellInDispatch.status.in_(["delivered", "partially_delivered"]),
-                cast(SellInDispatch.dispatch_date, Date) >= start_date,
-                cast(SellInDispatch.dispatch_date, Date) <= end_date,
+                User.is_active.is_(True),
+                Invoice.status.in_(ELIGIBLE_INVOICE_STATUSES),
+                Invoice.issue_date >= start_date,
+                Invoice.issue_date <= end_date,
             )
         )
         .group_by(User.id, User.full_name)
-        .order_by(func.sum(deliv_val_expr).desc())
+        .order_by(net_sales_expr.desc())
         .limit(limit)
     )
 
@@ -708,23 +713,24 @@ def get_top_reps_leaderboard(
     reps: List[AdminDashboardTopRep] = []
     for r in rows:
         val = Decimal(str(r.total_sales or "0.00"))
-        # Check if rep has target
         tgt = db.execute(
-            select(Target).where(
+            select(Target)
+            .where(
                 and_(
                     Target.scope_type == "rep",
                     Target.scope_id == str(r.id),
+                    Target.target_type == "sales_value",
                     Target.status == "active",
+                    Target.period_start <= end_date,
+                    Target.period_end >= start_date,
                 )
             )
+            .order_by(Target.period_start.desc())
         ).scalars().first()
 
-        achieve = 0.0
-        if tgt:
-            _, pct, _, _, _ = compute_achievement(db, tgt)
-            achieve = float(pct)
-        elif val > Decimal("0.00"):
-            achieve = None
+        achieve: Optional[float] = None
+        if tgt and tgt.target_value and Decimal(str(tgt.target_value)) > Decimal("0.00"):
+            achieve = round(float(val / Decimal(str(tgt.target_value)) * 100), 1)
 
         reps.append(
             AdminDashboardTopRep(
@@ -774,6 +780,7 @@ def get_recent_activities(db: Session) -> List[AdminDashboardRecentActivity]:
         activities.append(
             AdminDashboardRecentActivity(
                 id=f"inv-{inv.id}",
+                entity_id=str(inv.id),
                 activity_type="invoice",
                 title=f"Sales Invoice Issued: {inv.invoice_number}",
                 title_ar=f"فاتورة مبيعات معتمدة: {inv.invoice_number}",
@@ -802,6 +809,7 @@ def get_recent_activities(db: Session) -> List[AdminDashboardRecentActivity]:
         activities.append(
             AdminDashboardRecentActivity(
                 id=f"visit-{v.id}",
+                entity_id=str(v.id),
                 activity_type="visit",
                 title=f"Field Visit Completed: {v.visit_code}",
                 title_ar=f"زيارة طبية مكتملة: {v.visit_code}",
@@ -844,6 +852,8 @@ def get_admin_dashboard_metrics(
     rev_growth = None
     if prev_net_rev > Decimal("0.00"):
         rev_growth = round(float((net_rev - prev_net_rev) / prev_net_rev * 100), 1)
+    elif net_rev == Decimal("0.00"):
+        rev_growth = 0.0
 
     revenue_kpi = AdminDashboardRevenueKPI(
         net_revenue_egp=float(net_rev),
@@ -864,6 +874,8 @@ def get_admin_dashboard_metrics(
     so_growth = None
     if prev_so_net_val > Decimal("0.00"):
         so_growth = round(float((so_net_val - prev_so_net_val) / prev_so_net_val * 100), 1)
+    elif so_net_val == Decimal("0.00"):
+        so_growth = 0.0
 
     sell_out_kpi = AdminDashboardSellOutKPI(
         net_sell_out_egp=float(so_net_val),
@@ -891,14 +903,19 @@ def get_admin_dashboard_metrics(
     recent_acts = get_recent_activities(db)
 
     # Enterprise Target Quota: strictly company-level sales_value targets overlapping the selected period
-    company_target_q = select(Target).where(
-        and_(
-            Target.scope_type == "company",
-            Target.target_type == "sales_value",
-            Target.status == "active",
-            Target.period_start <= p_end,
-            Target.period_end >= p_start,
+    company_target_q = (
+        select(Target)
+        .where(
+            and_(
+                Target.scope_type == "company",
+                Target.product_id.is_(None),
+                Target.target_type == "sales_value",
+                Target.status == "active",
+                Target.period_start <= p_end,
+                Target.period_end >= p_start,
+            )
         )
+        .order_by(Target.period_start.desc(), Target.created_at.desc())
     )
     comp_tgt = db.execute(company_target_q).scalars().first()
     active_reps_cnt = db.execute(
@@ -914,6 +931,7 @@ def get_admin_dashboard_metrics(
 
     enterprise_quota = {
         "target_amount_egp": tgt_amount,
+        "achieved_amount_egp": float(net_rev),
         "achievement_pct": quota_pct,
         "target_configured": tgt_amount is not None,
         "active_reps_count": int(active_reps_cnt),

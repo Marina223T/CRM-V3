@@ -121,7 +121,8 @@ export function TerritoryFormDrawer({
     setNameError(null)
     setTargetError(null)
     setGenericError(null)
-  }, [territory, defaultLevel, defaultParentId, isOpen])
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [territory?.id, defaultLevel, defaultParentId, isOpen])
 
   const validParents = useMemo(() => {
     const allowed = VALID_PARENT_LEVELS[level]

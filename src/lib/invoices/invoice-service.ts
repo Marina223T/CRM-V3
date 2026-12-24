@@ -37,6 +37,7 @@ export interface InvoiceLineItem {
 export interface InvoiceRecord {
   id: string
   invoice_number: string
+  supplier_invoice_number?: string | null
   order_number?: string | null
   supplier_id?: string
   supplier_name?: string
@@ -171,6 +172,10 @@ export interface CreditNoteRecord {
   invoice_number?: string | null
   distributor_id?: string | null
   distributor_name?: string | null
+  hco_id?: string | null
+  hco_name?: string | null
+  customer_name?: string | null
+  customer_type?: string | null
   issue_date: string
   currency: string
   status: string
@@ -286,6 +291,8 @@ export const invoiceApi = {
   updateDraft: (
     id: string,
     payload: Partial<{
+      invoice_number: string
+      supplier_invoice_number: string
       order_number: string
       supply_date: string
       employee_id: string | null

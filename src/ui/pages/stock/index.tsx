@@ -74,6 +74,10 @@ export default function StockPage({
   })
 
   const [showZeroBalances, setShowZeroBalances] = useState(false)
+  const isAdmin = role === 'admin'
+  const isBum = role === 'business_unit_manager'
+  const isRep = role === 'rep'
+
   const {
     data: stockBundle,
     loading,
@@ -81,6 +85,9 @@ export default function StockPage({
     reload: fetchBalances,
   } = useLiveResource(
     async () => {
+      if (!isAdmin) {
+        return { balances: [] as StockBalanceItem[], products: [] as ProductItem[] }
+      }
       const [balRes, prodRes] = await Promise.all([
         inventoryClient.listBalances({
           search: searchQuery || undefined,
@@ -97,12 +104,11 @@ export default function StockPage({
       return { balances: balRes.items, products: prodRes.items }
     },
     ['stock', 'warehouses', 'products', 'invoices', 'sell-in'],
-    [searchQuery, activeFilters.expiryStatus, showZeroBalances],
+    [isAdmin, searchQuery, activeFilters.expiryStatus, showZeroBalances],
     { errorFallback: 'Failed to load stock balances' },
   )
 
-  const balances = useMemo(() => stockBundle?.balances || [], [stockBundle])
-  const allProducts = useMemo(() => stockBundle?.products || [], [stockBundle])
+  const allProducts = useMemo(() => (isAdmin ? stockBundle?.products || [] : []), [isAdmin, stockBundle])
 
   // Action modal & Ledger Movements / Reconciliation / Rep Stock
   const [activeAction, setActiveAction] = useState<StockActionType | null>(null)
@@ -153,6 +159,67 @@ export default function StockPage({
       setRepStockLoading(false)
     }
   }, [])
+
+  useEffect(() => {
+    if (!isRep) return
+    let cancelled = false
+    void Promise.resolve().then(() => {
+      if (!cancelled) void loadRepStock()
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [isRep, loadRepStock])
+
+  const balances: StockBalanceItem[] = useMemo(() => {
+    if (isAdmin) return stockBundle?.balances || []
+    if (isBum) {
+      return bumBalances
+        .filter((bb) => Number(bb.quantity || 0) > 0 || Number(bb.available_quantity || 0) > 0)
+        .map((bb) => ({
+          id: bb.id,
+          warehouse_id: bb.bum_id,
+          warehouse_name: 'My BUM Stock',
+          warehouse_code: 'BUM',
+          product_id: bb.product_id,
+          product_name: bb.product_name || 'Unknown Product',
+          product_code: bb.product_code || '—',
+          product_category: 'Pharmaceutical',
+          batch_id: bb.batch_id,
+          batch_number: bb.batch_number,
+          expiry_date: bb.expiry_date,
+          quantity: Number(bb.quantity || 0),
+          reserved_quantity: Number(bb.reserved_quantity || 0),
+          available_quantity: Number(bb.available_quantity || 0),
+          base_unit: bb.base_unit || 'unit',
+          min_threshold: 0,
+          stock_status: (bb.expiry_date && new Date(bb.expiry_date) < new Date() ? 'expired' : 'healthy') as StockBalanceItem['stock_status'],
+          updated_at: bb.updated_at || new Date().toISOString(),
+        }))
+    }
+    return repBalances
+      .filter((rb) => Number(rb.quantity || 0) > 0 || Number(rb.available_quantity || 0) > 0)
+      .map((rb) => ({
+        id: rb.id,
+        warehouse_id: rb.rep_id,
+        warehouse_name: rb.rep_name || 'My Rep Stock',
+        warehouse_code: 'REP',
+        product_id: rb.product_id,
+        product_name: rb.product_name || 'Unknown Product',
+        product_code: rb.product_code || '—',
+        product_category: 'Pharmaceutical',
+        batch_id: rb.batch_id,
+        batch_number: rb.batch_number,
+        expiry_date: rb.expiry_date,
+        quantity: Number(rb.quantity || 0),
+        reserved_quantity: Number(rb.reserved_quantity || 0),
+        available_quantity: Number(rb.available_quantity || 0),
+        base_unit: rb.base_unit || 'unit',
+        min_threshold: 0,
+        stock_status: (rb.expiry_date && new Date(rb.expiry_date) < new Date() ? 'expired' : 'healthy') as StockBalanceItem['stock_status'],
+        updated_at: rb.updated_at || new Date().toISOString(),
+      }))
+  }, [isAdmin, isBum, stockBundle, bumBalances, repBalances])
 
   const loadMovements = useCallback(async () => {
     setMovementsLoading(true)
@@ -334,7 +401,7 @@ export default function StockPage({
     })
   }, [displayedStock])
 
-  const canMutate = role === 'admin' || role === 'business_unit_manager' || role === 'first_line_manager'
+  const canMutate = role === 'admin' || role === 'business_unit_manager'
 
   const hasPrimaryGroup = canMutate || canAllocateToRepRole(role)
 
@@ -381,21 +448,19 @@ export default function StockPage({
         )}
 
         <div className="stock-action-group" role="group" aria-label="Secondary stock actions">
-          {role !== 'marketing_manager' && (
-            <Button
-              variant="secondary"
-              onClick={() => {
-                setShowRepStock((v) => {
-                  const next = !v
-                  if (next) void loadRepStock()
-                  return next
-                })
-              }}
-              data-testid="toggle-rep-stock-btn"
-            >
-              <Boxes size={15} /> {showRepStock ? 'Hide Rep Stock' : 'Rep Stock'}
-            </Button>
-          )}
+          <Button
+            variant="secondary"
+            onClick={() => {
+              setShowRepStock((v) => {
+                const next = !v
+                if (next) void loadRepStock()
+                return next
+              })
+            }}
+            data-testid="toggle-rep-stock-btn"
+          >
+            <Boxes size={15} /> {showRepStock ? 'Hide Rep Stock' : 'Rep Stock'}
+          </Button>
           <Button
             variant="secondary"
             onClick={() => {
@@ -752,7 +817,7 @@ export default function StockPage({
         />
       )}
 
-      {showRepStock && role !== 'marketing_manager' && (
+      {showRepStock && (
         <div className="panel" style={{ marginTop: '16px', padding: '16px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
             <strong>{role === 'rep' ? 'My Allocated Stock & History' : 'Representative Stock Balances & Allocations'}</strong>
@@ -851,24 +916,30 @@ export default function StockPage({
             <p style={{ color: 'var(--muted-text)', fontSize: '13px' }}>No stock currently held in your BUM balance.</p>
           ) : (
             <div style={{ overflowX: 'auto' }}>
-              <table className="data-table" style={{ width: '100%', fontSize: '13px' }}>
+              <table className="data-table" style={{ width: '100%', fontSize: '13px', borderCollapse: 'collapse' }}>
                 <thead>
-                  <tr>
-                    <th>Product</th>
-                    <th>Batch</th>
-                    <th>Expiry</th>
-                    <th>Quantity</th>
-                    <th>Available</th>
+                  <tr style={{ borderBottom: '1px solid var(--border-soft, #e2e8f0)' }}>
+                    <th style={{ textAlign: 'left', padding: '10px 12px' }}>Product</th>
+                    <th style={{ textAlign: 'left', padding: '10px 12px' }}>Batch</th>
+                    <th style={{ textAlign: 'left', padding: '10px 12px', whiteSpace: 'nowrap' }}>Expiry</th>
+                    <th style={{ textAlign: 'right', padding: '10px 12px', whiteSpace: 'nowrap' }}>Quantity</th>
+                    <th style={{ textAlign: 'right', padding: '10px 12px', whiteSpace: 'nowrap' }}>Available</th>
                   </tr>
                 </thead>
                 <tbody>
                   {bumBalances.map((bb) => (
-                    <tr key={bb.id}>
-                      <td>{bb.product_code ? `${bb.product_code} — ${bb.product_name}` : bb.product_name}</td>
-                      <td>{bb.batch_number || '—'}</td>
-                      <td>{bb.expiry_date || '—'}</td>
-                      <td>{Number(bb.quantity).toLocaleString()} {bb.base_unit}</td>
-                      <td>{Number(bb.available_quantity).toLocaleString()} {bb.base_unit}</td>
+                    <tr key={bb.id} style={{ borderBottom: '1px solid var(--border-subtle, #f1f5f9)' }}>
+                      <td style={{ padding: '10px 12px', fontWeight: 500 }}>
+                        {bb.product_code ? `${bb.product_code} — ${bb.product_name}` : bb.product_name}
+                      </td>
+                      <td style={{ padding: '10px 12px' }}>{bb.batch_number || 'Unbatched'}</td>
+                      <td style={{ padding: '10px 12px', whiteSpace: 'nowrap' }}>{bb.expiry_date || '—'}</td>
+                      <td style={{ padding: '10px 12px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                        {Number(bb.quantity).toLocaleString()} {bb.base_unit}
+                      </td>
+                      <td style={{ padding: '10px 12px', textAlign: 'right', whiteSpace: 'nowrap', fontWeight: 600 }}>
+                        {Number(bb.available_quantity).toLocaleString()} {bb.base_unit}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

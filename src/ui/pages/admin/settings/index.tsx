@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import { Button } from '@/ui/design-system/components/Button'
 import { useT } from '@/lib/i18n'
+import { useBackHandler } from '@/lib/useBackHandler'
 import { AccountProfileSection } from './components/AccountProfileSection'
 import { AppearanceSection } from './components/AppearanceSection'
 import { LanguageRegionSection } from './components/LanguageRegionSection'
@@ -62,6 +63,14 @@ export default function AdminSettingsPage({
 }: AdminSettingsPageProps) {
   const { t, lang } = useT()
   const [activeSection, setActiveSection] = useState<SettingsSectionId | null>(initialSection)
+
+  useBackHandler(() => {
+    if (activeSection) {
+      setActiveSection(null)
+      return true
+    }
+    return false
+  })
 
   const settingCards: Array<{
     id: SettingsSectionId
@@ -379,7 +388,7 @@ export default function AdminSettingsPage({
                   gap: '4px',
                 }}
               >
-                <ArrowLeft size={14} />
+                <ArrowLeft size={14} style={{ transform: lang === 'ar' ? 'scaleX(-1)' : undefined }} />
                 {lang === 'ar' ? 'مركز الإعدادات' : 'Settings Hub'}
               </button>
               <span style={{ color: 'var(--muted-text)' }}>/</span>

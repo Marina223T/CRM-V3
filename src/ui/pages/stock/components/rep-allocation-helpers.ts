@@ -2,7 +2,7 @@ import type { EligibleUserOption } from '@/lib/crm/eligible-users'
 import type { StockBalanceItem } from '@/lib/inventory/inventory-service'
 
 export function canAllocateToRepRole(role?: string): boolean {
-  return role === 'admin' || role === 'business_unit_manager' || role === 'first_line_manager'
+  return role === 'admin' || role === 'business_unit_manager'
 }
 
 export function filterEligibleRepRecipients(

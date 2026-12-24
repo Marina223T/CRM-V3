@@ -66,8 +66,7 @@ export function SalesOrderDetailDrawer({
 
   const canApprove =
     user?.role === 'admin' ||
-    user?.role === 'business_unit_manager' ||
-    user?.role === 'first_line_manager'
+    user?.role === 'business_unit_manager'
 
   const loadOrder = async () => {
     setLoading(true)

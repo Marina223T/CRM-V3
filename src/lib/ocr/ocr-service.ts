@@ -76,20 +76,65 @@ export interface InvoiceReviewLogRecord {
   created_at: string
 }
 
+export type ApprovalValidationCategory =
+  | 'customer_account'
+  | 'inventory_availability'
+  | 'financial_reconciliation'
+  | 'document_extraction'
+
 export interface ApprovalValidationBlocker {
   code: string
+  category?: ApprovalValidationCategory
+  severity?: 'error' | 'warning'
   requirement: string
   field: string
   line_number?: number | null
   reason: string
   mandatory: boolean
+  blocking?: boolean
   resolution: string
+  product_name?: string
+  required_qty?: number
+  available_qty?: number | null
+  eligible_batches_count?: number
+}
+
+export interface BackendLineFinancialCalc {
+  line_number: number | null
+  gross: number | null
+  discount_type: string | null
+  discount_value: number | null
+  discount_amount: number | null
+  discount_ambiguous: boolean
+  expected_net: number | null
+  tax_amount: number | null
+  expected_total: number | null
+  extracted_total: number | null
+  difference: number | null
+}
+
+export interface BackendFinancialSummary {
+  sum_gross: number | null
+  sum_line_discounts: number | null
+  sum_expected_net: number | null
+  sum_line_tax: number | null
+  sum_extracted_lines: number | null
+  header_discount: number | null
+  total_discount: number | null
+  header_tax: number | null
+  effective_tax: number | null
+  vat_inclusive_lines: boolean
+  extracted_subtotal: number | null
+  extracted_total: number | null
+  expected_grand_from_lines: number | null
+  line_calculations: BackendLineFinancialCalc[]
 }
 
 export interface ApprovalValidationResult {
   can_approve: boolean
   blockers: ApprovalValidationBlocker[]
   warnings: ApprovalValidationBlocker[]
+  financial_summary?: BackendFinancialSummary | null
 }
 
 export interface RankedCustomerCandidate {

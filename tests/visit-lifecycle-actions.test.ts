@@ -17,12 +17,12 @@ test('Visit lifecycle action permissions and status guards', async (t) => {
     const plannedScheduled = { repId: 'rep-1', isUnplanned: false, rawStatus: 'scheduled', status: 'Scheduled' }
     assert.equal(canMarkNotVisited(plannedScheduled, 'rep', 'rep-1'), true)
     assert.equal(canRescheduleVisit(plannedScheduled, 'rep', 'rep-1'), true)
-    assert.equal(canMarkNotVisited(plannedScheduled, 'first_line_manager', 'flm-1'), true)
+    assert.equal(canMarkNotVisited(plannedScheduled, 'business_unit_manager', 'bum-1'), true)
     assert.equal(canRescheduleVisit(plannedScheduled, 'business_unit_manager', 'bum-1'), true)
     assert.equal(canMarkNotVisited(plannedScheduled, 'admin', 'admin-1'), true)
   })
 
-  await t.test('hides/disables both actions for unplanned visits, terminal statuses, another Rep, and marketing_manager', () => {
+  await t.test('hides/disables both actions for unplanned visits, terminal statuses, and another Rep', () => {
     const unplanned = { repId: 'rep-1', isUnplanned: true, rawStatus: 'scheduled', status: 'Scheduled' }
     assert.equal(canMarkNotVisited(unplanned, 'rep', 'rep-1'), false)
     assert.equal(canRescheduleVisit(unplanned, 'rep', 'rep-1'), false)
@@ -37,8 +37,6 @@ test('Visit lifecycle action permissions and status guards', async (t) => {
     const plannedScheduled = { repId: 'rep-1', isUnplanned: false, rawStatus: 'scheduled', status: 'Scheduled' }
     assert.equal(canMarkNotVisited(plannedScheduled, 'rep', 'rep-other'), false)
     assert.equal(canRescheduleVisit(plannedScheduled, 'rep', 'rep-other'), false)
-    assert.equal(canMarkNotVisited(plannedScheduled, 'marketing_manager', 'mm-1'), false)
-    assert.equal(canRescheduleVisit(plannedScheduled, 'marketing_manager', 'mm-1'), false)
   })
 
   await t.test('allows Reschedule but not Mark Not Visited when status is not_visited', () => {

@@ -228,7 +228,32 @@ export function NewVisitWizard({
   }, [apiProducts])
 
   const effectiveRepName = role === 'rep' ? currentUserName : (selectedClient?.repName || currentUserName)
-  const availableJointReps: Array<{ id: string; name: string; role: string; displayLabel?: string; displayLabel_ar?: string }> = []
+  const [availableJointReps, setAvailableJointReps] = useState<Array<{ id: string; name: string; role: string; displayLabel?: string; displayLabel_ar?: string }>>([])
+
+  useEffect(() => {
+    if (!isOpen) return
+    let active = true
+    visitService
+      .fetchEligibleParticipants()
+      .then((users) => {
+        if (!active) return
+        setAvailableJointReps(
+          (users || []).map((u) => ({
+            id: u.id,
+            name: u.full_name,
+            role: u.role,
+            displayLabel: `${u.full_name} (${u.role.replace(/_/g, ' ')})`,
+            displayLabel_ar: `${u.full_name} (${u.role.replace(/_/g, ' ')})`,
+          })),
+        )
+      })
+      .catch(() => {
+        if (active) setAvailableJointReps([])
+      })
+    return () => {
+      active = false
+    }
+  }, [isOpen])
 
   const responsibleRepId = useMemo(() => {
     if (selectedClient?.rep_id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(selectedClient.rep_id)) {
@@ -294,7 +319,7 @@ export function NewVisitWizard({
         setCapturedCoords({ latitude: lat, longitude: lng, accuracy: acc })
         setGpsCapturedAt(capturedAt)
 
-        const isGoodAccuracy = acc <= 100
+        const isGoodAccuracy = acc <= 200
         setGeofenceResult({
           status: isGoodAccuracy ? 'verified' : 'first_visit_needed',
           isWithinGeofence: isGoodAccuracy,
@@ -524,6 +549,7 @@ export function NewVisitWizard({
         products: matchedProducts,
         next_visit_date: nextVisitDate ? new Date(nextVisitDate).toISOString() : null,
         is_double_visit: Boolean(isDoubleVisit),
+        joint_rep_id: isDoubleVisit && jointRepId ? jointRepId : null,
         cap_override_reason: overrideReason?.trim() || undefined,
       })
 
@@ -1146,7 +1172,7 @@ export function NewVisitWizard({
                                 ? 'GPS Permission Denied'
                                 : gpsStatus === 'unavailable'
                                 ? 'GPS Unavailable'
-                                : 'Geofence check: within 100m of clinic')}
+                                : 'Geofence check: within 200m of clinic')}
                           </span>
                         </div>
                         <Button
@@ -1156,7 +1182,7 @@ export function NewVisitWizard({
                           disabled={gpsVerifying}
                           style={{ height: '30px', padding: '0 12px', fontSize: '12px' }}
                         >
-                          {gpsVerifying ? 'Verifying...' : 'Verify Location (100m)'}
+                          {gpsVerifying ? 'Verifying...' : 'Verify Location (200m)'}
                         </Button>
                       </div>
                     </div>
@@ -1317,6 +1343,7 @@ export function NewVisitWizard({
                 />
                 <input
                   type="date"
+                  min={addDaysToDate(0)}
                   value={nextVisitDate}
                   onChange={(e) => setNextVisitDate(e.target.value)}
                   style={{ width: '100%', paddingInlineStart: '38px', height: '40px' }}
@@ -1461,22 +1488,24 @@ export function NewVisitWizard({
               <div>
                 <strong>{t('visits.new.summaryProducts')}</strong> {selectedProducts.join(', ')}
               </div>
-              <div>
-                <strong>{t('visits.new.summarySamples')}</strong>{' '}
-                {t('visits.new.summaryUnitsTotal', { count: Object.values(samples).reduce((a, b) => a + b, 0) })}
-              </div>
+              {Object.values(samples).reduce((a, b) => a + b, 0) > 0 && (
+                <div>
+                  <strong>{t('visits.new.summarySamples')}</strong>{' '}
+                  {t('visits.new.summaryUnitsTotal', { count: Object.values(samples).reduce((a, b) => a + b, 0) })}
+                </div>
+              )}
               <div>
                 <strong>{t('visits.new.summaryNextVisit')}</strong> {formatDisplayDate(nextVisitDate)}
               </div>
               <div>
                 <strong>{t('visits.new.summaryGps')}</strong>{' '}
-                {gpsStatus === 'verified'
+                {gpsVerified && gpsStatus === 'verified'
                   ? t('visits.new.verified')
                   : gpsStatus === 'permission_denied'
                   ? 'Permission Denied'
                   : gpsStatus === 'unavailable'
                   ? 'Location Unavailable'
-                  : t('visits.detail.standardLog')}
+                  : 'Low-Confidence / Unverified'}
               </div>
               {presentationImage && (
                 <div style={{ marginTop: '8px', paddingTop: '8px', borderTop: '1px solid var(--border-soft)', display: 'flex', alignItems: 'center', gap: '10px' }}>

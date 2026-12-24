@@ -1,7 +1,7 @@
 'use client'
 
 import { useState } from 'react'
-import { Shield, Laptop, CheckCircle2, AlertTriangle, Check } from 'lucide-react'
+import { Shield, CheckCircle2, AlertTriangle, Check } from 'lucide-react'
 import { Button } from '@/ui/design-system/components/Button'
 import { changePassword } from '@/lib/auth/auth-service'
 import { useT } from '@/lib/i18n'
@@ -329,46 +329,6 @@ export function SecurityAccessSection({
             </Button>
           </div>
         </form>
-      </div>
-
-      {/* Active Session Info */}
-      <div
-        style={{
-          padding: '16px 20px',
-          borderRadius: '14px',
-          background: 'var(--surface-raised, #f8fafc)',
-          border: '1px solid var(--border-card, #e2e8f0)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: '12px',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-          <Laptop size={18} style={{ color: 'var(--sky, #0284c7)' }} />
-          <div>
-            <strong style={{ fontSize: '13px', color: 'var(--heading-text)', display: 'block' }}>
-              {lang === 'ar' ? 'الجلسة النشطة الحالية' : 'Current Active Device Session'}
-            </strong>
-            <span style={{ fontSize: '11.5px', color: 'var(--muted-text)' }}>
-              Windows OS · Chrome Browser · IP: 192.168.1.104
-            </span>
-          </div>
-        </div>
-
-        <span
-          style={{
-            fontSize: '11.5px',
-            color: 'var(--emerald, #10b981)',
-            fontWeight: 600,
-            background: 'rgba(16, 185, 129, 0.1)',
-            padding: '3px 8px',
-            borderRadius: '6px',
-          }}
-        >
-          {lang === 'ar' ? 'جلسة مشفرة ونشطة' : 'Encrypted & Active'}
-        </span>
       </div>
     </div>
   )

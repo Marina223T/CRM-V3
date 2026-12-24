@@ -68,7 +68,7 @@ export function OcrDocumentInbox({ role = 'admin', focusDocumentId, onFocusHandl
   const canReview =
     role === 'admin' ||
     role === 'business_unit_manager' ||
-    role === 'first_line_manager' ||
+    role === 'business_unit_manager' ||
     canApproveInvoices
 
   const loadDocuments = async () => {

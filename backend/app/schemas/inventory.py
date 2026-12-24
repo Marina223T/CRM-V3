@@ -11,7 +11,7 @@ class WarehouseBase(BaseModel):
     code: str = Field(..., min_length=1, max_length=50)
     name: str = Field(..., min_length=1, max_length=200)
     name_ar: Optional[str] = Field(None, max_length=200)
-    warehouse_type: str = Field("main", max_length=50)
+    warehouse_type: str = Field("internal", max_length=50)
     status: str = Field("active", max_length=50)
     area: Optional[str] = Field(None, max_length=100)
     area_ar: Optional[str] = Field(None, max_length=100)
@@ -357,7 +357,7 @@ class RepStockBalanceItem(BaseModel):
     product_id: uuid.UUID
     product_name: Optional[str] = None
     product_code: Optional[str] = None
-    batch_id: uuid.UUID
+    batch_id: Optional[uuid.UUID] = None
     batch_number: Optional[str] = None
     expiry_date: Optional[date] = None
     quantity: Decimal
@@ -389,7 +389,7 @@ class RepStockAllocationItem(BaseModel):
     product_id: uuid.UUID
     product_name: Optional[str] = None
     product_code: Optional[str] = None
-    batch_id: uuid.UUID
+    batch_id: Optional[uuid.UUID] = None
     batch_number: Optional[str] = None
     expiry_date: Optional[date] = None
     stock_movement_id: uuid.UUID
@@ -419,7 +419,7 @@ class BumStockReleaseCreate(BaseModel):
     bum_id: uuid.UUID
     source_warehouse_id: uuid.UUID
     product_id: uuid.UUID
-    batch_id: uuid.UUID
+    batch_id: Optional[uuid.UUID] = None
     packaging_id: Optional[uuid.UUID] = None
     quantity: Decimal = Field(..., gt=0)
     month: str = Field(..., pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
@@ -431,7 +431,7 @@ class BumStockReleaseCreate(BaseModel):
 class BumToRepReleaseCreate(BaseModel):
     rep_id: uuid.UUID
     product_id: uuid.UUID
-    batch_id: uuid.UUID
+    batch_id: Optional[uuid.UUID] = None
     packaging_id: Optional[uuid.UUID] = None
     quantity: Decimal = Field(..., gt=0)
     month: str = Field(..., pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
@@ -450,7 +450,7 @@ class BumStockBalanceItem(BaseModel):
     product_id: uuid.UUID
     product_name: Optional[str] = None
     product_code: Optional[str] = None
-    batch_id: uuid.UUID
+    batch_id: Optional[uuid.UUID] = None
     batch_number: Optional[str] = None
     expiry_date: Optional[date] = None
     quantity: Decimal
@@ -485,7 +485,7 @@ class StockReleaseItem(BaseModel):
     product_id: uuid.UUID
     product_name: Optional[str] = None
     product_code: Optional[str] = None
-    batch_id: uuid.UUID
+    batch_id: Optional[uuid.UUID] = None
     batch_number: Optional[str] = None
     expiry_date: Optional[date] = None
     packaging_id: Optional[uuid.UUID] = None

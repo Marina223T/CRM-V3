@@ -172,12 +172,11 @@ class DocumentIntakeService:
             can_inspect_dup = True
             if uploader and uploader.role == "rep" and existing_dup.submitted_by_id != user_id:
                 can_inspect_dup = False
-            elif uploader and uploader.role in ("business_unit_manager", "first_line_manager"):
-                from app.services.org_scope import get_scoped_flm_ids, get_scoped_rep_ids
+            elif uploader and uploader.role == "business_unit_manager":
+                from app.services.org_scope import get_scoped_rep_ids
 
                 allowed_ids = {uploader.id}
                 allowed_ids |= get_scoped_rep_ids(db, uploader, include_inactive=True) or set()
-                allowed_ids |= get_scoped_flm_ids(db, uploader, include_inactive=True) or set()
                 if existing_dup.submitted_by_id not in allowed_ids:
                     can_inspect_dup = False
 
@@ -682,7 +681,7 @@ class DocumentIntakeService:
 
         # Permissions check: Admin, manager, or user explicitly granted invoice review/approval access
         if (
-            reviewer.role not in ["admin", "business_unit_manager", "first_line_manager"]
+            reviewer.role not in ["admin", "business_unit_manager"]
             and not has_effective_permission(db, reviewer, "can_approve_invoices")
             and not has_effective_page(db, reviewer, "Invoices")
             and not has_effective_page(db, reviewer, "Invoices & Sell-in")
@@ -707,6 +706,15 @@ class DocumentIntakeService:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Cannot approve document in '{doc.status}' status.",
+                )
+            # Single authoritative validation gate (blocks ambiguous discounts, tax/line/total mismatches,
+            # inactive customers/products, missing warehouse/batch, and insufficient stock)
+            approval_val = cls.get_approval_validation(db, doc)
+            if not approval_val["can_approve"]:
+                first_blocker = approval_val["blockers"][0]
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Cannot approve document: {first_blocker['reason']}",
                 )
             if doc.direction not in ("sale", "purchase"):
                 raise HTTPException(
@@ -740,23 +748,25 @@ class DocumentIntakeService:
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Cannot approve document while line item(s) {incomplete_lines} have incomplete quantity, price, or total.",
                 )
-            sum_gross = sum(
-                ((Decimal(str(ln.quantity)) * Decimal(str(ln.unit_price))).quantize(Decimal("0.01")) for ln in lines),
-                Decimal("0.00"),
-            ).quantize(Decimal("0.01"))
-            sum_lines = sum(
-                (Decimal(str(ln.line_total)) for ln in lines),
-                Decimal("0.00"),
-            ).quantize(Decimal("0.01"))
+            sum_gross, sum_line_discounts, sum_line_tax, sum_lines = cls._aggregate_line_financials(lines)
             discount = (
                 Decimal(str(doc.discount_total)).quantize(Decimal("0.01"))
                 if doc.discount_total is not None
                 else Decimal("0.00")
             )
+            total_discount = (
+                discount
+                if (doc.discount_total is not None and discount > Decimal("0.00"))
+                else sum_line_discounts
+            )
             tax = (
                 Decimal(str(doc.tax_amount)).quantize(Decimal("0.01"))
                 if doc.tax_amount is not None
                 else Decimal("0.00")
+            )
+            vat_inclusive = bool((doc.extra_fields or {}).get("vat_inclusive_lines"))
+            effective_tax = Decimal("0.00") if (vat_inclusive and sum_line_tax == Decimal("0.00")) else (
+                tax if tax > Decimal("0.00") else sum_line_tax
             )
             if doc.subtotal is not None:
                 printed_subtotal = Decimal(str(doc.subtotal)).quantize(Decimal("0.01"))
@@ -771,28 +781,34 @@ class DocumentIntakeService:
                         ),
                     )
                 has_line_discounts = abs(sum_gross - sum_lines) >= Decimal("0.01")
-                if has_line_discounts:
-                    expected_net_lines = (printed_subtotal - discount).quantize(Decimal("0.01"))
+                if sum_line_discounts > Decimal("0.00"):
+                    expected_net_lines = (printed_subtotal - sum_line_discounts + sum_line_tax).quantize(Decimal("0.01"))
+                elif has_line_discounts:
+                    expected_net_lines = (printed_subtotal - total_discount).quantize(Decimal("0.01"))
+                else:
+                    expected_net_lines = None
+                if expected_net_lines is not None:
                     net_diff = abs(sum_lines - expected_net_lines)
                     if net_diff >= Decimal("0.01"):
                         raise HTTPException(
                             status_code=status.HTTP_400_BAD_REQUEST,
                             detail=(
                                 f"Cannot approve document: net lines equation failed "
-                                f"(sum of line totals {sum_lines} != subtotal {printed_subtotal} - discount {discount} = {expected_net_lines}, "
+                                f"(sum of line totals {sum_lines} != expected net lines {expected_net_lines}, "
                                 f"off by {net_diff})."
                             ),
                         )
-                expected_grand = (printed_subtotal - discount + tax).quantize(Decimal("0.01"))
-                grand_formula_desc = f"subtotal {printed_subtotal} - discount {discount} + tax {tax}"
+                expected_grand = (printed_subtotal - total_discount + effective_tax).quantize(Decimal("0.01"))
+                grand_formula_desc = f"subtotal {printed_subtotal} - discount {total_discount} + tax {effective_tax}"
             else:
                 has_line_discounts = abs(sum_gross - sum_lines) >= Decimal("0.01")
-                if has_line_discounts:
-                    expected_grand = (sum_lines + tax).quantize(Decimal("0.01"))
-                    grand_formula_desc = f"sum of lines {sum_lines} + tax {tax}"
+                if sum_line_discounts > Decimal("0.00") or has_line_discounts:
+                    invoice_level_disc = max(Decimal("0.00"), total_discount - sum_line_discounts)
+                    expected_grand = (sum_lines - invoice_level_disc + (tax if sum_line_tax == Decimal("0.00") and not vat_inclusive else Decimal("0.00"))).quantize(Decimal("0.01"))
+                    grand_formula_desc = f"sum of lines {sum_lines} - invoice discount {invoice_level_disc} + tax {effective_tax}"
                 else:
-                    expected_grand = (sum_lines - discount + tax).quantize(Decimal("0.01"))
-                    grand_formula_desc = f"sum of lines {sum_lines} - discount {discount} + tax {tax}"
+                    expected_grand = (sum_lines - total_discount + effective_tax).quantize(Decimal("0.01"))
+                    grand_formula_desc = f"sum of lines {sum_lines} - discount {total_discount} + tax {effective_tax}"
             invoice_total = Decimal(str(doc.total_amount)).quantize(Decimal("0.01"))
             grand_diff = abs(expected_grand - invoice_total)
             if grand_diff >= Decimal("0.01"):
@@ -937,152 +953,359 @@ class DocumentIntakeService:
     @classmethod
     def get_approval_validation(cls, db: Session, doc: InvoiceDocument) -> Dict[str, Any]:
         """
-        Returns structured approval validation blockers (mandatory) and warnings (optional)
-        identifying requirement, affected field/line, reason, and resolution steps.
+        Returns structured approval validation blockers (blocking=True) and warnings (blocking=False)
+        with stable error codes, categories, severity, affected field/line, clear explanation,
+        suggested action, and canonical backend financial_summary.
         """
         blockers: List[Dict[str, Any]] = []
         warnings: List[Dict[str, Any]] = []
 
+        def add_issue(
+            *,
+            code: str,
+            category: str,
+            severity: str,
+            field: str,
+            line_number: Optional[int],
+            requirement: str,
+            reason: str,
+            resolution: str,
+            blocking: bool,
+            extra: Optional[Dict[str, Any]] = None,
+        ) -> None:
+            item: Dict[str, Any] = {
+                "code": code,
+                "category": category,
+                "severity": severity,
+                "field": field,
+                "line_number": line_number,
+                "requirement": requirement,
+                "reason": reason,
+                "resolution": resolution,
+                "blocking": blocking,
+                "mandatory": blocking,
+            }
+            if extra:
+                item.update(extra)
+            if blocking:
+                blockers.append(item)
+            else:
+                warnings.append(item)
+
         if doc.posted_at is not None:
-            blockers.append({
-                "code": "already_posted",
-                "requirement": "Document posting status",
-                "field": "status",
-                "line_number": None,
-                "reason": "Document has already been posted.",
-                "mandatory": True,
-                "resolution": "Reopen the document if a correction is needed.",
-            })
+            add_issue(
+                code="already_posted",
+                category="document_extraction",
+                severity="error",
+                field="status",
+                line_number=None,
+                requirement="Document posting status",
+                reason="Document has already been posted.",
+                resolution="Reopen the document if a correction is needed.",
+                blocking=True,
+            )
         elif doc.status not in ("needs_review", "extracted") and not cls._is_confirmed_draft_eligible(db, doc):
-            blockers.append({
-                "code": "invalid_status",
-                "requirement": "Reviewable status",
-                "field": "status",
-                "line_number": None,
-                "reason": f"Cannot approve document in '{doc.status}' status.",
-                "mandatory": True,
-                "resolution": "Document must be in 'needs_review', 'extracted', or 'confirmed' (with pending draft invoice) status.",
-            })
+            add_issue(
+                code="invalid_status",
+                category="document_extraction",
+                severity="error",
+                field="status",
+                line_number=None,
+                requirement="Reviewable status",
+                reason=f"Cannot approve document in '{doc.status}' status.",
+                resolution="Document must be in 'needs_review', 'extracted', or 'confirmed' (with pending draft invoice) status.",
+                blocking=True,
+            )
 
         if doc.direction not in ("sale", "purchase"):
-            blockers.append({
-                "code": "missing_direction",
-                "requirement": "Invoice direction",
-                "field": "direction",
-                "line_number": None,
-                "reason": "Invoice direction ('sale' or 'purchase') is not set.",
-                "mandatory": True,
-                "resolution": "Select 'Sale' (Navigen sold products to a customer) or 'Purchase' in Invoice Direction.",
-            })
+            add_issue(
+                code="missing_direction",
+                category="document_extraction",
+                severity="error",
+                field="direction",
+                line_number=None,
+                requirement="Invoice direction",
+                reason="Invoice direction ('sale' or 'purchase') is not set.",
+                resolution="Select 'Sale' (Navigen sold products to a customer) or 'Purchase' in Invoice Direction.",
+                blocking=True,
+            )
 
         if doc.direction == "sale" and not doc.source_warehouse_id:
-            blockers.append({
-                "code": "missing_warehouse",
-                "requirement": "Source warehouse",
-                "field": "source_warehouse_id",
-                "line_number": None,
-                "reason": "An explicit Navigen source warehouse is required for stock deduction on a sale invoice.",
-                "mandatory": True,
-                "resolution": "Select an active Navigen warehouse from the Source Warehouse dropdown.",
-            })
+            add_issue(
+                code="missing_warehouse",
+                category="inventory_availability",
+                severity="error",
+                field="source_warehouse_id",
+                line_number=None,
+                requirement="Source warehouse",
+                reason="An explicit Navigen source warehouse is required for stock deduction on a sale invoice.",
+                resolution="Select an active Navigen warehouse from the Source Warehouse dropdown.",
+                blocking=True,
+            )
 
         if doc.total_amount is None:
-            blockers.append({
-                "code": "missing_total_amount",
-                "requirement": "Grand total amount",
-                "field": "total_amount",
-                "line_number": None,
-                "reason": "Grand total amount is missing.",
-                "mandatory": True,
-                "resolution": "Enter the invoice grand total amount.",
-            })
+            add_issue(
+                code="missing_total_amount",
+                category="financial_reconciliation",
+                severity="error",
+                field="total_amount",
+                line_number=None,
+                requirement="Grand total amount",
+                reason="Grand total amount is missing.",
+                resolution="Enter the invoice grand total amount.",
+                blocking=True,
+            )
 
-        # Counterparty check
+        # Counterparty check (Customer / Account vs External Receiving Warehouse)
         ef = doc.extra_fields or {}
         counterparty_type = str(ef.get("counterparty_type") or "").lower().strip()
         if doc.direction == "sale":
             if counterparty_type in ("supplier", "doctor") or ef.get("hcp_id"):
-                blockers.append({
-                    "code": "invalid_counterparty",
-                    "requirement": "Customer / account",
-                    "field": "customer",
-                    "line_number": None,
-                    "reason": "Doctor (HCP) or supplier records cannot be a sales invoice counterparty.",
-                    "mandatory": True,
-                    "resolution": "Select a valid active Distributor, Distributor Warehouse, or Pharmacy HCO.",
-                })
+                add_issue(
+                    code="invalid_counterparty",
+                    category="customer_account",
+                    severity="error",
+                    field="customer",
+                    line_number=None,
+                    requirement="Customer / account",
+                    reason="Doctor (HCP) or supplier records cannot be a sales invoice counterparty.",
+                    resolution="Select a valid active Distributor, Distributor Warehouse, or Pharmacy HCO.",
+                    blocking=True,
+                )
             elif not doc.distributor_id and not doc.distributor_warehouse_id and not doc.hco_id:
-                blockers.append({
-                    "code": "unresolved_customer",
-                    "requirement": "Customer / account",
-                    "field": "customer",
-                    "line_number": None,
-                    "reason": "Customer / account is not linked to an active CRM record.",
-                    "mandatory": True,
-                    "resolution": "Select the matching active Distributor, Distributor Warehouse, or Pharmacy HCO.",
-                })
+                add_issue(
+                    code="unresolved_customer",
+                    category="customer_account",
+                    severity="error",
+                    field="customer",
+                    line_number=None,
+                    requirement="Customer / account",
+                    reason="Customer / account is not linked to an active CRM record.",
+                    resolution="Select the matching active Distributor, External Receiving Warehouse, or Pharmacy HCO.",
+                    blocking=True,
+                )
             elif doc.hco_id and not doc.distributor_id and not doc.distributor_warehouse_id:
                 hco = db.query(HCO).filter(HCO.id == doc.hco_id).first()
-                if not hco or hco.hco_type != "pharmacy":
-                    blockers.append({
-                        "code": "invalid_hco_type",
-                        "requirement": "Customer / account",
-                        "field": "customer",
-                        "line_number": None,
-                        "reason": f"HCO type '{hco.hco_type if hco else 'unknown'}' is not valid for a sales invoice; must be 'pharmacy' or a distributor/warehouse.",
-                        "mandatory": True,
-                        "resolution": "Select a Pharmacy HCO, Distributor, or Distributor Warehouse.",
-                    })
+                if not hco or not getattr(hco, "is_active", True) or hco.hco_type != "pharmacy":
+                    add_issue(
+                        code="invalid_hco_type" if (hco and getattr(hco, "is_active", True)) else "inactive_customer",
+                        category="customer_account",
+                        severity="error",
+                        field="customer",
+                        line_number=None,
+                        requirement="Customer / account",
+                        reason=(
+                            "Selected Pharmacy HCO account is inactive or missing."
+                            if (not hco or not getattr(hco, "is_active", True))
+                            else f"HCO type '{hco.hco_type}' is not valid for a sales invoice; must be 'pharmacy' or a distributor/warehouse."
+                        ),
+                        resolution="Select an active Pharmacy HCO, Distributor, or External Receiving Warehouse.",
+                        blocking=True,
+                    )
+            else:
+                if doc.distributor_id:
+                    dist = db.query(Distributor).filter(Distributor.id == doc.distributor_id).first()
+                    if not dist or not getattr(dist, "is_active", True):
+                        add_issue(
+                            code="inactive_customer",
+                            category="customer_account",
+                            severity="error",
+                            field="customer",
+                            line_number=None,
+                            requirement="Customer / account",
+                            reason="Selected distributor account is inactive or missing.",
+                            resolution="Select an active Distributor, External Receiving Warehouse, or Pharmacy HCO.",
+                            blocking=True,
+                        )
+                if doc.distributor_warehouse_id:
+                    dwh = db.query(DistributorWarehouse).filter(DistributorWarehouse.id == doc.distributor_warehouse_id).first()
+                    if not dwh or not getattr(dwh, "is_active", True):
+                        add_issue(
+                            code="inactive_customer",
+                            category="customer_account",
+                            severity="error",
+                            field="customer",
+                            line_number=None,
+                            requirement="External receiving warehouse",
+                            reason="Selected external receiving warehouse is inactive or missing.",
+                            resolution="Select an active External Receiving Warehouse.",
+                            blocking=True,
+                        )
         elif not doc.distributor_id and not doc.distributor_warehouse_id and not doc.hco_id:
-            blockers.append({
-                "code": "unresolved_customer",
-                "requirement": "Customer / account",
-                "field": "customer",
-                "line_number": None,
-                "reason": "Customer / account is not linked to an active CRM record.",
-                "mandatory": True,
-                "resolution": "Select the matching active Distributor, Distributor Warehouse, or HCO.",
-            })
+            add_issue(
+                code="unresolved_customer",
+                category="customer_account",
+                severity="error",
+                field="customer",
+                line_number=None,
+                requirement="Customer / account",
+                reason="Counterparty / supplier account is not linked to an active CRM record.",
+                resolution="Select the matching active Distributor, Distributor Warehouse, or HCO.",
+                blocking=True,
+            )
 
         lines = list(doc.lines or [])
+        financial_summary: Optional[Dict[str, Any]] = None
+        lines_with_structured_math_issue: set[int] = set()
+
         if not lines:
-            blockers.append({
-                "code": "missing_lines",
-                "requirement": "Line items",
-                "field": "lines",
-                "line_number": None,
-                "reason": "Invoice has no line items.",
-                "mandatory": True,
-                "resolution": "Add at least one line item before approval.",
-            })
+            add_issue(
+                code="missing_lines",
+                category="document_extraction",
+                severity="error",
+                field="lines",
+                line_number=None,
+                requirement="Line items",
+                reason="Invoice has no line items.",
+                resolution="Add at least one line item before approval.",
+                blocking=True,
+            )
         else:
+            from app.services.document_validation_service import DocumentValidationService
+            fin = DocumentValidationService.compute_document_financials(doc, lines)
+            line_calc_by_num = {lc["line_number"]: lc for lc in fin["line_calculations"]}
+
+            def _f(v: Optional[Decimal]) -> Optional[float]:
+                return float(v) if v is not None else None
+
+            financial_summary = {
+                "sum_gross": _f(fin["sum_gross"]),
+                "sum_line_discounts": _f(fin["sum_line_discounts"]),
+                "sum_expected_net": _f(fin["sum_expected_net"]),
+                "sum_line_tax": _f(fin["sum_line_tax"]),
+                "sum_extracted_lines": _f(fin["sum_extracted_lines"]),
+                "header_discount": _f(fin["header_discount"]),
+                "total_discount": _f(fin["total_discount"]),
+                "header_tax": _f(fin["header_tax"]),
+                "effective_tax": _f(fin["effective_tax"]),
+                "vat_inclusive_lines": fin["vat_inclusive_lines"],
+                "extracted_subtotal": _f(fin["extracted_subtotal"]),
+                "extracted_total": _f(fin["extracted_total"]),
+                "expected_grand_from_lines": _f(fin["expected_grand_from_lines"]),
+                "line_calculations": [
+                    {
+                        "line_number": lc["line_number"],
+                        "gross": _f(lc["gross"]),
+                        "discount_type": lc["discount_type"],
+                        "discount_value": _f(lc["discount_value"]),
+                        "discount_amount": _f(lc["discount_amount"]),
+                        "discount_ambiguous": lc["discount_ambiguous"],
+                        "expected_net": _f(lc["expected_net"]),
+                        "tax_amount": _f(lc["tax_amount"]),
+                        "expected_total": _f(lc["expected_total"]),
+                        "extracted_total": _f(lc["extracted_total"]),
+                        "difference": _f(lc["difference"]),
+                    }
+                    for lc in fin["line_calculations"]
+                ],
+            }
+
             for ln in lines:
+                lc = line_calc_by_num.get(ln.line_number, {})
+                prod_label = ln.product_name or ln.description or f"Line #{ln.line_number}"
                 if ln.quantity is None or ln.unit_price is None or ln.line_total is None:
-                    blockers.append({
-                        "code": "incomplete_line",
-                        "requirement": f"Line #{ln.line_number} numeric fields",
-                        "field": f"line_{ln.line_number}.amounts",
-                        "line_number": ln.line_number,
-                        "reason": f"Line #{ln.line_number} is missing quantity, unit price, or line total.",
-                        "mandatory": True,
-                        "resolution": f"Edit line #{ln.line_number} to fill quantity, unit price, and line total.",
-                    })
+                    lines_with_structured_math_issue.add(ln.line_number)
+                    add_issue(
+                        code="incomplete_line",
+                        category="document_extraction",
+                        severity="error",
+                        field=f"line_{ln.line_number}.amounts",
+                        line_number=ln.line_number,
+                        requirement=f"Line #{ln.line_number} numeric fields",
+                        reason=f"Line #{ln.line_number} ('{prod_label}') is missing quantity, unit price, or line total.",
+                        resolution=f"Edit line #{ln.line_number} to fill quantity, unit price, and line total.",
+                        blocking=True,
+                    )
+                else:
+                    if lc.get("discount_ambiguous"):
+                        lines_with_structured_math_issue.add(ln.line_number)
+                        add_issue(
+                            code="ambiguous_discount_type",
+                            category="financial_reconciliation",
+                            severity="error",
+                            field=f"line_{ln.line_number}.discount",
+                            line_number=ln.line_number,
+                            requirement=f"Line #{ln.line_number} discount type",
+                            reason=f"Line #{ln.line_number} ('{prod_label}') has discount value {lc.get('discount_value')} without a confirmed type (Percentage vs Fixed EGP).",
+                            resolution=f"Confirm whether line #{ln.line_number} discount is Percentage (%) or Fixed EGP.",
+                            blocking=True,
+                        )
+                    elif lc.get("discount_invalid_reason"):
+                        lines_with_structured_math_issue.add(ln.line_number)
+                        add_issue(
+                            code="invalid_discount",
+                            category="financial_reconciliation",
+                            severity="error",
+                            field=f"line_{ln.line_number}.discount",
+                            line_number=ln.line_number,
+                            requirement=f"Line #{ln.line_number} discount",
+                            reason=f"Line #{ln.line_number} ('{prod_label}'): {lc['discount_invalid_reason']}",
+                            resolution=f"Correct the discount value or type on line #{ln.line_number}.",
+                            blocking=True,
+                        )
+                    elif lc.get("difference") is not None and abs(lc["difference"]) > Decimal("0.05"):
+                        lines_with_structured_math_issue.add(ln.line_number)
+                        add_issue(
+                            code="line_total_mismatch",
+                            category="financial_reconciliation",
+                            severity="error",
+                            field=f"line_{ln.line_number}.amounts",
+                            line_number=ln.line_number,
+                            requirement=f"Line #{ln.line_number} total reconciliation",
+                            reason=(
+                                f"Line #{ln.line_number} ('{prod_label}'): Extracted total ({lc['extracted_total']}) "
+                                f"differs from calculated total ({lc['expected_total']}) by {lc['difference']} EGP."
+                            ),
+                            resolution=f"Verify quantity, unit price, discount, tax, and line total on line #{ln.line_number}.",
+                            blocking=True,
+                        )
+
                 if ln.matched_product_id is None:
-                    blockers.append({
-                        "code": "unresolved_product",
-                        "requirement": f"Line #{ln.line_number} product identity",
-                        "field": f"line_{ln.line_number}.matched_product_id",
-                        "line_number": ln.line_number,
-                        "reason": f"Line #{ln.line_number} ('{ln.product_name or ln.description or 'Item'}') is not matched to a catalog product.",
-                        "mandatory": True,
-                        "resolution": f"Select the exact catalog product for line #{ln.line_number}.",
-                    })
+                    add_issue(
+                        code="unresolved_product",
+                        category="inventory_availability",
+                        severity="error",
+                        field=f"line_{ln.line_number}.matched_product_id",
+                        line_number=ln.line_number,
+                        requirement=f"Line #{ln.line_number} product identity",
+                        reason=f"Line #{ln.line_number} ('{prod_label}') is not matched to a catalog product.",
+                        resolution=f"Select the exact catalog product for line #{ln.line_number}.",
+                        blocking=True,
+                    )
+                else:
+                    from app.models.product import Product
+                    matched_prod = db.query(Product).filter(Product.id == ln.matched_product_id).first()
+                    if not matched_prod or not getattr(matched_prod, "is_active", True):
+                        add_issue(
+                            code="inactive_product",
+                            category="inventory_availability",
+                            severity="error",
+                            field=f"line_{ln.line_number}.matched_product_id",
+                            line_number=ln.line_number,
+                            requirement=f"Line #{ln.line_number} product identity",
+                            reason=f"Line #{ln.line_number} ('{prod_label}') references an inactive or missing catalog product.",
+                            resolution=f"Select an active catalog product for line #{ln.line_number}.",
+                            blocking=True,
+                        )
+
                 if doc.direction == "sale":
                     ln_ex = ln.extra_fields if isinstance(ln.extra_fields, dict) else {}
                     b_state = ln_ex.get("batch_validation_state")
                     avail_batches = ln_ex.get("available_batches")
+                    avail_qty_total = ln_ex.get("available_qty_total")
+                    req_qty = float(ln.quantity) if ln.quantity is not None else 0.0
                     batch_warn = (ln_ex.get("cell_warnings") or {}).get("batch_expiry")
                     has_batch = bool(ln.batch_number and str(ln.batch_number).strip())
+                    inv_extra = {
+                        "product_name": prod_label,
+                        "required_qty": req_qty,
+                        "available_qty": avail_qty_total if avail_qty_total is not None else (
+                            sum(float(ab.get("available_qty") or 0) for ab in avail_batches)
+                            if isinstance(avail_batches, list)
+                            else None
+                        ),
+                        "eligible_batches_count": len(avail_batches) if isinstance(avail_batches, list) else 0,
+                    }
                     if b_state == "no_available_stock" or (
                         doc.source_warehouse_id is not None
                         and ln.matched_product_id is not None
@@ -1090,123 +1313,172 @@ class DocumentIntakeService:
                         and len(avail_batches) == 0
                         and not has_batch
                     ):
-                        blockers.append({
-                            "code": "no_available_stock",
-                            "requirement": f"Line #{ln.line_number} warehouse stock",
-                            "field": f"line_{ln.line_number}.batch_number",
-                            "line_number": ln.line_number,
-                            "reason": f"Line #{ln.line_number} has no available stock in the selected source warehouse.",
-                            "mandatory": True,
-                            "resolution": "Receive stock into the selected warehouse or choose a source warehouse with available batches.",
-                        })
+                        add_issue(
+                            code="no_available_stock",
+                            category="inventory_availability",
+                            severity="error",
+                            field=f"line_{ln.line_number}.batch_number",
+                            line_number=ln.line_number,
+                            requirement=f"Line #{ln.line_number} warehouse stock",
+                            reason=f"Line #{ln.line_number} ('{prod_label}'): Required {req_qty:g}, available 0 in selected source warehouse.",
+                            resolution="Receive stock into the selected source warehouse or choose a warehouse with available batches.",
+                            blocking=True,
+                            extra=inv_extra,
+                        )
                     elif b_state == "batch_not_found":
-                        blockers.append({
-                            "code": "invalid_batch",
-                            "requirement": f"Line #{ln.line_number} batch availability",
-                            "field": f"line_{ln.line_number}.batch_number",
-                            "line_number": ln.line_number,
-                            "reason": batch_warn or f"Batch '{ln.batch_number}' for line #{ln.line_number} is not available in the selected source warehouse.",
-                            "mandatory": True,
-                            "resolution": f"Select a valid available batch for line #{ln.line_number}.",
-                        })
+                        add_issue(
+                            code="invalid_batch",
+                            category="inventory_availability",
+                            severity="error",
+                            field=f"line_{ln.line_number}.batch_number",
+                            line_number=ln.line_number,
+                            requirement=f"Line #{ln.line_number} batch availability",
+                            reason=batch_warn or f"Batch '{ln.batch_number}' for line #{ln.line_number} is not available in the selected source warehouse.",
+                            resolution=f"Select a valid available batch for line #{ln.line_number}.",
+                            blocking=True,
+                            extra=inv_extra,
+                        )
                     elif b_state == "insufficient_stock":
-                        blockers.append({
-                            "code": "insufficient_batch_stock",
-                            "requirement": f"Line #{ln.line_number} batch stock",
-                            "field": f"line_{ln.line_number}.batch_number",
-                            "line_number": ln.line_number,
-                            "reason": batch_warn or f"Insufficient stock in batch '{ln.batch_number}' for line #{ln.line_number}.",
-                            "mandatory": True,
-                            "resolution": f"Select a batch with sufficient available quantity for line #{ln.line_number}.",
-                        })
+                        add_issue(
+                            code="insufficient_batch_stock",
+                            category="inventory_availability",
+                            severity="error",
+                            field=f"line_{ln.line_number}.batch_number",
+                            line_number=ln.line_number,
+                            requirement=f"Line #{ln.line_number} batch stock",
+                            reason=batch_warn or f"Insufficient stock in batch '{ln.batch_number}' for line #{ln.line_number}.",
+                            resolution=f"Select a batch with sufficient available quantity for line #{ln.line_number}.",
+                            blocking=True,
+                            extra=inv_extra,
+                        )
                     elif not has_batch:
                         has_choices = isinstance(avail_batches, list) and len(avail_batches) > 0
-                        blockers.append({
-                            "code": "missing_batch",
-                            "requirement": f"Line #{ln.line_number} batch number",
-                            "field": f"line_{ln.line_number}.batch_number",
-                            "line_number": ln.line_number,
-                            "reason": (
-                                f"Select a valid batch for line #{ln.line_number} from available warehouse stock."
+                        add_issue(
+                            code="missing_batch",
+                            category="inventory_availability",
+                            severity="error",
+                            field=f"line_{ln.line_number}.batch_number",
+                            line_number=ln.line_number,
+                            requirement=f"Line #{ln.line_number} batch number",
+                            reason=(
+                                f"Line #{ln.line_number} ('{prod_label}'): Select a valid batch ({len(avail_batches)} eligible batch(es) available)."
                                 if has_choices
-                                else f"Line #{ln.line_number} is missing a batch number required for stock deduction."
+                                else f"Line #{ln.line_number} ('{prod_label}') is missing a batch number required for stock deduction."
                             ),
-                            "mandatory": True,
-                            "resolution": (
+                            resolution=(
                                 f"Select a valid batch for line #{ln.line_number}."
                                 if has_choices
                                 else f"Enter a valid batch number for line #{ln.line_number}."
                             ),
-                        })
+                            blocking=True,
+                            extra=inv_extra,
+                        )
 
             if doc.total_amount is not None and not any(b["code"] == "incomplete_line" for b in blockers):
-                sum_gross = sum(
-                    ((Decimal(str(ln.quantity)) * Decimal(str(ln.unit_price))).quantize(Decimal("0.01")) for ln in lines),
-                    Decimal("0.00"),
-                ).quantize(Decimal("0.01"))
-                sum_lines = sum(
-                    (Decimal(str(ln.line_total)) for ln in lines),
-                    Decimal("0.00"),
-                ).quantize(Decimal("0.01"))
-                discount = Decimal(str(doc.discount_total)).quantize(Decimal("0.01")) if doc.discount_total is not None else Decimal("0.00")
-                tax = Decimal(str(doc.tax_amount)).quantize(Decimal("0.01")) if doc.tax_amount is not None else Decimal("0.00")
-                invoice_total = Decimal(str(doc.total_amount)).quantize(Decimal("0.01"))
+                sum_gross = fin["sum_gross"]
+                sum_line_discounts = fin["sum_line_discounts"]
+                sum_line_tax = fin["sum_line_tax"]
+                sum_lines = fin["sum_extracted_lines"]
+                total_discount = fin["total_discount"]
+                tax = fin["header_tax"]
+                vat_inclusive = fin["vat_inclusive_lines"]
+                effective_tax = fin["effective_tax"]
+                invoice_total = fin["extracted_total"]
 
                 if doc.subtotal is not None:
-                    printed_sub = Decimal(str(doc.subtotal)).quantize(Decimal("0.01"))
+                    printed_sub = fin["extracted_subtotal"]
                     if abs(sum_gross - printed_sub) >= Decimal("0.01"):
-                        blockers.append({
-                            "code": "subtotal_mismatch",
-                            "requirement": "Subtotal reconciliation",
-                            "field": "subtotal",
-                            "line_number": None,
-                            "reason": f"Sum of qty*price ({sum_gross}) != subtotal ({printed_sub}).",
-                            "mandatory": True,
-                            "resolution": "Verify line quantities, unit prices, and invoice subtotal.",
-                        })
-                    expected_grand = (printed_sub - discount + tax).quantize(Decimal("0.01"))
-                else:
-                    has_line_discounts = abs(sum_gross - sum_lines) >= Decimal("0.01")
-                    expected_grand = (sum_lines + tax).quantize(Decimal("0.01")) if has_line_discounts else (sum_lines - discount + tax).quantize(Decimal("0.01"))
+                        add_issue(
+                            code="subtotal_mismatch",
+                            category="financial_reconciliation",
+                            severity="error",
+                            field="subtotal",
+                            line_number=None,
+                            requirement="Subtotal reconciliation",
+                            reason=(
+                                f"Sum of line gross amounts ({sum_gross} EGP) != extracted subtotal ({printed_sub} EGP); "
+                                f"expected net subtotal after line discounts is {fin['sum_expected_net']} EGP."
+                            ),
+                            resolution="Verify line quantities, unit prices, discounts, and invoice subtotal.",
+                            blocking=True,
+                        )
+                if sum_line_tax > Decimal("0.00") and tax > Decimal("0.00") and abs(sum_line_tax - tax) >= Decimal("0.01"):
+                    add_issue(
+                        code="tax_mismatch",
+                        category="financial_reconciliation",
+                        severity="error",
+                        field="tax_amount",
+                        line_number=None,
+                        requirement="Tax reconciliation",
+                        reason=f"Sum of line taxes ({sum_line_tax} EGP) != header tax ({tax} EGP).",
+                        resolution="Verify per-line VAT amounts and header tax amount.",
+                        blocking=True,
+                    )
+                expected_grand = fin["expected_grand_from_lines"]
 
                 if abs(expected_grand - invoice_total) >= Decimal("0.01"):
-                    blockers.append({
-                        "code": "grand_total_mismatch",
-                        "requirement": "Grand total reconciliation",
-                        "field": "total_amount",
-                        "line_number": None,
-                        "reason": f"Expected grand total ({expected_grand}) != invoice total ({invoice_total}).",
-                        "mandatory": True,
-                        "resolution": "Reconcile line totals, discount, tax, and grand total.",
-                    })
+                    add_issue(
+                        code="grand_total_mismatch",
+                        category="financial_reconciliation",
+                        severity="error",
+                        field="total_amount",
+                        line_number=None,
+                        requirement="Grand total reconciliation",
+                        reason=f"Expected grand total ({expected_grand} EGP) != extracted grand total ({invoice_total} EGP).",
+                        resolution="Reconcile line totals, discounts, tax, and grand total.",
+                        blocking=True,
+                    )
 
         for err_msg in (doc.validation_errors or []):
-            blockers.append({
-                "code": "validation_error",
-                "requirement": "Document validation",
-                "field": "document",
-                "line_number": None,
-                "reason": str(err_msg),
-                "mandatory": True,
-                "resolution": "Resolve the validation error before approval.",
-            })
+            msg_str = str(err_msg)
+            # Deduplicate line-level arithmetic errors already represented by structured line blockers
+            m_line = re.match(r"^line\s+(\d+)\s*:", msg_str.strip(), re.IGNORECASE)
+            if m_line and int(m_line.group(1)) in lines_with_structured_math_issue:
+                continue
+            add_issue(
+                code="validation_error",
+                category="document_extraction",
+                severity="error",
+                field="document",
+                line_number=int(m_line.group(1)) if m_line else None,
+                requirement="Document validation",
+                reason=msg_str,
+                resolution="Resolve the validation error before approval.",
+                blocking=True,
+            )
 
-        # Optional employee / contact distinction
+        # Optional employee / contact distinction (always non-blocking)
         if doc.employee_name and not doc.employee_id:
-            warnings.append({
-                "code": "optional_employee_unmatched",
-                "requirement": "Employee / contact (Optional)",
-                "field": "employee",
-                "line_number": None,
-                "reason": f"'{doc.employee_name}' is not an active Navigen CRM user. Preserved as raw OCR audit text; does not block sale approval.",
-                "mandatory": False,
-                "resolution": "Optionally select a Navigen employee if applicable, or leave blank.",
-            })
+            add_issue(
+                code="optional_employee_unmatched",
+                category="customer_account",
+                severity="warning",
+                field="employee",
+                line_number=None,
+                requirement="Employee / contact (Optional)",
+                reason=f"Optional employee/contact '{doc.employee_name}' is not an active Navigen CRM user (preserved for audit; does not block sale approval).",
+                resolution="Optionally select a Navigen employee if applicable, or leave blank.",
+                blocking=False,
+            )
+
+        if doc.overall_confidence is not None and doc.overall_confidence < Decimal("70.00"):
+            add_issue(
+                code="low_ocr_confidence",
+                category="document_extraction",
+                severity="warning",
+                field="document",
+                line_number=None,
+                requirement="OCR extraction certainty",
+                reason="Low extraction certainty: Human verification recommended for extracted fields.",
+                resolution="Verify extracted header and line values against the original document.",
+                blocking=False,
+            )
 
         return {
             "can_approve": len(blockers) == 0,
             "blockers": blockers,
             "warnings": warnings,
+            "financial_summary": financial_summary,
         }
 
     @classmethod
@@ -1373,9 +1645,10 @@ class DocumentIntakeService:
                 doc.created_draft_invoice_id = inv.id
 
         if inv is None:
+            from app.services.invoice_service import generate_draft_invoice_ref
             order_num = doc.order_number or doc.extracted_invoice_number
-            inv_number = generate_draft_invoice_ref()
             supply_dt = doc.supply_date or doc.extracted_invoice_date
+            inv_number = generate_draft_invoice_ref()
             total_amt = Decimal(str(doc.total_amount)).quantize(Decimal("0.01"))
             subtotal_amt = Decimal(str(doc.subtotal)).quantize(Decimal("0.01")) if doc.subtotal is not None else total_amt
             discount_amt = Decimal(str(doc.discount_total)).quantize(Decimal("0.01")) if doc.discount_total is not None else Decimal("0.00")
@@ -1384,6 +1657,7 @@ class DocumentIntakeService:
 
             inv = Invoice(
                 invoice_number=inv_number,
+                supplier_invoice_number=doc.extracted_invoice_number,
                 order_number=order_num,
                 supplier_id="NAVIGEN_PHARM",
                 supplier_name="Navigen Pharm",
@@ -1584,7 +1858,7 @@ class DocumentIntakeService:
         Updates a single OCR document line, including manual product_id selection.
         Marks manually matched lines so DocumentValidationService._match_products never overwrites them.
         """
-        if reviewer.role not in ["admin", "business_unit_manager", "first_line_manager"]:
+        if reviewer.role not in ["admin", "business_unit_manager"]:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="You do not have permission to edit invoice document lines.",
@@ -1610,9 +1884,16 @@ class DocumentIntakeService:
             from app.models.product import Product
             prod_uuid = cls._coerce_uuid(prod_id)
             prod = db.query(Product).filter(Product.id == prod_uuid).first()
-            if not prod:
-                raise HTTPException(status_code=404, detail="Product not found.")
+            if not prod or not getattr(prod, "is_active", True):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Selected product does not exist or is inactive.",
+                )
             prev_val = str(line.matched_product_id) if line.matched_product_id else None
+            if prev_val != str(prod.id):
+                # Reset stale batch/expiry when product identity changes so stock/batch revalidates cleanly
+                line.batch_number = None
+                line.expiry_date = None
             line.matched_product_id = prod.id
             line.match_confidence = Decimal("100.00")
             line.is_manually_corrected = True
@@ -1634,7 +1915,7 @@ class DocumentIntakeService:
                 notes="Manual product_id override by reviewer.",
             )
 
-        for field_name in ("description", "product_name", "product_code", "batch_number", "location", "unit_of_measure"):
+        for field_name in ("description", "product_name", "product_code", "batch_number", "location", "unit_of_measure", "discount_type"):
             if field_name in updates:
                 setattr(line, field_name, updates[field_name])
         for dec_field in ("quantity", "unit_price", "discount", "discount_value", "tax_amount", "line_total"):
@@ -1642,6 +1923,18 @@ class DocumentIntakeService:
                 setattr(line, dec_field, cls._coerce_decimal(updates[dec_field]))
         if "expiry_date" in updates:
             line.expiry_date = cls._coerce_date(updates["expiry_date"])
+
+        if line.discount_type == "percentage" and line.discount_value is not None:
+            line.discount_percent = line.discount_value
+            if line.quantity is not None and line.unit_price is not None:
+                sub_dec = (line.quantity * line.unit_price).quantize(Decimal("0.01"))
+                line.discount = (sub_dec * (line.discount_value / Decimal("100"))).quantize(Decimal("0.01"))
+        elif line.discount_type == "fixed" and line.discount_value is not None:
+            line.discount_percent = None
+            line.discount = line.discount_value
+        elif line.discount_type == "none":
+            line.discount_percent = None
+            line.discount = Decimal("0.00")
 
         db.flush()
         curr_lines = list(doc.lines or [])
@@ -1756,6 +2049,9 @@ class DocumentIntakeService:
                         status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                         detail="Selected distributor warehouse does not belong to the selected distributor.",
                     )
+            else:
+                updates["distributor_id"] = str(wh_obj.distributor_id)
+                updates.setdefault("hco_id", None)
         if updates.get("distributor_id"):
             dist_uuid = cls._coerce_uuid(updates["distributor_id"])
             dist_obj = db.query(Distributor).filter(Distributor.id == dist_uuid).first()
@@ -1983,7 +2279,17 @@ class DocumentIntakeService:
                         line_obj.description = line_obj.product_name
                     elif "description" in l_data and "product_name" not in l_data:
                         line_obj.product_name = line_obj.description
+                    if line_obj.discount_type is not None and line_obj.discount_type not in ("percentage", "fixed", "none"):
+                        raise HTTPException(
+                            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            detail=f"Invalid discount_type '{line_obj.discount_type}'. Must be 'percentage', 'fixed', or 'none'.",
+                        )
                     if line_obj.discount_type == "percentage" and line_obj.discount_value is not None:
+                        if line_obj.discount_value > Decimal("100"):
+                            raise HTTPException(
+                                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                detail="Percentage discount cannot exceed 100%.",
+                            )
                         line_obj.discount_percent = line_obj.discount_value
                         if line_obj.quantity is not None and line_obj.unit_price is not None:
                             sub_dec = (line_obj.quantity * line_obj.unit_price).quantize(Decimal("0.01"))
@@ -1994,6 +2300,29 @@ class DocumentIntakeService:
                     elif line_obj.discount_type == "none":
                         line_obj.discount_percent = None
                         line_obj.discount = Decimal("0.00")
+
+                    # Clear stale OCR cell_warnings on corrected numeric fields while preserving raw_numeric_strings
+                    ln_ex = dict(line_obj.extra_fields or {})
+                    cw = dict(ln_ex.get("cell_warnings") or {})
+                    cw_changed = False
+                    if line_obj.discount_type in ("percentage", "fixed", "none") and "discount" in cw:
+                        cw.pop("discount", None)
+                        cw_changed = True
+                    if line_obj.quantity is not None and line_obj.quantity > 0 and "qty" in cw:
+                        cw.pop("qty", None)
+                        cw_changed = True
+                    if line_obj.unit_price is not None and line_obj.unit_price > 0 and "unit_price" in cw:
+                        cw.pop("unit_price", None)
+                        cw_changed = True
+                    if line_obj.line_total is not None and line_obj.line_total >= 0 and "total" in cw:
+                        cw.pop("total", None)
+                        cw_changed = True
+                    if cw_changed:
+                        if cw:
+                            ln_ex["cell_warnings"] = cw
+                        else:
+                            ln_ex.pop("cell_warnings", None)
+                        line_obj.extra_fields = ln_ex
 
         # Re-validate after corrections (recompute line totals, invoice reconciliation, and confidence)
         db.flush()
@@ -2074,6 +2403,9 @@ class DocumentIntakeService:
                     unit_price=ln.unit_price,
                     line_total=ln.line_total,
                     discount=ln.discount,
+                    discount_value=ln.discount_value,
+                    discount_type=ln.discount_type,
+                    discount_percent=ln.discount_percent,
                     tax_amount=ln.tax_amount,
                     line_subtotal=ln.line_subtotal,
                     confidence=ln.line_confidence if ln.line_confidence is not None else Decimal("80.00"),
@@ -2172,7 +2504,7 @@ class DocumentIntakeService:
 
     @classmethod
     def revalidate_document(cls, db: Session, document_id: uuid.UUID, actor: User) -> InvoiceDocument:
-        if actor.role not in ["admin", "business_unit_manager", "first_line_manager"]:
+        if actor.role not in ["admin", "business_unit_manager"]:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="You do not have permission to revalidate invoice documents.",
@@ -2491,6 +2823,31 @@ class DocumentIntakeService:
         db.refresh(inv)
         return inv
 
+    @staticmethod
+    def _aggregate_line_financials(lines: List[InvoiceDocumentLine]) -> Tuple[Decimal, Decimal, Decimal, Decimal]:
+        """Return (sum_gross_before_discount, sum_line_discounts, sum_line_tax, sum_line_totals_after_discount) using canonical DocumentValidationService."""
+        from app.services.document_validation_service import DocumentValidationService
+        sum_gross = Decimal("0.00")
+        sum_line_discounts = Decimal("0.00")
+        sum_line_tax = Decimal("0.00")
+        sum_lines = Decimal("0.00")
+        for ln in lines:
+            lc = DocumentValidationService.compute_line_financials(ln)
+            if lc["gross"] is not None:
+                sum_gross += lc["gross"]
+            if lc["discount_amount"] is not None:
+                sum_line_discounts += lc["discount_amount"]
+            if lc["tax_amount"] is not None:
+                sum_line_tax += lc["tax_amount"]
+            if lc["extracted_total"] is not None:
+                sum_lines += lc["extracted_total"]
+        return (
+            sum_gross.quantize(Decimal("0.01")),
+            sum_line_discounts.quantize(Decimal("0.01")),
+            sum_line_tax.quantize(Decimal("0.01")),
+            sum_lines.quantize(Decimal("0.01")),
+        )
+
     @classmethod
     def confirm_document_to_invoice(
         cls,
@@ -2505,12 +2862,6 @@ class DocumentIntakeService:
         - Never silently approves/issues the invoice or deducts stock.
         - Preserves original OCR extraction and audit trail linked via source_ocr_document_id / created_draft_invoice_id.
         """
-        if actor.role == "marketing_manager":
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Marketing Managers do not have permission to confirm invoices.",
-            )
-
         doc = (
             db.query(InvoiceDocument)
             .filter(InvoiceDocument.id == document_id)
@@ -2609,30 +2960,45 @@ class DocumentIntakeService:
                 detail="Invoice grand total must be greater than zero.",
             )
 
-        sum_gross = sum(
-            ((Decimal(str(ln.quantity)) * Decimal(str(ln.unit_price))).quantize(Decimal("0.01")) for ln in lines),
-            Decimal("0.00"),
-        ).quantize(Decimal("0.01"))
-        sum_lines = sum((Decimal(str(ln.line_total)) for ln in lines), Decimal("0.00"))
-        discount_hdr = Decimal(str(doc.discount_total)) if doc.discount_total is not None else Decimal("0.00")
-        tax_hdr = Decimal(str(doc.tax_amount)) if doc.tax_amount is not None else Decimal("0.00")
-        invoice_total = Decimal(str(doc.total_amount))
+        sum_gross, sum_line_discounts, sum_line_tax, sum_lines = cls._aggregate_line_financials(lines)
+        discount_hdr = Decimal(str(doc.discount_total)).quantize(Decimal("0.01")) if doc.discount_total is not None else Decimal("0.00")
+        total_discount = (
+            discount_hdr
+            if (doc.discount_total is not None and discount_hdr > Decimal("0.00"))
+            else sum_line_discounts
+        )
+        tax_hdr = Decimal(str(doc.tax_amount)).quantize(Decimal("0.01")) if doc.tax_amount is not None else Decimal("0.00")
+        vat_inclusive = bool((doc.extra_fields or {}).get("vat_inclusive_lines"))
+        effective_tax = Decimal("0.00") if (vat_inclusive and sum_line_tax == Decimal("0.00")) else (
+            tax_hdr if tax_hdr > Decimal("0.00") else sum_line_tax
+        )
+        invoice_total = Decimal(str(doc.total_amount)).quantize(Decimal("0.01"))
 
         if doc.subtotal is not None:
-            subtotal_hdr = Decimal(str(doc.subtotal))
-            if abs(sum_lines - subtotal_hdr) > Decimal("0.01"):
+            subtotal_hdr = Decimal(str(doc.subtotal)).quantize(Decimal("0.01"))
+            if abs(sum_gross - subtotal_hdr) > Decimal("0.01"):
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=(
-                        f"Subtotal reconciliation failed: sum of line totals ({sum_lines}) "
+                        f"Subtotal reconciliation failed: sum of pre-discount line amounts ({sum_gross}) "
                         f"does not equal invoice subtotal ({subtotal_hdr})."
                     ),
                 )
             effective_subtotal = subtotal_hdr
         else:
-            effective_subtotal = sum_lines
+            effective_subtotal = sum_gross
 
-        expected_grand = effective_subtotal - discount_hdr + tax_hdr
+        expected_net_lines = (effective_subtotal - sum_line_discounts + sum_line_tax).quantize(Decimal("0.01"))
+        if abs(sum_lines - expected_net_lines) > Decimal("0.01"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"Net lines reconciliation failed: sum of line totals ({sum_lines}) "
+                    f"does not equal subtotal minus line discounts plus line tax ({expected_net_lines})."
+                ),
+            )
+
+        expected_grand = (effective_subtotal - total_discount + effective_tax).quantize(Decimal("0.01"))
         if abs(expected_grand - invoice_total) > Decimal("0.01"):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -2689,14 +3055,18 @@ class DocumentIntakeService:
             or doc.buyer_name
         )
 
+        from app.services.invoice_service import InvoiceService, generate_draft_invoice_ref
+        if doc.direction == "sale" and doc.source_warehouse_id is not None:
+            InvoiceService._validate_and_resolve_source_warehouse(db, doc.source_warehouse_id, actor)
+        supply_dt = doc.supply_date or doc.extracted_invoice_date
         inv_number = generate_draft_invoice_ref()
 
-        supply_dt = doc.supply_date or doc.extracted_invoice_date
         subtotal_amt = doc.subtotal if doc.subtotal is not None else sum_gross
         taxable_amt = doc.taxable_amount if doc.taxable_amount is not None else max(Decimal("0.00"), invoice_total - tax_hdr)
 
         draft_invoice = Invoice(
             invoice_number=inv_number,
+            supplier_invoice_number=doc.extracted_invoice_number,
             order_number=order_num,
             supplier_id="NAVIGEN_PHARM",
             supplier_name="Navigen Pharm",
@@ -2815,19 +3185,16 @@ class DocumentIntakeService:
         if not doc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice document not found.")
 
-        if actor.role == "marketing_manager":
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
         if actor.role == "rep" and doc.submitted_by_id != actor.id:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Representatives can only delete their own unapproved intake documents.",
             )
-        if actor.role in ("business_unit_manager", "first_line_manager"):
-            from app.services.org_scope import get_scoped_flm_ids, get_scoped_rep_ids
+        if actor.role == "business_unit_manager":
+            from app.services.org_scope import get_scoped_rep_ids
 
             allowed_ids = {actor.id}
             allowed_ids |= get_scoped_rep_ids(db, actor, include_inactive=True) or set()
-            allowed_ids |= get_scoped_flm_ids(db, actor, include_inactive=True) or set()
             if doc.submitted_by_id not in allowed_ids:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
@@ -2967,13 +3334,13 @@ class DocumentIntakeService:
         recipients_by_id: Dict[uuid.UUID, User] = {}
 
         if submitter.manager_id:
-            flm = (
+            mgr = (
                 db.query(User)
                 .filter(User.id == submitter.manager_id, User.is_active.is_(True))
                 .first()
             )
-            if flm and flm.email:
-                recipients_by_id[flm.id] = flm
+            if mgr and mgr.email:
+                recipients_by_id[mgr.id] = mgr
             else:
                 logger.warning(
                     "Rep %s (%s) manager_id=%s did not resolve to an active user with email for document %s.",

@@ -5,6 +5,7 @@ import { Target, User, Calendar, X } from 'lucide-react'
 import { Modal } from '@/ui/design-system/components/Modal'
 import { Button } from '@/ui/design-system/components/Button'
 import { useT } from '@/lib/i18n'
+import { formatDate } from '@/lib/format'
 import { getSystemNow } from '@/lib/dateUtils'
 import { productService, type ProductItem } from '@/lib/products/product-service'
 import { targetsApi } from '@/lib/targets/targets-service'
@@ -19,7 +20,7 @@ import type {
 } from '@/lib/targets/targets-service'
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const UUID_SCOPES: ScopeType[] = ['rep', 'flm_team', 'bum', 'territory', 'distributor']
+const UUID_SCOPES: ScopeType[] = ['rep', 'bum', 'territory', 'distributor']
 
 function createAttemptKey(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -71,7 +72,6 @@ const SCOPE_TYPES: { value: ScopeType; labelEn: string; labelAr: string }[] = [
   { value: 'company', labelEn: 'Company-wide', labelAr: 'الشركة كاملة' },
   { value: 'bum', labelEn: 'Business Unit Manager (BUM)', labelAr: 'مدير وحدة الأعمال (BUM)' },
   { value: 'territory', labelEn: 'Territory', labelAr: 'المنطقة' },
-  { value: 'flm_team', labelEn: 'FLM Team', labelAr: 'فريق مدير الخط الأول' },
   { value: 'rep', labelEn: 'Sales Rep', labelAr: 'مندوب مبيعات' },
   { value: 'distributor', labelEn: 'Distributor', labelAr: 'موزع' },
 ]
@@ -302,12 +302,6 @@ export function TargetFormModal({ isOpen, onClose, onSaved, targetToEdit, role =
     if (!scopeOptions) return []
     if (scopeType === 'rep') {
       return scopeOptions.reps.map((u) => ({
-        id: u.id,
-        label: u.email ? `${u.name} (${u.email})` : u.name,
-      }))
-    }
-    if (scopeType === 'flm_team') {
-      return scopeOptions.flms.map((u) => ({
         id: u.id,
         label: u.email ? `${u.name} (${u.email})` : u.name,
       }))
@@ -629,12 +623,22 @@ export function TargetFormModal({ isOpen, onClose, onSaved, targetToEdit, role =
               <div>
                 <label style={labelStyle}>
                   {lang === 'ar' ? 'تاريخ البدء' : 'Start Date'} <span style={{ color: 'var(--rose-text, #e11d48)' }}>*</span>
+                  {startDate && (
+                    <span style={{ marginInlineStart: '8px', fontWeight: 700, color: 'var(--sky, #0284c7)' }}>
+                      ({formatDate(startDate, lang)})
+                    </span>
+                  )}
                 </label>
                 <input type="date" required value={startDate} onChange={e => setStartDate(e.target.value)} style={inputStyle} />
               </div>
               <div>
                 <label style={labelStyle}>
                   {lang === 'ar' ? 'تاريخ الانتهاء' : 'End Date'} <span style={{ color: 'var(--rose-text, #e11d48)' }}>*</span>
+                  {endDate && (
+                    <span style={{ marginInlineStart: '8px', fontWeight: 700, color: 'var(--sky, #0284c7)' }}>
+                      ({formatDate(endDate, lang)})
+                    </span>
+                  )}
                 </label>
                 <input type="date" required value={endDate} onChange={e => setEndDate(e.target.value)} style={inputStyle} />
               </div>

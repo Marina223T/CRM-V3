@@ -28,7 +28,7 @@ from app.schemas.daily_report import (
 )
 from app.services.audit_service import log_action
 from app.services.notification_service import NotificationService
-from app.services.org_scope import get_scoped_rep_ids, is_rep_in_scope
+from app.services.org_scope import get_scoped_rep_ids, get_scoped_user_ids, is_rep_in_scope
 
 
 def _utc_now() -> datetime:
@@ -223,21 +223,28 @@ def _record_history(
 
 def _notify_managers_on_submission(db: Session, rep: User, report: DailyReport, is_resubmit: bool) -> None:
     recipients: list[uuid.UUID] = []
-    if rep.manager_id:
-        recipients.append(rep.manager_id)
-    else:
+    if rep.role == "business_unit_manager":
+        # BUM reports route directly to authorized Admins, never to another BUM.
         recipients.extend(NotificationService.get_active_admin_ids(db))
+    elif rep.manager_id:
+        # Rep and FLM reports route strictly to their actual direct reporting manager.
+        recipients.append(rep.manager_id)
+    recipients = [uid for uid in recipients if uid != rep.id]
     if not recipients:
         return
     action_word = "resubmitted" if is_resubmit else "submitted"
+    action_ar = "إعادة إرسال" if is_resubmit else "إرسال"
     NotificationService.notify_users(
         db=db,
         user_ids=recipients,
         category="visit_plans",
         title=f"Daily Report {action_word.title()}",
+        title_ar=f"تم {action_ar} التقرير اليومي",
         message=f"{rep.full_name} {action_word} Daily Report for {report.report_date} (v{report.version}).",
+        message_ar=f"قام {rep.full_name} بـ{action_ar} التقرير اليومي بتاريخ {report.report_date} (الإصدار {report.version}).",
         entity_type="DailyReport",
         entity_id=str(report.id),
+        action_page="Daily Report",
         event_key=f"daily_report:{action_word}:{report.id}:v{report.version}",
     )
 
@@ -285,10 +292,10 @@ def _is_submission_late(now_local: datetime, report_date: date, deadline_str: st
 
 
 def submit_daily_report(db: Session, payload: DailyReportSubmitRequest, current_user: User) -> DailyReport:
-    if current_user.role != "rep":
+    if current_user.role not in ("rep", "business_unit_manager"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only Medical Representatives can submit Daily Reports.",
+            detail="Only field employees and managers (Rep, FLM, BUM) can submit Daily Reports.",
         )
 
     now_local, cfg = get_local_now(db)
@@ -421,7 +428,7 @@ def update_and_resubmit_daily_report(
     report = db.execute(select(DailyReport).where(DailyReport.id == report_id).with_for_update()).scalar_one_or_none()
     if not report:
         raise HTTPException(status_code=404, detail="Daily Report not found.")
-    if report.rep_id != current_user.id or current_user.role != "rep":
+    if report.rep_id != current_user.id or current_user.role not in ("rep", "business_unit_manager"):
         raise HTTPException(status_code=403, detail="You can only edit your own Daily Reports.")
 
     old_status = report.status
@@ -522,13 +529,32 @@ def update_and_resubmit_daily_report(
     return report
 
 
+def can_user_review_report(db: Session, actor: User, owner_id: uuid.UUID) -> bool:
+    if actor.id == owner_id:
+        return False
+    owner = db.get(User, owner_id)
+    if not owner:
+        return False
+    if owner.role == "business_unit_manager":
+        # BUM reports are approved/rejected strictly by an authorized Admin.
+        return actor.role == "admin"
+    if owner.role == "rep":
+        # Rep and FLM reports are approved/rejected strictly by their actual direct reporting manager.
+        return owner.manager_id is not None and owner.manager_id == actor.id
+    return False
+
+
 def _ensure_can_review(db: Session, actor: User, rep_id: uuid.UUID) -> None:
-    if actor.role == "admin":
-        return
-    if actor.role not in ("first_line_manager", "business_unit_manager"):
-        raise HTTPException(status_code=403, detail="Only managers or administrators can review Daily Reports.")
-    if not is_rep_in_scope(db, actor, rep_id, include_inactive=True):
-        raise HTTPException(status_code=403, detail="Daily Report belongs to a representative outside your scope.")
+    if actor.id == rep_id:
+        raise HTTPException(status_code=403, detail="You cannot approve or reject your own Daily Report.")
+    owner = db.get(User, rep_id)
+    if owner and owner.role == "rep" and owner.manager_id is None:
+        raise HTTPException(
+            status_code=403,
+            detail="No direct reporting manager is assigned for this employee; use Admin Correction if adjustment is required.",
+        )
+    if not can_user_review_report(db, actor, rep_id):
+        raise HTTPException(status_code=403, detail="Daily Report belongs to an employee outside your direct approval authority.")
 
 
 def approve_daily_report(db: Session, report_id: uuid.UUID, actor: User) -> DailyReport:
@@ -569,6 +595,19 @@ def approve_daily_report(db: Session, report_id: uuid.UUID, actor: User) -> Dail
         target_id=str(report.id),
         old_value={"status": old_status},
         new_value={"status": "approved", "version": report.version, "total_visits_count": total},
+    )
+    NotificationService.notify_users(
+        db=db,
+        user_ids=[report.rep_id] if report.rep_id != actor.id else [],
+        category="visit_plans",
+        title="Daily Report Approved",
+        title_ar="تم اعتماد التقرير اليومي",
+        message=f"Your Daily Report for {report.report_date} (v{report.version}) was approved by {actor.full_name}.",
+        message_ar=f"تم اعتماد تقريرك اليومي بتاريخ {report.report_date} (الإصدار {report.version}) بواسطة {actor.full_name}.",
+        entity_type="DailyReport",
+        entity_id=str(report.id),
+        action_page="Daily Report",
+        event_key=f"daily_report:approved:{report.id}:v{report.version}",
     )
     return report
 
@@ -614,6 +653,19 @@ def reject_daily_report(db: Session, report_id: uuid.UUID, payload: DailyReportR
         target_id=str(report.id),
         old_value={"status": old_status},
         new_value={"status": "rejected", "version": report.version, "rejection_reason": clean_reason},
+    )
+    NotificationService.notify_users(
+        db=db,
+        user_ids=[report.rep_id] if report.rep_id != actor.id else [],
+        category="visit_plans",
+        title="Daily Report Rejected",
+        title_ar="تم رفض التقرير اليومي",
+        message=f"Your Daily Report for {report.report_date} (v{report.version}) was rejected: {clean_reason}",
+        message_ar=f"تم رفض تقريرك اليومي بتاريخ {report.report_date} (الإصدار {report.version}): {clean_reason}",
+        entity_type="DailyReport",
+        entity_id=str(report.id),
+        action_page="Daily Report",
+        event_key=f"daily_report:rejected:{report.id}:v{report.version}",
     )
     return report
 
@@ -690,10 +742,7 @@ def list_daily_reports(
     start_date: Optional[date] = None,
     end_date: Optional[date] = None,
 ) -> list[DailyReport]:
-    if current_user.role == "marketing_manager":
-        raise HTTPException(status_code=403, detail="Marketing Managers do not have access to Daily Reports.")
-
-    scoped = get_scoped_rep_ids(db, current_user, include_inactive=True)
+    scoped = get_scoped_user_ids(db, current_user, include_inactive=True)
     stmt = select(DailyReport)
     if scoped is not None:
         if not scoped:
@@ -701,7 +750,7 @@ def list_daily_reports(
         stmt = stmt.where(DailyReport.rep_id.in_(scoped))
     if rep_id is not None:
         if scoped is not None and rep_id not in scoped:
-            raise HTTPException(status_code=403, detail="Representative is outside your organizational scope.")
+            raise HTTPException(status_code=403, detail="Employee is outside your organizational scope.")
         stmt = stmt.where(DailyReport.rep_id == rep_id)
     if status_filter:
         stmt = stmt.where(DailyReport.status == status_filter)
@@ -713,24 +762,106 @@ def list_daily_reports(
     return list(db.execute(stmt.order_by(DailyReport.report_date.desc(), DailyReport.submitted_at.desc())).scalars().all())
 
 
+def get_daily_report_details(
+    db: Session,
+    report_id: uuid.UUID,
+    current_user: User,
+) -> dict:
+    report = db.execute(select(DailyReport).where(DailyReport.id == report_id)).scalar_one_or_none()
+    if not report:
+        raise HTTPException(status_code=404, detail="Daily Report not found.")
+
+    scoped = get_scoped_user_ids(db, current_user, include_inactive=True)
+    if scoped is not None and report.rep_id not in scoped:
+        raise HTTPException(status_code=403, detail="Daily Report belongs to an employee outside your scope.")
+
+    cfg = get_or_create_business_plan_config(db)
+    try:
+        tz = ZoneInfo(cfg.timezone_name or "Africa/Cairo")
+    except Exception:
+        tz = ZoneInfo("Africa/Cairo")
+
+    from sqlalchemy.orm import selectinload
+    visits = (
+        db.query(Visit)
+        .options(selectinload(Visit.hcp), selectinload(Visit.hco))
+        .filter(
+            Visit.rep_id == report.rep_id,
+            Visit.status.in_(["completed", "not_visited"]),
+        )
+        .order_by(Visit.actual_date.asc().nulls_last(), Visit.planned_date.asc())
+        .all()
+    )
+
+    activities: list[dict] = []
+    planned_completed = 0
+    unplanned_completed = 0
+    not_visited_count = 0
+    follow_ups_count = 0
+
+    for v in visits:
+        v_date = v.visit_date
+        if v_date is None and (v.actual_date or v.planned_date):
+            raw_dt = v.actual_date or v.planned_date
+            dt = raw_dt if raw_dt.tzinfo else raw_dt.replace(tzinfo=timezone.utc)
+            v_date = dt.astimezone(tz).date()
+        if v_date != report.report_date:
+            continue
+        v_type = "unplanned" if v.is_unplanned else "planned"
+        if v.status == "completed":
+            if v.is_unplanned:
+                unplanned_completed += 1
+            else:
+                planned_completed += 1
+        elif v.status == "not_visited":
+            not_visited_count += 1
+        if v.next_visit_date is not None:
+            follow_ups_count += 1
+        activities.append({
+            "id": str(v.id),
+            "visit_code": v.visit_code,
+            "hcp_id": str(v.hcp_id),
+            "hcp_name": v.hcp.full_name if v.hcp else None,
+            "hcp_name_ar": v.hcp.full_name_ar if v.hcp else None,
+            "hco_name": v.hco.name if v.hco else None,
+            "visit_type": v_type,
+            "status": v.status,
+            "outcome": v.outcome,
+            "reaction": v.reaction,
+            "notes": v.notes,
+            "next_visit_date": v.next_visit_date,
+            "not_visited_reason": v.not_visited_reason,
+            "activity_time": v.actual_date or v.planned_date,
+            "samples_quantity": float(v.samples_quantity or 0),
+        })
+
+    history = get_daily_report_history(db, report_id, current_user)
+    return {
+        "report": report,
+        "activities": activities,
+        "summary": {
+            "total_actual_visits": planned_completed + unplanned_completed,
+            "planned_completed": planned_completed,
+            "unplanned_completed": unplanned_completed,
+            "not_visited_count": not_visited_count,
+            "follow_ups_count": follow_ups_count,
+        },
+        "history": history,
+    }
+
+
 def get_daily_report_history(
     db: Session,
     report_id: uuid.UUID,
     current_user: User,
 ) -> list[DailyReportHistory]:
-    if current_user.role == "marketing_manager":
-        raise HTTPException(status_code=403, detail="Marketing Managers do not have access to Daily Reports.")
-
     report = db.execute(select(DailyReport).where(DailyReport.id == report_id)).scalar_one_or_none()
     if not report:
         raise HTTPException(status_code=404, detail="Daily Report not found.")
 
-    if current_user.role == "rep":
-        if report.rep_id != current_user.id:
-            raise HTTPException(status_code=403, detail="You can only view history for your own Daily Reports.")
-    elif current_user.role != "admin":
-        if not is_rep_in_scope(db, current_user, report.rep_id, include_inactive=True):
-            raise HTTPException(status_code=403, detail="Daily Report belongs to a representative outside your scope.")
+    scoped = get_scoped_user_ids(db, current_user, include_inactive=True)
+    if scoped is not None and report.rep_id not in scoped:
+        raise HTTPException(status_code=403, detail="Daily Report belongs to an employee outside your scope.")
 
     return list(
         db.execute(
@@ -750,9 +881,6 @@ def get_daily_report_summary(
     end_date: Optional[date] = None,
     rep_id: Optional[uuid.UUID] = None,
 ) -> dict:
-    if current_user.role == "marketing_manager":
-        raise HTTPException(status_code=403, detail="Marketing Managers do not have access to Daily Report analytics.")
-
     now_local, cfg = get_local_now(db)
     today_local = now_local.date()
     eff_end = end_date or today_local
@@ -805,6 +933,8 @@ def get_daily_report_summary(
     unlinked_plan_items = 0        # approved VisitPlanItem(planned) with no Visit
     unlinked_not_visited_items = 0 # approved VisitPlanItem(not_visited) with no Visit
 
+    obligated_keys: set[tuple[uuid.UUID, date]] = set()
+
     if target_rep_ids:
         v_rows = db.execute(
             select(Visit).where(
@@ -818,6 +948,7 @@ def get_daily_report_summary(
                 dt = v.planned_date if v.planned_date.tzinfo else v.planned_date.replace(tzinfo=timezone.utc)
                 v_date = dt.astimezone(tz).date()
             if v_date is not None and eff_start <= v_date <= eff_end:
+                obligated_keys.add((v.rep_id, v_date))
                 if v.is_unplanned:
                     if v.status == "completed":
                         unplanned_visits += 1
@@ -831,7 +962,7 @@ def get_daily_report_summary(
 
         linked_plan_item_ids = select(Visit.plan_item_id).where(Visit.plan_item_id.isnot(None))
         unlinked_items = db.execute(
-            select(VisitPlanItem.status)
+            select(VisitPlan.rep_id, VisitPlanItem.planned_date, VisitPlanItem.status)
             .join(VisitPlan, VisitPlan.id == VisitPlanItem.plan_id)
             .where(
                 VisitPlan.rep_id.in_(target_rep_ids),
@@ -842,8 +973,10 @@ def get_daily_report_summary(
                 VisitPlanItem.planned_date >= eff_start,
                 VisitPlanItem.planned_date <= eff_end,
             )
-        ).scalars().all()
-        for st in unlinked_items:
+        ).all()
+        for p_rep_id, p_date, st in unlinked_items:
+            if p_date is not None:
+                obligated_keys.add((p_rep_id, p_date))
             if st == "planned":
                 unlinked_plan_items += 1
             elif st == "not_visited":
@@ -917,6 +1050,8 @@ def get_daily_report_summary(
             if wd < rep_created_dates[rid]:
                 continue
             if (rid, wd) in leave_keys:
+                continue
+            if (rid, wd) not in obligated_keys:
                 continue
             if (rid, wd) not in submitted_report_keys:
                 missing.append({

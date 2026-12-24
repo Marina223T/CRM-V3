@@ -31,7 +31,7 @@ export const en = {
   // Invoices & Sell-in Combined Page
   'invoicesSellIn.title': 'Invoices & Sell-in',
   'invoicesSellIn.eyebrow': 'Distribution Management',
-  'invoicesSellIn.story': 'Manage incoming distributor sales orders and review validated invoice submissions in one unified workspace.',
+  'invoicesSellIn.story': 'Review issued distributor invoices, track Sell-in revenue, monitor collections and outstanding balances, and review validated invoice submissions.',
   'invoicesSellIn.tabInvoices': 'Invoices',
   'invoicesSellIn.tabPaid': 'Paid Invoices',
   'invoicesSellIn.tabSellIn': 'Sell-in',
@@ -740,12 +740,12 @@ export const en = {
   'stock.detail.statusLabel': 'Status',
 
   // Sell-In Page
-  'sellIn.eyebrow': 'SALES PIPELINE',
-  'sellIn.title': 'Sell-in',
-  'sellIn.story': 'Factory-to-distributor distribution, order velocity, and warehouse replenishments.',
-  'sellIn.emptyState': 'All wholesale and distributor orders reconciled',
-  'sellIn.metrics.eyebrow': 'DISTRIBUTOR DEMAND',
-  'sellIn.metrics.title': 'Sell-in Revenue & Volume',
+  'sellIn.eyebrow': 'DISTRIBUTION ANALYTICS',
+  'sellIn.title': 'Sell-in Performance',
+  'sellIn.story': 'Track distributor sales, issued invoice value, collections, and outstanding receivables.',
+  'sellIn.emptyState': 'All distributor invoices reconciled',
+  'sellIn.metrics.eyebrow': 'REVENUE OVERVIEW',
+  'sellIn.metrics.title': 'Total Sell-in Revenue',
   'sellIn.metrics.intakeLabel': 'Total distributor intake: {amount}',
 
   // Sell-Out Page

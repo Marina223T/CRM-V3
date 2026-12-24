@@ -96,7 +96,6 @@ class TestPhase2HCashIn(unittest.TestCase):
         # 1. Users
         cls.admin = _create_user(cls.db, f"admin_cash_{cls.uid}@navigen.com", "admin", "Cash Admin")
         cls.rep = _create_user(cls.db, f"rep_cash_{cls.uid}@navigen.com", "rep", "Cash Rep")
-        cls.mkt = _create_user(cls.db, f"mkt_cash_{cls.uid}@navigen.com", "marketing_manager", "Cash Mkt")
 
         # 2. Company Warehouse
         cls.company_wh = Warehouse(
@@ -205,12 +204,6 @@ class TestPhase2HCashIn(unittest.TestCase):
         assert res.status_code == 200, res.text
         csrf_rep = res.cookies.get("navigen_csrf", "")
         cls.rep_client.headers.update({"X-CSRF-Token": csrf_rep})
-
-        cls.mkt_client = TestClient(app)
-        res = cls.mkt_client.post("/api/v1/auth/login", json={"email": cls.mkt.email, "password": "Pass123!"})
-        assert res.status_code == 200, res.text
-        csrf_mkt = res.cookies.get("navigen_csrf", "")
-        cls.mkt_client.headers.update({"X-CSRF-Token": csrf_mkt})
 
     @classmethod
     def tearDownClass(cls):
@@ -643,16 +636,6 @@ class TestPhase2HCashIn(unittest.TestCase):
         self.admin_client.post(f"/api/v1/cash-in/{receipt_id}/void", json={"reason": "First void"})
         second_void = self.admin_client.post(f"/api/v1/cash-in/{receipt_id}/void", json={"reason": "Second void"})
         self.assertEqual(second_void.status_code, 400)
-
-    # ── Test 18: Marketing Manager Forbidden ──────────────────────────────────
-    def test_18_marketing_manager_forbidden(self):
-        res = self.mkt_client.post("/api/v1/cash-in", json={
-            "distributor_id": str(self.distributor.id),
-            "receipt_date": str(date.today()),
-            "amount": "100.00",
-            "allocations": [{"invoice_id": str(uuid.uuid4()), "allocated_amount": "100.00"}],
-        })
-        self.assertEqual(res.status_code, 403)
 
     # ── Test 19: Rep Data Scoping ─────────────────────────────────────────────
     def test_19_rep_scoping(self):

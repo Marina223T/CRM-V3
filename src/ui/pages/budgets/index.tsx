@@ -45,7 +45,7 @@ export default function BudgetsPage({
   currentUserName = 'Alex Morgan',
 }: BudgetsPageProps) {
   const { lang } = useT()
-  const isManager = role === 'admin' || role === 'business_unit_manager' || role === 'first_line_manager'
+  const isManager = role === 'admin' || role === 'business_unit_manager'
 
   const [overview, setOverview] = useState<ApiBudgetOverview | null>(null)
 
@@ -140,7 +140,7 @@ export default function BudgetsPage({
     targetsApi
       .getScopeOptions()
       .then((opts) => {
-        const list = [...(opts.flms || []), ...(opts.reps || [])].filter((u) => u.id !== b.scopeId)
+        const list = (opts.reps || []).filter((u) => u.id !== b.scopeId)
         setEligibleRecipients(list.map((u) => ({ id: u.id, name: u.name })))
       })
       .catch(() => {})

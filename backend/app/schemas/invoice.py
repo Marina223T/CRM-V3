@@ -79,6 +79,8 @@ class InvoiceDraftCreate(BaseModel):
 
 
 class InvoiceDraftUpdate(BaseModel):
+    invoice_number: Optional[str] = None
+    supplier_invoice_number: Optional[str] = None
     issue_date: Optional[date] = None
     supply_date: Optional[date] = None
     order_number: Optional[str] = None
@@ -105,6 +107,7 @@ class InvoiceVoidRequest(BaseModel):
 class InvoiceResponse(BaseModel):
     id: uuid.UUID
     invoice_number: str
+    supplier_invoice_number: Optional[str] = None
     order_number: Optional[str] = None
     supplier_id: str = "NAVIGEN_PHARM"
     supplier_name: str = "Navigen Pharm"
@@ -207,6 +210,10 @@ class CreditNoteResponse(BaseModel):
     invoice_number: Optional[str] = None
     distributor_id: Optional[uuid.UUID] = None
     distributor_name: Optional[str] = None
+    hco_id: Optional[uuid.UUID] = None
+    hco_name: Optional[str] = None
+    customer_name: Optional[str] = None
+    customer_type: Optional[str] = None
     issue_date: date
     currency: str
     status: str

@@ -69,11 +69,10 @@ function makeInvoice(overrides: Partial<InvoiceRecord> = {}): InvoiceRecord {
   }
 }
 
-test('canCreateCreditNoteRole blocks rep and marketing_manager and allows manager/admin roles', () => {
+test('canCreateCreditNoteRole blocks rep and allows manager/admin roles', () => {
   assert.equal(canCreateCreditNoteRole('admin'), true)
   assert.equal(canCreateCreditNoteRole('bum'), true)
   assert.equal(canCreateCreditNoteRole('flm'), true)
-  assert.equal(canCreateCreditNoteRole('marketing_manager'), false)
   assert.equal(canCreateCreditNoteRole('rep'), false)
   assert.equal(canCreateCreditNoteRole(''), false)
   assert.equal(canCreateCreditNoteRole(undefined), false)
@@ -230,8 +229,7 @@ test('CreatePhysicalReturnModal uses standalone customer+product eligibility wit
   assert.equal(src.includes("useState<string>('')"), true)
 })
 
-test('canCreateCreditNoteRole blocks marketing_manager and isAdminRole is case-insensitive', () => {
-  assert.equal(canCreateCreditNoteRole('marketing_manager'), false)
+test('isAdminRole is case-insensitive', () => {
   assert.equal(isAdminRole('admin'), true)
   assert.equal(isAdminRole('Admin'), true)
   assert.equal(isAdminRole('rep'), false)
@@ -286,10 +284,10 @@ test('Returns page and modals implement remediated labels, filters, RBAC guards,
   const prDetailSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/pages/returns/components/PhysicalReturnDetailModal.tsx'), 'utf8')
   assert.equal(prDetailSrc.includes('if (isAdmin)'), true)
   assert.equal(prDetailSrc.includes('Saleable'), true)
-  assert.equal(prDetailSrc.includes('Quarantine'), true)
+  assert.equal(prDetailSrc.includes('Quarantine'), false)
   assert.equal(prDetailSrc.includes('Damaged'), true)
   assert.equal(prDetailSrc.includes('All Saleable'), true)
-  assert.equal(prDetailSrc.includes('All Quarantine'), true)
+  assert.equal(prDetailSrc.includes('All Quarantine'), false)
   assert.equal(prDetailSrc.includes('All Damaged'), true)
   assert.equal(prDetailSrc.includes('Disposition Total:'), true)
   assert.equal(prDetailSrc.includes('Financial Credit Note Approval (Separate Workflow)'), true)
@@ -299,7 +297,7 @@ test('Returns page and modals implement remediated labels, filters, RBAC guards,
   assert.equal(prDetailSrc.includes('data-col="requested"'), true)
   assert.equal(prDetailSrc.includes('data-col="received"'), true)
   assert.equal(prDetailSrc.includes('data-col="saleable"'), true)
-  assert.equal(prDetailSrc.includes('data-col="quarantine"'), true)
+  assert.equal(prDetailSrc.includes('data-col="quarantine"'), false)
   assert.equal(prDetailSrc.includes('data-col="damaged"'), true)
   assert.equal(prDetailSrc.includes('footer={'), true)
 
@@ -313,35 +311,30 @@ test('Returns page and modals implement remediated labels, filters, RBAC guards,
   assert.equal(cnCreateSrc.includes('footer={modalFooter}'), true)
 })
 
-test('inspection disposition helpers prevent stale quarantine + damaged double counting (5 + 5 = 10)', () => {
+test('inspection disposition helpers enforce Saleable + Damaged total equal to received quantity', () => {
   const initial = getInitialDispositionDraft({
-    saleable_quantity: '0.0000',
-    quarantine_quantity: '5.0000',
+    saleable_quantity: '2.0000',
     damaged_quantity: '0.0000',
     inspection_notes: '',
   })
-  assert.deepEqual(initial, { saleable: '0', quarantine: '5', damaged: '0', notes: '' })
+  assert.deepEqual(initial, { saleable: '2', damaged: '0', notes: '' })
 
-  // Simulates typing 5 in damaged without zeroing quarantine -> rejected clearly
+  // Simulates typing 5 in damaged without zeroing saleable -> rejected clearly
   const doubleCounted = validateDispositionDraft({ ...initial, damaged: '5' }, '5.0000')
   assert.equal(doubleCounted.valid, false)
-  assert.equal(doubleCounted.total, 10)
+  assert.equal(doubleCounted.total, 7)
   assert.equal(doubleCounted.expected, 5)
 
-  // Presets cleanly zero the other two buckets
+  // Presets cleanly zero the other bucket
   const allDamaged = applyDispositionPreset('5.0000', 'damaged', 'Broken seal')
-  assert.deepEqual(allDamaged, { saleable: '0', quarantine: '0', damaged: '5', notes: 'Broken seal' })
+  assert.deepEqual(allDamaged, { saleable: '0', damaged: '5', notes: 'Broken seal' })
   assert.equal(validateDispositionDraft(allDamaged, '5.0000').valid, true)
 
   const allSaleable = applyDispositionPreset('5.0000', 'saleable')
-  assert.deepEqual(allSaleable, { saleable: '5', quarantine: '0', damaged: '0', notes: '' })
+  assert.deepEqual(allSaleable, { saleable: '5', damaged: '0', notes: '' })
   assert.equal(validateDispositionDraft(allSaleable, '5.0000').valid, true)
 
-  const allQuarantine = applyDispositionPreset('5.0000', 'quarantine')
-  assert.deepEqual(allQuarantine, { saleable: '0', quarantine: '5', damaged: '0', notes: '' })
-  assert.equal(validateDispositionDraft(allQuarantine, '5.0000').valid, true)
-
   // Below received or negative rejected
-  assert.equal(validateDispositionDraft({ saleable: '2', quarantine: '2', damaged: '0', notes: '' }, '5').valid, false)
-  assert.equal(validateDispositionDraft({ saleable: '-1', quarantine: '6', damaged: '0', notes: '' }, '5').valid, false)
+  assert.equal(validateDispositionDraft({ saleable: '2', damaged: '2', notes: '' }, '5').valid, false)
+  assert.equal(validateDispositionDraft({ saleable: '-1', damaged: '6', notes: '' }, '5').valid, false)
 })

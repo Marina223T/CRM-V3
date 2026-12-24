@@ -104,7 +104,7 @@ export interface TargetsPageProps {
 export default function TargetsPage({ role = 'admin' }: TargetsPageProps) {
   const { t, lang } = useT()
   const isAdmin = role === 'admin'
-  const canManageRepTargets = isAdmin || role === 'business_unit_manager' || role === 'first_line_manager'
+  const canManageRepTargets = isAdmin || role === 'business_unit_manager'
 
   // ── State
   const [targets, setTargets] = useState<Target[]>([])
@@ -132,8 +132,8 @@ export default function TargetsPage({ role = 'admin' }: TargetsPageProps) {
   const [showManualModal, setShowManualModal] = useState(false)
   const [pendingApprovals, setPendingApprovals] = useState<ManualAchievementEntry[]>([])
 
-  const canSubmitManual = role === 'rep' || role === 'first_line_manager' || role === 'business_unit_manager'
-  const canApproveManual = isAdmin || role === 'first_line_manager' || role === 'business_unit_manager'
+  const canSubmitManual = role === 'rep' || role === 'business_unit_manager'
+  const canApproveManual = isAdmin || role === 'business_unit_manager'
 
   // ── Data fetchers
   const fetchSummary = useCallback(async () => {
@@ -484,7 +484,6 @@ export default function TargetsPage({ role = 'admin' }: TargetsPageProps) {
           <option value="company">{lang === 'ar' ? 'الشركة' : 'Company'}</option>
           <option value="bum">{lang === 'ar' ? 'مدير وحدة الأعمال (BUM)' : 'Business Unit Manager (BUM)'}</option>
           <option value="territory">{lang === 'ar' ? 'المنطقة' : 'Territory'}</option>
-          <option value="flm_team">{lang === 'ar' ? 'فريق FLM' : 'FLM Team'}</option>
           <option value="rep">{lang === 'ar' ? 'مندوب' : 'Rep'}</option>
           <option value="distributor">{lang === 'ar' ? 'موزع' : 'Distributor'}</option>
         </select>
@@ -567,9 +566,8 @@ export default function TargetsPage({ role = 'admin' }: TargetsPageProps) {
                 canManage={isAdmin || (canManageRepTargets && t.scope_type === 'rep')}
                 canAllocate={
                   t.status === 'active' &&
-                  ((isAdmin && (t.scope_type === 'bum' || t.scope_type === 'flm_team')) ||
-                    (role === 'business_unit_manager' && t.scope_type === 'bum') ||
-                    (role === 'first_line_manager' && t.scope_type === 'flm_team'))
+                  ((isAdmin && t.scope_type === 'bum') ||
+                    (role === 'business_unit_manager' && t.scope_type === 'bum'))
                 }
               />
             ))}

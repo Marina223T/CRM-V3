@@ -4,6 +4,11 @@ const MUTATION_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
 export function inferDomainsFromUrl(url: string): DataDomain[] {
   const path = url.toLowerCase()
+  if (path.includes('/auth/')) return []
+  if (path.includes('/notifications')) return ['notifications']
+  if (path.includes('/daily-reports')) return ['daily-reports', 'visits', 'reports', 'dashboard']
+  if (path.includes('/returns')) return ['returns', 'invoices', 'stock', 'cash-in', 'reports', 'dashboard']
+  if (path.includes('/samples')) return ['samples', 'stock', 'visits', 'reports', 'dashboard']
   if (path.includes('/inventory')) return ['stock', 'warehouses', 'products', 'reports', 'dashboard']
   if (path.includes('/warehouses')) return ['warehouses', 'stock', 'dashboard']
   if (path.includes('/invoices') || path.includes('/credit-notes')) {
@@ -65,7 +70,9 @@ export function installGlobalFetchMutationNotifier(): void {
       if (isMutation) {
         if (res.ok) {
           const domains = inferDomainsFromUrl(url)
-          emitDataChanged(...domains)
+          if (domains.length > 0) {
+            emitDataChanged(...domains)
+          }
         } else {
           // Clone response so callers can still read res.json() without stream errors
           const cloned = res.clone()

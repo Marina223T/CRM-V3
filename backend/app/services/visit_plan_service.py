@@ -32,7 +32,7 @@ class VisitPlanService:
         scoped = get_scoped_rep_ids(db, user, include_inactive=True)
         if scoped is None:
             return None
-        if user.role in ("business_unit_manager", "first_line_manager"):
+        if user.role == "business_unit_manager":
             return scoped | {user.id}
         return {user.id}
 
@@ -50,7 +50,7 @@ class VisitPlanService:
             return
         if plan.rep_id == user.id:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="A user cannot approve or reject their own visit plan.")
-        if user.role in ("business_unit_manager", "first_line_manager"):
+        if user.role == "business_unit_manager":
             scoped_users = get_scoped_user_ids(db, user, include_inactive=True)
             if scoped_users is None or plan.rep_id in scoped_users:
                 return
@@ -174,6 +174,14 @@ class VisitPlanService:
         if not rep:
             raise HTTPException(status_code=404, detail="Target representative not found.")
 
+        from app.services import daily_report_service
+        now_local, _ = daily_report_service.get_local_now(db)
+        if payload.period_start < now_local.date():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot create a visit plan for a past date.",
+            )
+
         VisitPlanService._check_period_overlap(db, target_rep_id, payload.period_start, payload.period_end)
 
         plan = VisitPlan(
@@ -259,7 +267,7 @@ class VisitPlanService:
         if actor.role != "admin":
             q = q.filter(VisitPlan.rep_id != actor.id)
 
-        if actor.role in ("first_line_manager", "business_unit_manager"):
+        if actor.role == "business_unit_manager":
             from app.services.org_scope import get_scoped_rep_ids
 
             sub_ids = list(get_scoped_rep_ids(db, actor, include_inactive=True) or set())

@@ -28,11 +28,9 @@
 ## 2. Roles, Permissions & Organization Hierarchy
 - **Roles (`User.role`):**
   1. `admin` — Full company-wide access, invoice issuance, credit-note approval, physical return receiving/inspection, stock adjustments, user management.
-  2. `business_unit_manager` (BUM) — Scoped to users/data in the same `business_unit`.
-  3. `first_line_manager` (FLM) — Scoped to direct reports (`User.manager_id == flm.id`) and assigned territories/warehouses.
-  4. `rep` (Medical Representative) — Scoped to own visits, own visit plans, assigned HCPs/HCOs/territories, and assigned warehouses.
-  5. `marketing_manager` — Analytics/campaigns/budgets visibility; blocked from OCR invoice documents (`_check_ocr_access` in `backend/app/api/v1/ocr_documents.py`).
-- **Hierarchy:** `User.manager_id` defines Rep → FLM → BUM reporting lines (`GET /api/v1/admin/hierarchy`).
+  2. `business_unit_manager` (BUM) — Scoped to users/data in the same `business_unit` and direct Rep reports.
+  3. `rep` (Medical Representative) — Scoped to own visits, own visit plans, assigned HCPs/HCOs/territories, and assigned warehouses.
+- **Hierarchy:** `User.manager_id` defines Rep → BUM reporting lines (`GET /api/v1/admin/hierarchy`).
 
 ---
 

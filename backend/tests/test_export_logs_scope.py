@@ -4,7 +4,7 @@ Tests for GET /api/v1/reports/export-logs organizational scope visibility:
 - BUM sees own rows + BU FLMs' and reps' rows, nothing from another BU
 - FLM sees own rows + team reps' rows, nothing from another team
 - rep sees only own rows
-- user with no resolvable scope (e.g. marketing_manager or unattached manager) sees only own rows
+- user with no resolvable scope (e.g. unattached manager) sees only own rows
 (navigen_test_db only)
 """
 
@@ -65,8 +65,8 @@ def test_export_logs_scoping_hierarchy():
         flm2 = _mk_user(db, "first_line_manager", manager_id=bum2.id)
         rep1 = _mk_user(db, "rep", manager_id=flm1.id)
         rep2 = _mk_user(db, "rep", manager_id=flm2.id)
-        isolated_mm = _mk_user(db, "marketing_manager")
-        user_ids.extend([admin.id, bum1.id, bum2.id, flm1.id, flm2.id, rep1.id, rep2.id, isolated_mm.id])
+        isolated_flm = _mk_user(db, "first_line_manager")
+        user_ids.extend([admin.id, bum1.id, bum2.id, flm1.id, flm2.id, rep1.id, rep2.id, isolated_flm.id])
 
         l_admin = _mk_log(db, admin)
         l_bum1 = _mk_log(db, bum1)
@@ -75,8 +75,8 @@ def test_export_logs_scoping_hierarchy():
         l_flm2 = _mk_log(db, flm2)
         l_rep1 = _mk_log(db, rep1)
         l_rep2 = _mk_log(db, rep2)
-        l_mm = _mk_log(db, isolated_mm)
-        log_ids.extend([l.id for l in (l_admin, l_bum1, l_bum2, l_flm1, l_flm2, l_rep1, l_rep2, l_mm)])
+        l_isolated = _mk_log(db, isolated_flm)
+        log_ids.extend([l.id for l in (l_admin, l_bum1, l_bum2, l_flm1, l_flm2, l_rep1, l_rep2, l_isolated)])
 
         all_test_ids = set(log_ids)
 
@@ -97,7 +97,7 @@ def test_export_logs_scoping_hierarchy():
         assert _seen_ids(rep1) == {l_rep1.id}
 
         # 5. User with no subordinates / unresolvable scope sees only own
-        assert _seen_ids(isolated_mm) == {l_mm.id}
+        assert _seen_ids(isolated_flm) == {l_isolated.id}
     finally:
         db.rollback()
         if log_ids:

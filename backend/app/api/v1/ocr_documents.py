@@ -50,11 +50,7 @@ router = APIRouter(prefix="/ocr", tags=["ocr_invoices"])
 
 def _check_ocr_access(current_user: User) -> None:
     """Enforces role-based document access boundaries."""
-    if current_user.role == "marketing_manager":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Marketing Managers do not have access to invoice documents.",
-        )
+    return None
 
 
 def _check_document_scoping(document: InvoiceDocument, current_user: User, db: Session) -> None:
@@ -70,12 +66,11 @@ def _check_document_scoping(document: InvoiceDocument, current_user: User, db: S
             )
         return
 
-    if current_user.role in ["business_unit_manager", "first_line_manager"]:
-        from app.services.org_scope import get_scoped_flm_ids, get_scoped_rep_ids
+    if current_user.role == "business_unit_manager":
+        from app.services.org_scope import get_scoped_rep_ids
 
         allowed_submitters = {current_user.id}
         allowed_submitters |= get_scoped_rep_ids(db, current_user, include_inactive=True) or set()
-        allowed_submitters |= get_scoped_flm_ids(db, current_user, include_inactive=True) or set()
         if document.submitted_by_id not in allowed_submitters:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -155,12 +150,11 @@ def list_invoice_documents(
     # Scoping
     if current_user.role == "rep":
         q = q.filter(InvoiceDocument.submitted_by_id == current_user.id)
-    elif current_user.role in ["business_unit_manager", "first_line_manager"]:
-        from app.services.org_scope import get_scoped_flm_ids, get_scoped_rep_ids
+    elif current_user.role == "business_unit_manager":
+        from app.services.org_scope import get_scoped_rep_ids
 
         allowed_submitters = {current_user.id}
         allowed_submitters |= get_scoped_rep_ids(db, current_user, include_inactive=True) or set()
-        allowed_submitters |= get_scoped_flm_ids(db, current_user, include_inactive=True) or set()
         q = q.filter(InvoiceDocument.submitted_by_id.in_(allowed_submitters))
 
     if status_filter:
@@ -504,12 +498,11 @@ def list_ocr_employees(
     """Returns active approved employees for matching `الموظف` during OCR review."""
     _check_ocr_access(current_user)
     users_q = db.query(User).filter(User.is_active.is_(True), User.approval_status == "approved")
-    if current_user.role in ("business_unit_manager", "first_line_manager"):
-        from app.services.org_scope import get_scoped_flm_ids, get_scoped_rep_ids
+    if current_user.role == "business_unit_manager":
+        from app.services.org_scope import get_scoped_rep_ids
 
         allowed_ids = {current_user.id}
         allowed_ids |= get_scoped_rep_ids(db, current_user, include_inactive=False) or set()
-        allowed_ids |= get_scoped_flm_ids(db, current_user, include_inactive=False) or set()
         users_q = users_q.filter(User.id.in_(allowed_ids))
     users = users_q.order_by(User.full_name.asc()).all()
     return [
@@ -572,7 +565,7 @@ def convert_document_to_draft_invoice(
     current_user: User = Depends(get_current_user),
 ):
     _check_ocr_access(current_user)
-    if current_user.role not in ["admin", "business_unit_manager", "first_line_manager"]:
+    if current_user.role not in ["admin", "business_unit_manager"]:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You do not have permission to create draft invoices.",

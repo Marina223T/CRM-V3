@@ -19,6 +19,7 @@ export function useLiveResource<T>(
   const [loading, setLoading] = useState<boolean>(enabled)
   const [error, setError] = useState<string | null>(null)
   const fetcherRef = useRef(fetcher)
+  const dataRef = useRef<T | null>(initialData)
   const domainsKey = domains.join('|')
   const depsKey = JSON.stringify(deps)
 
@@ -26,9 +27,15 @@ export function useLiveResource<T>(
     fetcherRef.current = fetcher
   })
 
+  useEffect(() => {
+    dataRef.current = data
+  }, [data])
+
   const reload = useCallback(async () => {
     if (!enabled) return
-    setLoading(true)
+    if (dataRef.current === null) {
+      setLoading(true)
+    }
     setError(null)
     try {
       const result = await fetcherRef.current()
@@ -71,13 +78,20 @@ export function useLiveResource<T>(
       void reload()
     })
 
+    let lastFocusRefresh = 0
+    const refreshOnResume = () => {
+      const now = Date.now()
+      if (now - lastFocusRefresh < 1000) return
+      lastFocusRefresh = now
+      void reload()
+    }
     const handleVisible = () => {
       if (document.visibilityState === 'visible') {
-        void reload()
+        refreshOnResume()
       }
     }
     const handleFocus = () => {
-      void reload()
+      refreshOnResume()
     }
     document.addEventListener('visibilitychange', handleVisible)
     window.addEventListener('focus', handleFocus)
@@ -109,13 +123,20 @@ export function useLiveRefresh(
     const unsub = onDataChanged(domainList, () => {
       void refreshRef.current()
     })
+    let lastFocusRefresh = 0
+    const refreshOnResume = () => {
+      const now = Date.now()
+      if (now - lastFocusRefresh < 1000) return
+      lastFocusRefresh = now
+      void refreshRef.current()
+    }
     const handleVisible = () => {
       if (document.visibilityState === 'visible') {
-        void refreshRef.current()
+        refreshOnResume()
       }
     }
     const handleFocus = () => {
-      void refreshRef.current()
+      refreshOnResume()
     }
     document.addEventListener('visibilitychange', handleVisible)
     window.addEventListener('focus', handleFocus)

@@ -32,8 +32,8 @@ def _normalize_cairo_period(v: datetime, *, is_end: bool = False) -> datetime:
 # ---------------------------------------------------------------------------
 
 TARGET_TYPES = ("sales_value", "sales_quantity", "sellout_quantity", "visit_count", "sample_quantity", "collection_value")
-SCOPE_TYPES = ("company", "bum", "territory", "flm_team", "rep", "distributor")
-UUID_SCOPE_TYPES = ("bum", "territory", "flm_team", "rep", "distributor")
+SCOPE_TYPES = ("company", "bum", "territory", "rep", "distributor")
+UUID_SCOPE_TYPES = ("bum", "territory", "rep", "distributor")
 PERIOD_TYPES = ("monthly", "quarterly", "yearly", "custom")
 TARGET_STATUSES = ("active", "inactive", "archived")
 
@@ -357,14 +357,13 @@ class TargetScopeEntityOption(BaseModel):
 
 class TargetScopeOptionsResponse(BaseModel):
     reps: List[TargetScopeUserOption]
-    flms: List[TargetScopeUserOption]
     bums: List[TargetScopeUserOption] = Field(default_factory=list)
     territories: List[TargetScopeEntityOption]
     distributors: List[TargetScopeEntityOption]
 
 
 class TargetAllocateRequest(BaseModel):
-    recipient_scope_type: str = Field(..., pattern="^(flm_team|rep)$")
+    recipient_scope_type: str = Field(..., pattern="^(rep)$")
     recipient_scope_id: str = Field(..., min_length=1)
     amount: Decimal = Field(..., gt=0)
     name: Optional[str] = Field(None, max_length=200)

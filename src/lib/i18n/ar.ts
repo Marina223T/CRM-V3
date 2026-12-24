@@ -33,7 +33,7 @@ export const ar: Partial<Record<TranslationKey, string>> = {
   // Invoices & Sell-in Combined Page
   'invoicesSellIn.title': 'الفواتير والمبيعات الداخلية',
   'invoicesSellIn.eyebrow': 'إدارة التوزيع',
-  'invoicesSellIn.story': 'إدارة وتتبع أوامر بيع الموزعين ومراجعة الفواتير المعتمدة في واجهة موحدة.',
+  'invoicesSellIn.story': 'مراجعة فواتير الموزعين والمخازن المصدرة، وتتبع إيرادات المبيعات المباشرة (Sell-in) والتحصيلات والأرصدة المستحقة في واجهة موحدة.',
   'invoicesSellIn.tabInvoices': 'الفواتير',
   'invoicesSellIn.tabPaid': 'الفواتير المسددة',
   'invoicesSellIn.tabSellIn': 'المبيعات المباشرة (Sell-in)',
@@ -742,12 +742,12 @@ export const ar: Partial<Record<TranslationKey, string>> = {
   'stock.detail.statusLabel': 'الحالة',
 
   // Sell-In Page
-  'sellIn.eyebrow': 'خط المبيعات',
-  'sellIn.title': 'المبيعات المباشرة',
-  'sellIn.story': 'توزيع المصنع للموزعين، سرعة الطلبات، وإعادة تعبئة المستودعات.',
-  'sellIn.emptyState': 'تم مطابقة جميع طلبات الموزعين',
-  'sellIn.metrics.eyebrow': 'طلب الموزعين',
-  'sellIn.metrics.title': 'إيرادات وأحجام المبيعات المباشرة',
+  'sellIn.eyebrow': 'تحليلات التوزيع',
+  'sellIn.title': 'أداء المبيعات المباشرة (Sell-in)',
+  'sellIn.story': 'تتبع مبيعات الموزعين، وقيمة الفواتير المصدرة، والتحصيلات النقدية، والأرصدة المستحقة.',
+  'sellIn.emptyState': 'تم مطابقة جميع فواتير الموزعين',
+  'sellIn.metrics.eyebrow': 'ملخص الإيرادات',
+  'sellIn.metrics.title': 'إجمالي إيرادات Sell-in',
   'sellIn.metrics.intakeLabel': 'إجمالي استلام الموزعين: {amount}',
 
   // Sell-Out Page

@@ -65,18 +65,22 @@ export interface ReportFiltersProps {
   availableFilters?: Array<'month' | 'region' | 'rep' | 'product'>
 }
 
-const ALL_MONTHS = [
-  'All Time',
-  'December 2026',
-  'November 2026',
-  'October 2026',
-  'September 2026',
-  'August 2026',
-  'July 2026',
-  'Q3 2026 (Jul - Sep)',
-  'Q2 2026 (Apr - Jun)',
-  'YTD 2026',
-]
+export function getCurrentReportMonthLabel(now: Date = new Date()): string {
+  return `${MONTH_NAMES[now.getMonth()]} ${now.getFullYear()}`
+}
+
+function getAvailableReportMonths(now: Date = new Date()): string[] {
+  const months: string[] = ['All Time']
+  for (let i = 0; i < 6; i++) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1)
+    months.push(`${MONTH_NAMES[d.getMonth()]} ${d.getFullYear()}`)
+  }
+  const yr = now.getFullYear()
+  months.push(`Q3 ${yr} (Jul - Sep)`, `Q2 ${yr} (Apr - Jun)`, `YTD ${yr}`)
+  return months
+}
+
+const ALL_MONTHS = getAvailableReportMonths()
 const ALL_REGIONS_DEFAULT = ['Central District', 'North District', 'West District', 'East District', 'South District']
 const ALL_PRODUCTS = ['Bevato', 'Naviro D3 50,000 IU', 'Naviro D3 10,000 IU', 'Naviro D3 Drops', 'Navigen Product 5']
 
@@ -101,10 +105,6 @@ export function ReportFilters({
   const [apiReps, setApiReps] = useState<string[]>([])
 
   useEffect(() => {
-    if (role === 'marketing_manager') {
-      setApiReps([])
-      return
-    }
     if (role === 'rep') {
       setApiReps(currentUserName ? [currentUserName] : [])
       return
@@ -134,7 +134,7 @@ export function ReportFilters({
 
   const showMonth = !availableFilters || availableFilters.includes('month')
   const showRegion = !availableFilters || availableFilters.includes('region')
-  const showRep = (!availableFilters || availableFilters.includes('rep')) && role !== 'marketing_manager' && role !== 'rep'
+  const showRep = (!availableFilters || availableFilters.includes('rep')) && role !== 'rep'
   const showProduct = !availableFilters || availableFilters.includes('product')
 
   const openFilter = (type: 'month' | 'region' | 'rep' | 'product') => {

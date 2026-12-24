@@ -26,6 +26,7 @@ CATEGORY_PREF_MAP = {
     "samples": "notify_warehouses",
     "sell_out": "notify_sell_out",
     "system": "notify_system",
+    "visits": "notify_system",
 }
 
 

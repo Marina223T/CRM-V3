@@ -147,7 +147,7 @@ export function CreditNoteDetailModal({
             >
               <div>
                 <div style={{ color: 'var(--muted)' }}>Customer / Distributor</div>
-                <div style={{ fontWeight: 600 }}>{record.distributor_name || '—'}</div>
+                <div style={{ fontWeight: 600 }}>{record.customer_name || record.hco_name || record.distributor_name || '—'}</div>
               </div>
               <div>
                 <div style={{ color: 'var(--muted)' }}>Issue Date</div>

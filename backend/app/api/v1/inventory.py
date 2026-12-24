@@ -323,7 +323,7 @@ def record_receipt(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    if current_user.role not in ("admin", "business_unit_manager", "first_line_manager"):
+    if current_user.role not in ("admin", "business_unit_manager"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied to receive stock.")
     ip = request.client.host if request.client else None
     movement = InventoryService.record_receipt(db=db, data=data, actor=current_user, ip=ip)
@@ -359,7 +359,7 @@ def record_issue(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    if current_user.role not in ("admin", "business_unit_manager", "first_line_manager"):
+    if current_user.role not in ("admin", "business_unit_manager"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied to issue stock.")
     ip = request.client.host if request.client else None
     movement = InventoryService.record_issue(db=db, data=data, actor=current_user, ip=ip)
@@ -545,7 +545,7 @@ def create_transfer(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    if current_user.role not in ("admin", "business_unit_manager", "first_line_manager"):
+    if current_user.role not in ("admin", "business_unit_manager"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied to initiate stock transfers.")
 
     ip = request.client.host if request.client else None
@@ -637,7 +637,7 @@ def list_rep_balances(
         db.query(RepStockBalance)
         .join(User, RepStockBalance.rep_id == User.id)
         .join(Product, RepStockBalance.product_id == Product.id)
-        .join(Batch, RepStockBalance.batch_id == Batch.id)
+        .outerjoin(Batch, RepStockBalance.batch_id == Batch.id)
     )
     if visible_reps is not None:
         if not visible_reps:
@@ -659,7 +659,7 @@ def list_rep_balances(
         )
 
     total = q.count()
-    rows = q.order_by(Batch.expiry_date.asc(), Product.name.asc()).offset((page - 1) * page_size).limit(page_size).all()
+    rows = q.order_by(Batch.expiry_date.asc().nulls_last(), Product.name.asc()).offset((page - 1) * page_size).limit(page_size).all()
     items = [
         {
             "id": r.id,
@@ -806,7 +806,7 @@ def list_bum_balances(
         db.query(BumStockBalance)
         .join(User, BumStockBalance.bum_id == User.id)
         .join(Product, BumStockBalance.product_id == Product.id)
-        .join(Batch, BumStockBalance.batch_id == Batch.id)
+        .outerjoin(Batch, BumStockBalance.batch_id == Batch.id)
     )
     if visible_bums is not None:
         if not visible_bums:
@@ -818,7 +818,7 @@ def list_bum_balances(
         q = q.filter(BumStockBalance.product_id == product_id)
 
     total = q.count()
-    rows = q.order_by(Batch.expiry_date.asc(), Product.name.asc()).offset((page - 1) * page_size).limit(page_size).all()
+    rows = q.order_by(Batch.expiry_date.asc().nulls_last(), Product.name.asc()).offset((page - 1) * page_size).limit(page_size).all()
     items = [
         {
             "id": r.id,

@@ -46,7 +46,7 @@ export default function ClientsPage({
   const { user: authUser } = useAuth()
   const canTransferDoctor = Boolean(
     role === 'admin' ||
-      ((role === 'first_line_manager' || role === 'business_unit_manager') &&
+      (role === 'business_unit_manager' &&
         authUser?.permissions?.canTransferDoctor),
   )
   const [dbClients, setDbClients] = useState<Customer[]>([])
@@ -122,7 +122,7 @@ export default function ClientsPage({
   }
 
   const isCustomerEditable = (c: Customer): boolean => {
-    if (role === 'admin' || role === 'first_line_manager' || role === 'business_unit_manager') return true
+    if (role === 'admin' || role === 'business_unit_manager') return true
     if (currentUserId && c.rep_id === currentUserId) return true
     return Boolean(
       (c.repName && c.repName.toLowerCase() === currentUserName.toLowerCase()) ||
@@ -291,6 +291,7 @@ export default function ClientsPage({
     const total = allClientsTabCount
     const activePct = total > 0 ? Math.round((activeClients / total) * 100) : 0
     const inactiveClients = total - activeClients
+    const unclassifiedCount = Math.max(0, clientsMatchingBaseFilters.length - classACount - classBCount)
 
     return {
       totalHcp: hcpTabCount,
@@ -301,6 +302,7 @@ export default function ClientsPage({
       totalClients: total,
       classACount,
       classBCount,
+      unclassifiedCount,
       doctorCount,
       pharmacistCount,
       hospitalCount,
@@ -582,8 +584,8 @@ export default function ClientsPage({
           </div>
           <p style={{ margin: 0, fontSize: '12px', color: 'var(--muted-text)' }}>
             {lang === 'ar'
-              ? `${clientStats.classACount} فئة A · ${clientStats.classBCount} فئة B`
-              : `${clientStats.classACount} Class A · ${clientStats.classBCount} Class B`}
+              ? `${clientStats.classACount} فئة A · ${clientStats.classBCount} فئة B · ${clientStats.unclassifiedCount} غير مصنف`
+              : `${clientStats.classACount} Class A · ${clientStats.classBCount} Class B · ${clientStats.unclassifiedCount} Unclassified`}
           </p>
         </div>
       </div>

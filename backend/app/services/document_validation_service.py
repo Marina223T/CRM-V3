@@ -231,6 +231,139 @@ def _score_customer_candidate(raw_query: str, raw_target: str) -> Tuple[float, s
 class DocumentValidationService:
     """Authoritative validation and product-matching engine for OCR extractions."""
 
+    @staticmethod
+    def compute_line_financials(line: Any) -> Dict[str, Any]:
+        """
+        Canonical single-source-of-truth financial calculation for a single line item.
+        Never mutates line fields or guesses ambiguous discount types.
+        """
+        qty = Decimal(str(line.quantity)) if getattr(line, "quantity", None) is not None else None
+        unit_price = Decimal(str(line.unit_price)) if getattr(line, "unit_price", None) is not None else None
+        line_total = Decimal(str(line.line_total)).quantize(Decimal("0.01")) if getattr(line, "line_total", None) is not None else None
+        tax_amount = Decimal(str(line.tax_amount)).quantize(Decimal("0.01")) if getattr(line, "tax_amount", None) is not None else Decimal("0.00")
+
+        gross: Optional[Decimal] = None
+        if qty is not None and unit_price is not None:
+            gross = (qty * unit_price).quantize(Decimal("0.01"))
+
+        disc_type = getattr(line, "discount_type", None)
+        disc_val_raw = getattr(line, "discount_value", None)
+        if disc_val_raw is None:
+            disc_val_raw = getattr(line, "discount_percent", None) if disc_type == "percentage" else getattr(line, "discount", None)
+        disc_val = Decimal(str(disc_val_raw)) if disc_val_raw is not None else None
+
+        discount_amount: Optional[Decimal] = Decimal("0.00")
+        discount_ambiguous = False
+        discount_invalid_reason: Optional[str] = None
+
+        if disc_type == "percentage":
+            if disc_val is None:
+                discount_amount = Decimal("0.00")
+            elif disc_val < Decimal("0") or disc_val > Decimal("100"):
+                discount_amount = None
+                discount_invalid_reason = f"Percentage discount ({disc_val}%) must be between 0 and 100."
+            elif gross is not None:
+                discount_amount = (gross * (disc_val / Decimal("100"))).quantize(Decimal("0.01"))
+            else:
+                discount_amount = None
+        elif disc_type == "fixed":
+            if disc_val is None:
+                discount_amount = Decimal("0.00")
+            elif disc_val < Decimal("0"):
+                discount_amount = None
+                discount_invalid_reason = f"Fixed discount ({disc_val} EGP) cannot be negative."
+            elif gross is not None and disc_val > gross:
+                discount_amount = None
+                discount_invalid_reason = f"Fixed discount ({disc_val} EGP) exceeds line gross ({gross} EGP)."
+            else:
+                discount_amount = disc_val.quantize(Decimal("0.01"))
+        elif disc_type == "none":
+            discount_amount = Decimal("0.00")
+        elif disc_type is not None:
+            discount_amount = None
+            discount_invalid_reason = f"Invalid discount type '{disc_type}'."
+        else:
+            # discount_type is None
+            if disc_val is not None and disc_val > Decimal("0"):
+                discount_ambiguous = True
+                discount_amount = None
+            elif getattr(line, "discount", None) is not None and Decimal(str(line.discount)) > Decimal("0"):
+                discount_ambiguous = True
+                discount_amount = None
+
+        expected_net: Optional[Decimal] = None
+        expected_total: Optional[Decimal] = None
+        difference: Optional[Decimal] = None
+        if gross is not None and discount_amount is not None:
+            expected_net = (gross - discount_amount).quantize(Decimal("0.01"))
+            expected_total = (expected_net + tax_amount).quantize(Decimal("0.01"))
+            if line_total is not None:
+                difference = (line_total - expected_total).quantize(Decimal("0.01"))
+
+        return {
+            "line_number": getattr(line, "line_number", None),
+            "quantity": qty,
+            "unit_price": unit_price,
+            "gross": gross,
+            "discount_type": disc_type,
+            "discount_value": disc_val,
+            "discount_amount": discount_amount,
+            "discount_ambiguous": discount_ambiguous,
+            "discount_invalid_reason": discount_invalid_reason,
+            "expected_net": expected_net,
+            "tax_amount": tax_amount,
+            "expected_total": expected_total,
+            "extracted_total": line_total,
+            "difference": difference,
+        }
+
+    @classmethod
+    def compute_document_financials(cls, doc: Any, lines: List[Any]) -> Dict[str, Any]:
+        """
+        Canonical single-source-of-truth financial reconciliation for the invoice document.
+        Computes line-level and document-level totals without mutating OCR-extracted fields.
+        """
+        line_calcs = [cls.compute_line_financials(ln) for ln in lines]
+        sum_gross = sum((lc["gross"] for lc in line_calcs if lc["gross"] is not None), Decimal("0.00")).quantize(Decimal("0.01"))
+        sum_line_discounts = sum((lc["discount_amount"] for lc in line_calcs if lc["discount_amount"] is not None), Decimal("0.00")).quantize(Decimal("0.01"))
+        sum_expected_net = sum((lc["expected_net"] for lc in line_calcs if lc["expected_net"] is not None), Decimal("0.00")).quantize(Decimal("0.01"))
+        sum_line_tax = sum((lc["tax_amount"] for lc in line_calcs if lc["tax_amount"] is not None), Decimal("0.00")).quantize(Decimal("0.01"))
+        sum_extracted_lines = sum((lc["extracted_total"] for lc in line_calcs if lc["extracted_total"] is not None), Decimal("0.00")).quantize(Decimal("0.01"))
+
+        header_discount = Decimal(str(doc.discount_total)).quantize(Decimal("0.01")) if getattr(doc, "discount_total", None) is not None else Decimal("0.00")
+        total_discount = header_discount if header_discount > Decimal("0.00") else sum_line_discounts
+        header_tax = Decimal(str(doc.tax_amount)).quantize(Decimal("0.01")) if getattr(doc, "tax_amount", None) is not None else Decimal("0.00")
+        charges = Decimal(str(doc.additional_charges)).quantize(Decimal("0.01")) if getattr(doc, "additional_charges", None) is not None else Decimal("0.00")
+        vat_inclusive = bool((getattr(doc, "extra_fields", None) or {}).get("vat_inclusive_lines"))
+        effective_tax = Decimal("0.00") if (vat_inclusive and sum_line_tax == Decimal("0.00")) else (
+            header_tax if header_tax > Decimal("0.00") else sum_line_tax
+        )
+
+        extracted_subtotal = Decimal(str(doc.subtotal)).quantize(Decimal("0.01")) if getattr(doc, "subtotal", None) is not None else None
+        extracted_total = Decimal(str(doc.total_amount)).quantize(Decimal("0.01")) if getattr(doc, "total_amount", None) is not None else None
+
+        # Expected grand total based on canonical line net + tax + charges - any extra header discount
+        extra_header_disc = max(Decimal("0.00"), total_discount - sum_line_discounts)
+        expected_grand_from_lines = (sum_expected_net - extra_header_disc + (header_tax if sum_line_tax == Decimal("0.00") else sum_line_tax) + charges).quantize(Decimal("0.01"))
+
+        return {
+            "sum_gross": sum_gross,
+            "sum_line_discounts": sum_line_discounts,
+            "sum_expected_net": sum_expected_net,
+            "sum_line_tax": sum_line_tax,
+            "sum_extracted_lines": sum_extracted_lines,
+            "header_discount": header_discount,
+            "total_discount": total_discount,
+            "header_tax": header_tax,
+            "effective_tax": effective_tax,
+            "charges": charges,
+            "vat_inclusive_lines": vat_inclusive,
+            "extracted_subtotal": extracted_subtotal,
+            "extracted_total": extracted_total,
+            "expected_grand_from_lines": expected_grand_from_lines,
+            "line_calculations": line_calcs,
+        }
+
     @classmethod
     def validate_and_match(
         cls,
@@ -343,6 +476,8 @@ class DocumentValidationService:
         # 5. Line Items Calculations & Total Reconciliation
         sum_lines = Decimal("0.00")
         sum_gross = Decimal("0.00")
+        sum_line_discounts = Decimal("0.00")
+        sum_line_tax = Decimal("0.00")
         incomplete_count = 0
         for idx, line in enumerate(lines, start=1):
             line_label = line.product_name or line.description or "Item"
@@ -366,6 +501,8 @@ class DocumentValidationService:
                     )
 
                 tax = line.tax_amount or Decimal("0.00")
+                sum_line_discounts += discount
+                sum_line_tax += tax
                 expected_tot = expected_sub - discount + tax
 
                 if line.line_total is not None:
@@ -374,22 +511,32 @@ class DocumentValidationService:
                         warnings.append(
                             f"Line #{idx} '{line_label}': Extracted total ({line.line_total}) differs from expected calculated total ({expected_tot})."
                         )
-                    elif diff <= Decimal("0.05") and line.quantity > 0:
-                        # Persisted numeric fields are valid and row arithmetic reconciles:
-                        # clear stale numeric parsing warnings while preserving raw_numeric_strings & audit history.
-                        ln_ex = dict(line.extra_fields or {})
-                        cw = dict(ln_ex.get("cell_warnings") or {})
-                        changed_cw = False
-                        for num_role in ("qty", "unit_price", "public_price", "discount", "total"):
-                            if num_role in cw:
-                                cw.pop(num_role, None)
-                                changed_cw = True
-                        if changed_cw:
-                            if cw:
-                                ln_ex["cell_warnings"] = cw
-                            else:
-                                ln_ex.pop("cell_warnings", None)
-                            line.extra_fields = ln_ex
+                    # Clear stale OCR cell_warnings for any numeric role whose persisted field is now valid,
+                    # while preserving raw_numeric_strings and cell_assignments for audit.
+                    ln_ex = dict(line.extra_fields or {})
+                    cw = dict(ln_ex.get("cell_warnings") or {})
+                    changed_cw = False
+                    if line.quantity is not None and line.quantity > 0 and "qty" in cw:
+                        cw.pop("qty", None)
+                        changed_cw = True
+                    if line.unit_price is not None and line.unit_price > 0 and "unit_price" in cw:
+                        cw.pop("unit_price", None)
+                        changed_cw = True
+                    if line.line_total is not None and line.line_total >= 0 and "total" in cw:
+                        cw.pop("total", None)
+                        changed_cw = True
+                    if disc_type in ("percentage", "fixed", "none") and "discount" in cw:
+                        cw.pop("discount", None)
+                        changed_cw = True
+                    if line.tax_amount is not None and "tax" in cw:
+                        cw.pop("tax", None)
+                        changed_cw = True
+                    if changed_cw:
+                        if cw:
+                            ln_ex["cell_warnings"] = cw
+                        else:
+                            ln_ex.pop("cell_warnings", None)
+                        line.extra_fields = ln_ex
                     sum_lines += line.line_total
                 else:
                     incomplete_count += 1
@@ -419,7 +566,14 @@ class DocumentValidationService:
                     f"Subtotal discrepancy: Sum of (qty x unit_price) ({sum_gross} {document.currency}) does not match extracted subtotal ({document.subtotal} {document.currency}). Difference: {gross_diff} {document.currency}."
                 )
             has_line_discounts = abs(sum_gross - sum_lines) >= Decimal("0.01")
-            if has_line_discounts:
+            if sum_line_discounts > Decimal("0.00"):
+                expected_net_lines = (document.subtotal - sum_line_discounts + sum_line_tax).quantize(Decimal("0.01"))
+                net_diff = abs(sum_lines - expected_net_lines)
+                if net_diff > Decimal("0.10"):
+                    warnings.append(
+                        f"Net lines discrepancy: Sum of line totals ({sum_lines} {document.currency}) does not match subtotal minus line discounts ({expected_net_lines} {document.currency}). Difference: {net_diff} {document.currency}."
+                    )
+            elif has_line_discounts:
                 expected_net_lines = document.subtotal - discount_amt
                 net_diff = abs(sum_lines - expected_net_lines)
                 if net_diff > Decimal("0.10"):
@@ -428,10 +582,12 @@ class DocumentValidationService:
                     )
 
         if document.total_amount is not None:
+            discount_amt = document.discount_total or Decimal("0.00")
+            total_discount = discount_amt if (document.discount_total is not None and discount_amt > Decimal("0.00")) else sum_line_discounts
             if document.subtotal is not None:
                 expected_grand = (
                     document.subtotal
-                    - (document.discount_total or Decimal("0.00"))
+                    - total_discount
                     + (document.tax_amount or Decimal("0.00"))
                     + (document.additional_charges or Decimal("0.00"))
                 )
@@ -1099,6 +1255,10 @@ class DocumentValidationService:
                     }
                 )
             ln_ex["available_batches"] = avail_list
+            total_avail_qty = round(sum(float(ab["available_qty"]) for ab in avail_list), 4)
+            req_qty_val = float(line.quantity or 0)
+            ln_ex["available_qty_total"] = total_avail_qty
+            ln_ex["required_qty"] = req_qty_val
 
             printed_batch = (line.batch_number or "").strip()
             if is_sale:

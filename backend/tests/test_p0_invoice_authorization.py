@@ -109,7 +109,7 @@ def test_commercial_invoice_issue_is_admin_only():
         db.commit()
 
         client = TestClient(app)
-        for non_admin_role in ("business_unit_manager", "first_line_manager", "rep", "marketing_manager"):
+        for non_admin_role in ("business_unit_manager", "first_line_manager", "rep"):
             actor = _get_or_create_user(db, non_admin_role)
             app.dependency_overrides[get_current_user] = lambda u=actor: u
             res = client.post(f"/api/v1/invoices/{inv.id}/issue")
@@ -220,7 +220,7 @@ def test_ocr_invoice_approve_is_admin_only():
         inv_before = db.query(Invoice).count()
 
         client = TestClient(app)
-        for non_admin_role in ("business_unit_manager", "first_line_manager", "rep", "marketing_manager"):
+        for non_admin_role in ("business_unit_manager", "first_line_manager", "rep"):
             actor = _get_or_create_user(db, non_admin_role)
             app.dependency_overrides[get_current_user] = lambda u=actor: u
             res = client.post(f"/api/v1/ocr/documents/{doc.id}/review", json={"action": "approve"})

@@ -229,6 +229,54 @@ export function VisitDetailDrawer({
                 {visit.jointRepName}
               </div>
             </div>
+
+            {currentUserId &&
+              visit.jointRepId === currentUserId &&
+              (!visit.jointVisitStatus || visit.jointVisitStatus === 'Pending') &&
+              visit.status !== 'Cancelled' && (
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '4px' }}>
+                  <Button
+                    variant="primary"
+                    disabled={actionBusy}
+                    onClick={async () => {
+                      setActionBusy(true)
+                      setActionError(null)
+                      try {
+                        await visitService.respondJointVisit(visit.id, 'Accepted')
+                        emitDataChanged('visits', 'notifications', 'dashboard')
+                        onAction?.(isAr ? 'تم قبول الزيارة المزدوجة' : 'Double Visit approved')
+                        onClose()
+                      } catch (err: unknown) {
+                        setActionError(err instanceof Error ? err.message : 'Failed to approve')
+                      } finally {
+                        setActionBusy(false)
+                      }
+                    }}
+                  >
+                    {isAr ? 'موافقة على الزيارة' : 'Approve'}
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    disabled={actionBusy}
+                    onClick={async () => {
+                      setActionBusy(true)
+                      setActionError(null)
+                      try {
+                        await visitService.respondJointVisit(visit.id, 'Rejected')
+                        emitDataChanged('visits', 'notifications', 'dashboard')
+                        onAction?.(isAr ? 'تم رفض الزيارة المزدوجة' : 'Double Visit rejected')
+                        onClose()
+                      } catch (err: unknown) {
+                        setActionError(err instanceof Error ? err.message : 'Failed to reject')
+                      } finally {
+                        setActionBusy(false)
+                      }
+                    }}
+                  >
+                    {isAr ? 'رفض' : 'Reject'}
+                  </Button>
+                </div>
+              )}
           </div>
         )}
 

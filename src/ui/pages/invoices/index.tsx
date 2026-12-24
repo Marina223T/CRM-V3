@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useLiveResource } from '@/lib/hooks/use-live-resource'
 import { emitDataChanged, showErrorToast, showSuccessToast } from '@/lib/feedback/mutation-feedback'
 import { ISSUE_INVOICE_REFRESH_DOMAINS } from '@/lib/invoices/invoice-issue-helpers'
@@ -28,6 +28,7 @@ export interface InvoicesPageProps {
 
 export default function InvoicesPage({
   filter,
+  onClearFilter,
   role = 'admin',
 }: InvoicesPageProps) {
   const { t, lang } = useT()
@@ -56,10 +57,32 @@ export default function InvoicesPage({
 
   const invoices = useMemo(() => invoiceBundle?.invoices || [], [invoiceBundle])
   const kpis = invoiceBundle?.kpis || null
+  const isUuidFilter = Boolean(filter && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(filter))
   const [searchQuery, setSearchQuery] = useState('')
-  const [statusFilter, setStatusFilter] = useState(filter || 'all')
+  const [statusFilter, setStatusFilter] = useState(filter && !isUuidFilter ? filter : 'all')
   const [createModalOpen, setCreateModalOpen] = useState(false)
   const [selectedInvoice, setSelectedInvoice] = useState<InvoiceRecord | null>(null)
+
+  useEffect(() => {
+    if (!filter || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(filter)) return
+    let cancelled = false
+    void (async () => {
+      try {
+        const inv = await invoiceApi.getInvoice(filter)
+        if (!cancelled) {
+          setSelectedInvoice(inv)
+          onClearFilter?.()
+        }
+      } catch (err: any) {
+        if (!cancelled) {
+          showErrorToast(err, 'Failed to load invoice details.')
+        }
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [filter, onClearFilter])
   const [issuingId, setIssuingId] = useState<string | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<InvoiceRecord | null>(null)
   const [deleteReason, setDeleteReason] = useState('')
@@ -70,7 +93,10 @@ export default function InvoicesPage({
     setIssuingId(id)
     setActionBanner(null)
     try {
-      await invoiceApi.issueInvoice(id)
+      const target =
+        invoices.find((inv) => inv.id === id) ||
+        (selectedInvoice && selectedInvoice.id === id ? selectedInvoice : null)
+      await invoiceApi.issueInvoice(id, target?.source_warehouse_id ?? undefined)
       await loadData()
       emitDataChanged('invoices', 'cash-in')
       if (selectedInvoice && selectedInvoice.id === id) {
@@ -293,7 +319,9 @@ export default function InvoicesPage({
             >
               <div>
                 <strong style={{ fontSize: '15px' }}>
-                  {(inv.order_number || inv.invoice_number)} · {inv.customer_name || inv.distributor_name || 'Distributor'}
+                  {inv.status !== 'draft'
+                    ? `Invoice No. ${inv.invoice_number}`
+                    : (inv.order_number || inv.invoice_number)} · {inv.customer_name || inv.distributor_name || 'Customer'}
                 </strong>
                 <div style={{ fontSize: '13px', color: 'var(--muted-text)', marginTop: '4px' }}>
                   {inv.supplier_name || 'Navigen Pharm'}
@@ -370,7 +398,7 @@ export default function InvoicesPage({
       <StandardModal
         isOpen={Boolean(selectedInvoice)}
         onClose={() => setSelectedInvoice(null)}
-        title={selectedInvoice ? `${selectedInvoice.invoice_number} — ${selectedInvoice.distributor_name || 'Distributor'}` : 'Invoice Details'}
+        title={selectedInvoice ? `${selectedInvoice.status !== 'draft' ? `Invoice No. ${selectedInvoice.invoice_number}` : selectedInvoice.invoice_number} — ${selectedInvoice.customer_name || selectedInvoice.distributor_name || 'Customer'}` : 'Invoice Details'}
         kicker="Commercial Invoice Details"
         size="lg"
         footer={
@@ -418,8 +446,12 @@ export default function InvoicesPage({
           <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', fontSize: '14px' }}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: '12px' }}>
               <div className="panel" style={{ padding: '12px' }}>
-                <span style={{ fontSize: '12px', color: 'var(--muted-text)', display: 'block' }}>{lang === 'ar' ? 'رقم الطلب' : 'Order Number'}</span>
-                <strong style={{ fontSize: '15px' }}>{selectedInvoice.order_number || selectedInvoice.invoice_number}</strong>
+                <span style={{ fontSize: '12px', color: 'var(--muted-text)', display: 'block' }}>{lang === 'ar' ? 'رقم الفاتورة الرسمي' : 'Official Invoice No.'}</span>
+                <strong style={{ fontSize: '15px' }}>
+                  {selectedInvoice.status !== 'draft'
+                    ? `Invoice No. ${selectedInvoice.invoice_number}`
+                    : (lang === 'ar' ? 'معلق (مسودة)' : 'Pending (Draft)')}
+                </strong>
               </div>
               <div className="panel" style={{ padding: '12px' }}>
                 <span style={{ fontSize: '12px', color: 'var(--muted-text)', display: 'block' }}>{lang === 'ar' ? 'شركة التوريد' : 'Supplier'}</span>

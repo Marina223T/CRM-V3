@@ -21,13 +21,17 @@ import {
 } from '@/lib/invoices/invoice-issue-helpers'
 
 export interface InvoiceReviewPageProps {
+  invoiceId?: string | null
   invoiceName?: string | null
   role?: string
   onClose: () => void
   onAction: (msg: string) => void
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 export default function InvoiceReviewPage({
+  invoiceId,
   invoiceName,
   role,
   onClose,
@@ -45,7 +49,17 @@ export default function InvoiceReviewPage({
 
   const { data: invoice, loading, reload } = useLiveResource<InvoiceRecord | null>(
     async () => {
-      const invNum = invoiceName ? invoiceName.split('·')[0].trim() : ''
+      const directId =
+        invoiceId && UUID_RE.test(invoiceId.trim())
+          ? invoiceId.trim()
+          : invoiceName && UUID_RE.test(invoiceName.trim())
+          ? invoiceName.trim()
+          : null
+      if (directId) {
+        return await invoiceApi.getInvoice(directId)
+      }
+      const rawPrefix = invoiceName ? invoiceName.split('·')[0].trim() : ''
+      const invNum = rawPrefix.replace(/^Invoice\s+No\.\s*/i, '').trim()
       const res = await invoiceApi.getInvoices({
         search: invNum || undefined,
         page_size: 50,
@@ -66,7 +80,7 @@ export default function InvoiceReviewPage({
       return null
     },
     ['invoices'],
-    [invoiceName],
+    [invoiceId, invoiceName],
   )
 
   const showIssueAction = canAdminIssueInvoice(role, invoice?.status)
@@ -113,8 +127,8 @@ export default function InvoiceReviewPage({
       setConfirmOpen(false)
       const msg =
         lang === 'ar'
-          ? `تم إصدار الفاتورة ${issued.invoice_number} واعتمادها بنجاح.`
-          : `Invoice ${issued.invoice_number} issued successfully.`
+          ? `تم إصدار الفاتورة رقم ${issued.invoice_number} واعتمادها بنجاح.`
+          : `Invoice No. ${issued.invoice_number} issued successfully.`
       showSuccessToast(msg)
       onAction(msg)
     } catch (err: any) {
@@ -185,7 +199,7 @@ export default function InvoiceReviewPage({
       isOpen
       onClose={onClose}
       kicker={lang === 'ar' ? 'تفاصيل الفاتورة' : 'INVOICE DETAIL'}
-      title={invoice?.invoice_number || invoiceName || (lang === 'ar' ? 'الفاتورة' : 'Invoice')}
+      title={invoice ? (invoice.status !== 'draft' ? `Invoice No. ${invoice.invoice_number}` : invoice.invoice_number) : (invoiceName || (lang === 'ar' ? 'الفاتورة' : 'Invoice'))}
       size="lg"
       footer={
         invoice ? (
@@ -481,6 +495,12 @@ export default function InvoiceReviewPage({
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '12px', fontSize: '13px' }}>
             <div>
               <span style={{ color: 'var(--muted-text)', display: 'block', fontSize: '11px' }}>
+                {lang === 'ar' ? 'رقم الفاتورة' : 'Invoice Number'}
+              </span>
+              <strong>{invoice.invoice_number}</strong>
+            </div>
+            <div>
+              <span style={{ color: 'var(--muted-text)', display: 'block', fontSize: '11px' }}>
                 {lang === 'ar' ? 'العميل' : 'Customer'}
               </span>
               <strong>{invoice.customer_name || invoice.distributor_name || invoice.hco_name || '—'}</strong>
@@ -497,6 +517,14 @@ export default function InvoiceReviewPage({
               </span>
               <strong>{formatDate(invoice.supply_date || invoice.issue_date)}</strong>
             </div>
+            {(invoice.source_warehouse_name || invoice.warehouse_name) && (
+              <div>
+                <span style={{ color: 'var(--muted-text)', display: 'block', fontSize: '11px' }}>
+                  {lang === 'ar' ? 'المخزن' : 'Warehouse'}
+                </span>
+                <strong>{invoice.source_warehouse_name || invoice.warehouse_name}</strong>
+              </div>
+            )}
             <div>
               <span style={{ color: 'var(--muted-text)', display: 'block', fontSize: '11px' }}>
                 {lang === 'ar' ? 'المجموع الفرعي' : 'Subtotal'}
@@ -511,9 +539,21 @@ export default function InvoiceReviewPage({
             </div>
             <div>
               <span style={{ color: 'var(--muted-text)', display: 'block', fontSize: '11px' }}>
+                {lang === 'ar' ? 'الضريبة' : 'Tax'}
+              </span>
+              <strong>{formatCurrency(Number(invoice.tax_amount || 0))}</strong>
+            </div>
+            <div>
+              <span style={{ color: 'var(--muted-text)', display: 'block', fontSize: '11px' }}>
                 {lang === 'ar' ? 'الإجمالي' : 'Total'}
               </span>
               <strong>{formatCurrency(Number(invoice.total_amount || 0))}</strong>
+            </div>
+            <div>
+              <span style={{ color: 'var(--muted-text)', display: 'block', fontSize: '11px' }}>
+                {lang === 'ar' ? 'المتبقي للتحصيل' : 'Remaining'}
+              </span>
+              <strong>{formatCurrency(Number(invoice.remaining_receivable ?? invoice.total_amount ?? 0))}</strong>
             </div>
           </div>
 

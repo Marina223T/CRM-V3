@@ -39,7 +39,7 @@ export function StockActionModal({
   const [expiryDate, setExpiryDate] = useState('')
   const [availableBatches, setAvailableBatches] = useState<StockBalanceItem[]>([])
   const [selectedBatchId, setSelectedBatchId] = useState<string>('')
-  const [qty, setQty] = useState<number>(100)
+  const [qtyInput, setQtyInput] = useState<string>('100')
   const [reason, setReason] = useState('')
   const [notes, setNotes] = useState('')
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
@@ -61,6 +61,9 @@ export function StockActionModal({
           const defaults = resolveDefaultTransferWarehouses(whRes.items)
           setSelectedWarehouseId(defaults.sourceWarehouseId)
           setDestinationWarehouseId(defaults.destinationWarehouseId)
+          setQtyInput(actionType === 'adjustment' ? '0' : '100')
+          setReason('')
+          setNotes('')
           setErrorMsg(null)
         }
       } catch (err: any) {
@@ -123,6 +126,13 @@ export function StockActionModal({
     setErrorMsg(null)
 
     try {
+      const trimmedQty = qtyInput.trim()
+      const qty = trimmedQty === '' ? NaN : Number(trimmedQty)
+      if (!Number.isFinite(qty) || qty < 0) {
+        setErrorMsg('Please enter a valid non-negative quantity')
+        setSaving(false)
+        return
+      }
       if (qty <= 0 && actionType !== 'adjustment') {
         setErrorMsg('Quantity must be greater than zero')
         setSaving(false)
@@ -180,8 +190,8 @@ export function StockActionModal({
           setSaving(false)
           return
         }
-        if (!reason.trim()) {
-          setErrorMsg('Reason is required for inventory adjustment')
+        if (reason.trim().length < 2) {
+          setErrorMsg('Reason must be at least 2 characters for inventory adjustment')
           setSaving(false)
           return
         }
@@ -450,11 +460,12 @@ export function StockActionModal({
             </label>
             <input
               type="number"
-              min={actionType === 'adjustment' ? '0' : '1'}
-              step="1"
-              value={qty}
+              min={actionType === 'adjustment' ? '0' : '0.01'}
+              step="any"
+              placeholder={actionType === 'adjustment' ? '0' : 'Enter quantity'}
+              value={qtyInput}
               onChange={(e) => {
-                setQty(Number(e.target.value))
+                setQtyInput(e.target.value)
                 setErrorMsg(null)
               }}
               disabled={saving}

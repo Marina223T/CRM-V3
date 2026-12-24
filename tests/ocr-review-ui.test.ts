@@ -220,4 +220,48 @@ describe('OcrDocumentReviewDrawer Rendered Output & Behavior', () => {
     assert.ok(src.includes('Navigen Pharm'))
     assert.ok(src.includes("fontSize: '14px'"))
   })
+
+  it('OcrDocumentReviewDrawer separates non-blocking OCR Review Notes from blocking issuance blockers', () => {
+    const src = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/ui/pages/invoices/components/OcrDocumentReviewDrawer.tsx'),
+      'utf-8'
+    )
+    assert.ok(src.includes('data-testid="ocr-review-notes"'))
+    assert.ok(src.includes('showIssuanceBlockers'))
+    assert.ok(src.includes('(showIssuanceBlockers || doc.validation_errors.length > 0)'))
+    assert.ok(src.includes("'Approve & Issue Invoice'"))
+    assert.ok(src.includes("'Save Review'"))
+    assert.ok(src.includes('id="ocr-field-subtotal"'))
+    assert.ok(src.includes('id="ocr-field-discount_total"'))
+    assert.ok(src.includes('id="ocr-field-total_amount"'))
+  })
+
+  it('OcrDocumentReviewDrawer replaces Customer / Account selector with Receiving Warehouse (External) and resolves distributor automatically', () => {
+    const src = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/ui/pages/invoices/components/OcrDocumentReviewDrawer.tsx'),
+      'utf-8'
+    )
+    assert.ok(src.includes('Receiving Warehouse (External) *'))
+    assert.ok(src.includes('aria-label="Receiving Warehouse (External)"'))
+    assert.ok(src.includes('-- Select External Receiving Warehouse --'))
+    assert.ok(src.includes('Resolved Distributor Account:'))
+    assert.ok(!src.includes('Customer / Account (Mandatory) *'))
+    assert.ok(!src.includes('hcos.map('), 'Receiving Warehouse selector must not list HCOs')
+    assert.ok(!src.includes('value={`dist:${d.id}`}'), 'Receiving Warehouse selector must list external warehouses only')
+  })
+
+  it('OcrDocumentReviewDrawer and InvoicesPage propagate source_warehouse_id across Save Review, draft creation, and issuance', () => {
+    const drawerSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/ui/pages/invoices/components/OcrDocumentReviewDrawer.tsx'),
+      'utf-8'
+    )
+    const invoicesSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/ui/pages/invoices/index.tsx'),
+      'utf-8'
+    )
+    assert.ok(drawerSrc.includes('source_warehouse_id: res.source_warehouse_id ||'))
+    assert.ok(drawerSrc.includes('Select an internal Source Warehouse before approving and issuing a sales invoice.'))
+    assert.ok(drawerSrc.includes('Select an internal Source Warehouse before creating a sales draft invoice.'))
+    assert.ok(invoicesSrc.includes('invoiceApi.issueInvoice(id, target?.source_warehouse_id ?? undefined)'))
+  })
 })

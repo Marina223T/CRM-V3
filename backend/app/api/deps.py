@@ -69,6 +69,11 @@ def get_current_user(
         )
 
     user, _ = result
+    if user.role not in ("admin", "business_unit_manager", "rep"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account role is no longer supported.",
+        )
     return user
 
 

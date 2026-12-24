@@ -15,7 +15,7 @@ Tests cover:
 11. Document Intake: Successful document storage & job creation
 12. Document Intake: Error handling when OCR extraction fails
 13. Human Review: Approve action transitions status to 'approved'
-14. Human Review: Non-reviewers (marketing_manager, etc.) cannot approve/reject (HTTP 403)
+14. Human Review: Non-reviewers (rep, etc.) cannot approve/reject (HTTP 403)
 15. Human Review: Rejection requires non-empty reason
 16. Human Review: Rejection transitions status to 'rejected' & logs reviewer
 17. Human Review: Manual corrections update header & line items with audit trail
@@ -136,7 +136,6 @@ class TestPhase2KOCR(unittest.TestCase):
         cls.bum = _create_user(cls.db, f"bum_ocr_{cls.uid}@navigen.com", "business_unit_manager", f"BUM OCR {cls.uid}")
         cls.flm = _create_user(cls.db, f"flm_ocr_{cls.uid}@navigen.com", "first_line_manager", f"FLM OCR {cls.uid}")
         cls.rep = _create_user(cls.db, f"rep_ocr_{cls.uid}@navigen.com", "rep", f"Rep OCR {cls.uid}", manager_id=cls.flm.id)
-        cls.mkt = _create_user(cls.db, f"mkt_ocr_{cls.uid}@navigen.com", "marketing_manager", f"Mkt OCR {cls.uid}")
 
         # 2. Distributor & Warehouse
         cls.dist = Distributor(
@@ -201,7 +200,6 @@ class TestPhase2KOCR(unittest.TestCase):
         # 5. Clients
         cls.admin_client = _make_client(cls.admin.email)
         cls.rep_client = _make_client(cls.rep.email)
-        cls.mkt_client = _make_client(cls.mkt.email)
 
     @classmethod
     def tearDownClass(cls):
@@ -490,7 +488,7 @@ class TestPhase2KOCR(unittest.TestCase):
                 db=self.db,
                 document_id=doc.id,
                 action="approve",
-                reviewer=self.mkt,  # Marketing Manager has no review rights
+                reviewer=self.rep,  # Rep has no review rights
             )
         self.assertEqual(cm.exception.status_code, 403)
 
@@ -712,9 +710,7 @@ class TestPhase2KOCR(unittest.TestCase):
         r_rep = self.rep_client.get("/api/v1/ocr/documents")
         self.assertEqual(r_rep.status_code, 200)
 
-        # Marketing manager is forbidden (403) from accessing invoice documents
-        r_mkt = self.mkt_client.get("/api/v1/ocr/documents")
-        self.assertEqual(r_mkt.status_code, 403)
+        # Rep only sees own submitted documents; no marketing_manager role exists
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ import { StandardModal } from '@/ui/design-system/components/Modal'
 import { useT } from '@/lib/i18n'
 import { formatCurrency } from '@/lib/format'
 import { cashInApi } from '@/lib/cash-in/cash-in-service'
+import { createSubmissionKey } from '@/lib/feedback/mutation-feedback'
 import type { CashReceiptRecord } from '@/lib/cash-in/cash-in-service'
 import { invoiceApi } from '@/lib/invoices/invoice-service'
 import type { InvoiceRecord } from '@/lib/invoices/invoice-service'
@@ -56,10 +57,12 @@ export function RecordCollectionDrawer({
 
   const [submitting, setSubmitting] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
+  const [idempotencyKey, setIdempotencyKey] = useState<string>(() => createSubmissionKey())
 
   // Reset on open
   useEffect(() => {
     if (isOpen) {
+      setIdempotencyKey(createSubmissionKey())
       setDistributorId(preselectedDistributorId || '')
       setReceiptDate(new Date().toISOString().split('T')[0])
       setAmountReceived('')
@@ -209,7 +212,7 @@ export function RecordCollectionDrawer({
         amount: targetAmount.toFixed(2),
         allocations: allocationList,
         notes: notes.trim() || undefined,
-        idempotency_key: `${distributorId}-${receiptDate}-${Date.now()}`,
+        idempotency_key: idempotencyKey,
       })
       onReceiptCreated(receipt)
       onClose()

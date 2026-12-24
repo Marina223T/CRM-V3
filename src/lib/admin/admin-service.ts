@@ -472,6 +472,7 @@ export interface AdminDashboardPacingTrendPoint {
 
 export interface AdminDashboardRecentActivity {
   id: string
+  entity_id?: string | null
   activity_type: string
   title: string
   title_ar: string
@@ -492,10 +493,12 @@ export interface AdminDashboardData {
   sell_out: AdminDashboardSellOutKPI
   cash_collection: AdminDashboardCashCollectionKPI
   enterprise_quota: {
-    target_amount_egp: number
-    achievement_pct: number
+    target_amount_egp: number | null
+    achieved_amount_egp?: number
+    achievement_pct: number | null
+    target_configured?: boolean
     active_reps_count: number
-    is_on_track: boolean
+    is_on_track: boolean | null
   }
   doctor_frequency: AdminDashboardDoctorFrequency
   product_performance: AdminDashboardProductPerformance[]

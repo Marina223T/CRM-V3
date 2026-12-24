@@ -11,8 +11,7 @@ class RolePermissionConfig(Base):
     """
     Centralized role-level permission configuration controlled by Admin.
     `role_key` may be:
-      - "manager_shared": shared settings applied to both first_line_manager and business_unit_manager
-      - "admin", "business_unit_manager", "first_line_manager", "marketing_manager", "rep"
+      - "admin", "business_unit_manager", "rep"
     """
 
     __tablename__ = "role_permission_configs"

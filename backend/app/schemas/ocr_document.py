@@ -9,7 +9,7 @@ from datetime import date, datetime
 from decimal import Decimal
 import re
 from typing import Any, Dict, List, Optional
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class InvoiceDocumentLineResponse(BaseModel):
@@ -64,6 +64,39 @@ class InvoiceDocumentLineUpdate(BaseModel):
     tax_amount: Optional[Decimal] = None
     line_total: Optional[Decimal] = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def _validate_discount_type_consistency(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        dtype = data.get("discount_type")
+        if dtype is not None:
+            if isinstance(dtype, str):
+                dtype_norm = dtype.strip().lower()
+                if dtype_norm == "":
+                    dtype = None
+                elif dtype_norm not in ("percentage", "fixed", "none"):
+                    raise ValueError(
+                        f"Invalid discount_type '{dtype}'. Must be 'percentage', 'fixed', or 'none'."
+                    )
+                else:
+                    dtype = dtype_norm
+                data["discount_type"] = dtype
+            else:
+                raise ValueError("discount_type must be a string ('percentage', 'fixed', or 'none').")
+
+        for key in ("discount_value", "discount"):
+            raw = data.get(key)
+            if isinstance(raw, str) and "%" in raw:
+                if dtype == "fixed":
+                    raise ValueError(
+                        "Percentage string cannot be saved as a fixed EGP monetary discount."
+                    )
+                if dtype is None:
+                    data["discount_type"] = "percentage"
+                    dtype = "percentage"
+        return data
+
     @field_validator("discount", "discount_value", mode="before")
     @classmethod
     def _sanitize_discount_input(cls, v: Any) -> Optional[Decimal]:
@@ -82,8 +115,18 @@ class InvoiceDocumentLineUpdate(BaseModel):
                 cleaned = "".join(parts[:-1]) + "." + parts[-1]
             if not cleaned or cleaned == ".":
                 return None
-            return Decimal(cleaned)
+            d = Decimal(cleaned)
+            if d < Decimal("0"):
+                raise ValueError("Discount cannot be negative.")
+            return d
         return v
+
+    @model_validator(mode="after")
+    def _validate_discount_range(self) -> "InvoiceDocumentLineUpdate":
+        if self.discount_type == "percentage" and self.discount_value is not None:
+            if self.discount_value > Decimal("100"):
+                raise ValueError("Percentage discount cannot exceed 100%.")
+        return self
 
 
 class InvoiceDocumentReviewLogResponse(BaseModel):

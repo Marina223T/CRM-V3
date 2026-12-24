@@ -66,12 +66,14 @@ export function recalculateOcrTotalsFromLines(
     subCents += lineSub
 
     let lineDisc = 0
-    if (ln.discount != null) {
-      lineDisc = toCents(ln.discount)
-    } else if (ln.discount_type === 'percentage' && ln.discount_value != null) {
+    if (ln.discount_type === 'percentage' && ln.discount_value != null) {
       lineDisc = Math.round((lineSub * Number(ln.discount_value)) / 100)
     } else if (ln.discount_type === 'fixed' && ln.discount_value != null) {
       lineDisc = toCents(ln.discount_value)
+    } else if (ln.discount_type === 'none') {
+      lineDisc = 0
+    } else if (ln.discount != null) {
+      lineDisc = toCents(ln.discount)
     }
     discCents += lineDisc
 
@@ -288,13 +290,15 @@ export function getLineItemValidationErrors(
       return
     }
     const grossCents = Math.round(Number(q) * toCents(p))
-    let discCents = it.discount != null ? toCents(it.discount) : 0
+    let discCents = 0
     if (it.discountType === 'percentage' && it.discountValue != null) {
       discCents = Math.round((grossCents * Math.max(0, Number(it.discountValue))) / 100)
     } else if (it.discountType === 'fixed' && it.discountValue != null) {
       discCents = toCents(it.discountValue)
     } else if (it.discountType === 'none') {
       discCents = 0
+    } else if (it.discount != null) {
+      discCents = toCents(it.discount)
     }
     const taxCents = it.tax != null ? toCents(it.tax) : 0
     const expectedCents = Math.max(0, grossCents - discCents + taxCents)
@@ -508,5 +512,201 @@ export function getOcrActionsDisplay(
   return {
     canDelete: true,
     label: lang === 'ar' ? 'حذف' : 'Delete',
+  }
+}
+
+export interface GroupedApprovalBlockerSection {
+  category: 'customer_account' | 'inventory_availability' | 'financial_reconciliation' | 'document_extraction'
+  label: string
+  items: Array<{
+    code: string
+    requirement: string
+    field: string
+    line_number?: number | null
+    reason: string
+    resolution: string
+    product_name?: string
+    required_qty?: number
+    available_qty?: number | null
+    eligible_batches_count?: number
+  }>
+}
+
+const CATEGORY_ORDER: Array<GroupedApprovalBlockerSection['category']> = [
+  'customer_account',
+  'inventory_availability',
+  'financial_reconciliation',
+  'document_extraction',
+]
+
+export function inferBlockerCategory(code: string, explicit?: string): GroupedApprovalBlockerSection['category'] {
+  if (
+    explicit === 'customer_account' ||
+    explicit === 'inventory_availability' ||
+    explicit === 'financial_reconciliation' ||
+    explicit === 'document_extraction'
+  ) {
+    return explicit
+  }
+  if (code.includes('customer') || code.includes('counterparty') || code.includes('hco') || code.includes('employee')) {
+    return 'customer_account'
+  }
+  if (code.includes('stock') || code.includes('batch') || code.includes('warehouse') || code.includes('product')) {
+    return 'inventory_availability'
+  }
+  if (
+    code.includes('total') ||
+    code.includes('subtotal') ||
+    code.includes('discount') ||
+    code.includes('line_total')
+  ) {
+    return 'financial_reconciliation'
+  }
+  return 'document_extraction'
+}
+
+export function groupApprovalBlockersByCategory(
+  blockers: Array<{
+    code: string
+    category?: string
+    requirement: string
+    field: string
+    line_number?: number | null
+    reason: string
+    resolution: string
+    product_name?: string
+    required_qty?: number
+    available_qty?: number | null
+    eligible_batches_count?: number
+  }>,
+  lang: 'en' | 'ar' = 'en'
+): GroupedApprovalBlockerSection[] {
+  const labels: Record<GroupedApprovalBlockerSection['category'], string> = {
+    customer_account: lang === 'ar' ? 'العميل / الحساب' : 'Customer / Account',
+    inventory_availability: lang === 'ar' ? 'توفر المخزون والتشغيلات' : 'Inventory Availability',
+    financial_reconciliation: lang === 'ar' ? 'المطابقة المالية' : 'Financial Reconciliation',
+    document_extraction: lang === 'ar' ? 'استخراج والتحقق من المستند' : 'Document Extraction / Validation',
+  }
+  const buckets: Record<GroupedApprovalBlockerSection['category'], GroupedApprovalBlockerSection['items']> = {
+    customer_account: [],
+    inventory_availability: [],
+    financial_reconciliation: [],
+    document_extraction: [],
+  }
+  for (const b of blockers || []) {
+    const cat = inferBlockerCategory(b.code, b.category)
+    buckets[cat].push(b)
+  }
+  return CATEGORY_ORDER.filter((cat) => buckets[cat].length > 0).map((cat) => ({
+    category: cat,
+    label: labels[cat],
+    items: buckets[cat],
+  }))
+}
+
+export function deduplicateReviewNotes(params: {
+  validationErrors: string[]
+  validationWarnings: string[]
+  structuredBlockers: Array<{ code: string; reason: string }>
+  structuredWarnings: Array<{ code: string; reason: string }>
+}): { errors: string[]; warnings: string[] } {
+  const hasStructuredFinancial = params.structuredBlockers.some(
+    (b) =>
+      b.code === 'line_total_mismatch' ||
+      b.code === 'subtotal_mismatch' ||
+      b.code === 'grand_total_mismatch' ||
+      b.code === 'ambiguous_discount_type' ||
+      b.code === 'invalid_discount'
+  )
+  const hasStructuredCustomer = params.structuredBlockers.some((b) => b.code === 'unresolved_customer')
+  const hasStructuredEmployeeWarn = params.structuredWarnings.some((w) => w.code === 'optional_employee_unmatched')
+  const hasStructuredLowConfWarn = params.structuredWarnings.some((w) => w.code === 'low_ocr_confidence')
+
+  const errors = (params.validationErrors || []).filter((msg) => {
+    const low = msg.toLowerCase()
+    if (hasStructuredFinancial && (/^line\s+\d+\s*:/.test(low) || low.includes('line_total') || low.includes('qty*price'))) {
+      return false
+    }
+    return !params.structuredBlockers.some((b) => b.reason === msg)
+  })
+
+  const warnings = (params.validationWarnings || []).filter((msg) => {
+    const low = msg.toLowerCase()
+    if (
+      hasStructuredFinancial &&
+      (low.includes('extracted total') ||
+        low.includes('subtotal discrepancy') ||
+        low.includes('net lines discrepancy') ||
+        low.includes('total reconciliation discrepancy') ||
+        low.includes('!= sum of line subtotals'))
+    ) {
+      return false
+    }
+    if (hasStructuredCustomer && low.includes('customer / account was not confidently matched')) {
+      return false
+    }
+    if (hasStructuredEmployeeWarn && low.includes('optional employee/contact')) {
+      return false
+    }
+    if (hasStructuredLowConfWarn && low.includes('low ocr confidence')) {
+      return false
+    }
+    return true
+  })
+
+  return { errors, warnings }
+}
+
+export function computeLinePreviewCalculation(line: {
+  quantity: number | null | undefined
+  unit_price: number | null | undefined
+  discount?: number | null | undefined
+  discount_value?: number | null | undefined
+  discount_type?: string | null | undefined
+  tax_amount?: number | null | undefined
+  line_total?: number | null | undefined
+}): {
+  gross: number | null
+  discountAmount: number | null
+  expectedNet: number | null
+  expectedTotal: number | null
+  difference: number | null
+} {
+  const q = line.quantity != null && Number.isFinite(Number(line.quantity)) ? Number(line.quantity) : null
+  const p = line.unit_price != null && Number.isFinite(Number(line.unit_price)) ? Number(line.unit_price) : null
+  if (q === null || p === null) {
+    return { gross: null, discountAmount: null, expectedNet: null, expectedTotal: null, difference: null }
+  }
+  const grossCents = Math.round(q * toCents(p))
+  let discCents: number | null = 0
+  const dv = line.discount_value != null ? Number(line.discount_value) : null
+  if (line.discount_type === 'percentage') {
+    discCents = dv != null ? Math.round((grossCents * Math.max(0, dv)) / 100) : 0
+  } else if (line.discount_type === 'fixed') {
+    discCents = dv != null ? toCents(dv) : 0
+  } else if (line.discount_type === 'none') {
+    discCents = 0
+  } else if ((dv != null && dv > 0) || (line.discount != null && Number(line.discount) > 0)) {
+    discCents = null
+  }
+  if (discCents === null) {
+    return {
+      gross: fromCents(grossCents),
+      discountAmount: null,
+      expectedNet: null,
+      expectedTotal: null,
+      difference: null,
+    }
+  }
+  const netCents = grossCents - discCents
+  const taxCents = line.tax_amount != null ? toCents(line.tax_amount) : 0
+  const expTotCents = netCents + taxCents
+  const diffCents = line.line_total != null ? toCents(line.line_total) - expTotCents : null
+  return {
+    gross: fromCents(grossCents),
+    discountAmount: fromCents(discCents),
+    expectedNet: fromCents(netCents),
+    expectedTotal: fromCents(expTotCents),
+    difference: diffCents !== null ? fromCents(diffCents) : null,
   }
 }

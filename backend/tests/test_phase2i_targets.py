@@ -123,7 +123,6 @@ class TestPhase2ITargets(unittest.TestCase):
         cls.rep = _create_user(cls.db, f"rep_tgt_{cls.uid}@navigen.com", "rep", f"Rep Tgt {cls.uid}", manager_id=cls.flm.id, business_unit="Pharma")
         cls.rep2 = _create_user(cls.db, f"rep2_tgt_{cls.uid}@navigen.com", "rep", f"Rep2 Tgt {cls.uid}", business_unit="Pharma")
         cls.bum = _create_user(cls.db, f"bum_tgt_{cls.uid}@navigen.com", "business_unit_manager", f"BUM Tgt {cls.uid}", business_unit="Pharma")
-        cls.mkt = _create_user(cls.db, f"mkt_tgt_{cls.uid}@navigen.com", "marketing_manager", f"Mkt Tgt {cls.uid}")
 
         # Warehouse + product + batch
         cls.wh = Warehouse(
@@ -329,7 +328,6 @@ class TestPhase2ITargets(unittest.TestCase):
         cls.flm_client = _make_client(f"flm_tgt_{cls.uid}@navigen.com")
         cls.rep_client = _make_client(f"rep_tgt_{cls.uid}@navigen.com")
         cls.bum_client = _make_client(f"bum_tgt_{cls.uid}@navigen.com")
-        cls.mkt_client = _make_client(f"mkt_tgt_{cls.uid}@navigen.com")
 
         # Track created target IDs
         cls.created_target_ids = []
@@ -559,12 +557,6 @@ class TestPhase2ITargets(unittest.TestCase):
         data = r.json()
         self.assertIsInstance(data["items"], list)
 
-    def test_21_marketing_manager_forbidden(self):
-        r = self.mkt_client.get("/api/v1/targets")
-        self.assertEqual(r.status_code, 200)
-        data = r.json()
-        self.assertEqual(data["items"], [])
-
     # ── Tests 22–25: CRUD operations ─────────────────────────────────────────
 
     def test_22_target_update_logs_audit(self):
@@ -684,6 +676,79 @@ class TestPhase2ITargets(unittest.TestCase):
         self.assertIn(r.status_code, [200, 403])
         r = self.admin_client.get("/api/v1/sell-in/orders")
         self.assertIn(r.status_code, [200, 403])
+
+    def test_30_patch_target_with_dates_and_product_persists_audit_log_and_enforces_auth(self):
+        """PATCH with period_start/period_end/target_value succeeds (200), writes JSON-safe audit log, and enforces 403/404/422."""
+        from datetime import date
+        from app.models.target import TargetAuditLog
+
+        yr = date.today().year
+        created = self._create_target({
+            "name": "Patchable Company Target",
+            "target_type": "sales_value",
+            "scope_type": "company",
+            "period_type": "monthly",
+            "period_start": f"{yr}-12-01T00:00:00.000Z",
+            "period_end": f"{yr}-12-31T23:59:59.000Z",
+            "target_value": 40000,
+        })
+        tid = created["id"]
+
+        # Valid PATCH with ISO datetimes (as TargetFormModal sends)
+        patch_res = self.admin_client.patch(
+            f"/api/v1/targets/{tid}",
+            json={
+                "name": "Patched Company Target",
+                "scope_type": "company",
+                "period_type": "monthly",
+                "period_start": f"{yr}-12-01T00:00:00.000Z",
+                "period_end": f"{yr}-12-30T23:59:59.000Z",
+                "target_value": 55000,
+                "status": "active",
+            },
+        )
+        self.assertEqual(patch_res.status_code, 200, patch_res.text)
+        body = patch_res.json()
+        self.assertEqual(body["id"], tid)
+        self.assertEqual(body["name"], "Patched Company Target")
+        self.assertEqual(float(body["target_value"]), 55000.0)
+
+        # Audit log recorded ISO string without serialization error
+        audit = (
+            self.db.query(TargetAuditLog)
+            .filter(TargetAuditLog.target_id == uuid.UUID(tid), TargetAuditLog.action == "updated")
+            .order_by(TargetAuditLog.created_at.desc())
+            .first()
+        )
+        self.assertIsNotNone(audit)
+        self.assertIsInstance(audit.new_value.get("period_start"), str)
+
+        # Invalid period_end <= period_start -> 422, no partial change
+        bad_res = self.admin_client.patch(
+            f"/api/v1/targets/{tid}",
+            json={
+                "period_start": f"{yr}-12-15T00:00:00.000Z",
+                "period_end": f"{yr}-12-01T00:00:00.000Z",
+                "target_value": 99999,
+            },
+        )
+        self.assertEqual(bad_res.status_code, 422)
+        check_res = self.admin_client.get(f"/api/v1/targets/{tid}")
+        self.assertEqual(float(check_res.json()["target_value"]), 55000.0)
+
+        # Missing target -> 404
+        miss_res = self.admin_client.patch(
+            f"/api/v1/targets/{uuid.uuid4()}",
+            json={"name": "Missing"},
+        )
+        self.assertEqual(miss_res.status_code, 404)
+
+        # Rep unauthorized -> 403
+        unauth_res = self.rep_client.patch(
+            f"/api/v1/targets/{tid}",
+            json={"name": "Rep Hack"},
+        )
+        self.assertEqual(unauth_res.status_code, 403)
 
 
 if __name__ == "__main__":

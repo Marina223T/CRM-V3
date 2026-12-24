@@ -271,7 +271,7 @@ export function canReviewVisitPlan(
   currentUserName?: string,
 ): boolean {
   if (role === 'admin') return true
-  const isManager = role === 'first_line_manager' || role === 'business_unit_manager'
+  const isManager = role === 'business_unit_manager'
   if (!isManager) return false
   if (currentUserId && planRepId) {
     return planRepId !== currentUserId

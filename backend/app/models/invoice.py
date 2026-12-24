@@ -48,6 +48,12 @@ class Invoice(Base):
         nullable=True,
         index=True,
     )
+    hco_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("hcos.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
     order_id = Column(
         UUID(as_uuid=True),
         ForeignKey("sell_in_orders.id", ondelete="RESTRICT"),
@@ -57,6 +63,7 @@ class Invoice(Base):
 
     # Canonical Header Fields
     order_number = Column(String(100), nullable=True, index=True)
+    supplier_invoice_number = Column(String(100), nullable=True, index=True)
     supplier_id = Column(String(64), nullable=False, default="NAVIGEN_PHARM", server_default="NAVIGEN_PHARM")
     supplier_name = Column(String(255), nullable=False, default="Navigen Pharm", server_default="Navigen Pharm")
     supply_date = Column(Date, nullable=True, index=True)
@@ -337,6 +344,12 @@ class CreditNote(Base):
         nullable=True,
         index=True,
     )
+    hco_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("hcos.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
 
     issue_date = Column(Date, nullable=False, default=lambda: datetime.now(timezone.utc).date())
     currency = Column(String(10), nullable=False, default="EGP", server_default="EGP")
@@ -381,17 +394,23 @@ class CreditNote(Base):
     # Relationships
     invoice = relationship("Invoice", back_populates="credit_notes")
     distributor = relationship("Distributor", foreign_keys=[distributor_id], lazy="selectin")
+    hco = relationship("HCO", foreign_keys=[hco_id], lazy="selectin")
     creator = relationship("User", foreign_keys=[created_by_id], lazy="selectin")
     approver = relationship("User", foreign_keys=[approved_by_id], lazy="selectin")
     lines = relationship("CreditNoteLine", back_populates="credit_note", cascade="all, delete-orphan", lazy="selectin")
 
     __table_args__ = (
+        CheckConstraint(
+            "(distributor_id IS NOT NULL AND hco_id IS NULL) OR (distributor_id IS NULL AND hco_id IS NOT NULL)",
+            name="chk_credit_note_counterparty",
+        ),
         CheckConstraint("status IN ('pending', 'approved', 'rejected', 'voided')", name="chk_credit_note_status"),
         CheckConstraint("subtotal >= 0", name="chk_credit_note_subtotal_nonneg"),
         CheckConstraint("tax_amount >= 0", name="chk_credit_note_tax_nonneg"),
         CheckConstraint("total_amount > 0", name="chk_credit_note_total_pos"),
         Index("ix_credit_notes_inv", "invoice_id"),
         Index("ix_credit_notes_dist", "distributor_id"),
+        Index("ix_credit_notes_hco", "hco_id"),
     )
 
 

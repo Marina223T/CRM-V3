@@ -1,9 +1,7 @@
 export type UserRole =
   | 'admin'
   | 'rep'
-  | 'first_line_manager'
   | 'business_unit_manager'
-  | 'marketing_manager'
 
 export type UserStatus = 'pending' | 'active' | 'rejected' | 'disabled'
 

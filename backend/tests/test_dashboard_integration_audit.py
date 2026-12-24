@@ -337,22 +337,6 @@ class TestDashboardIntegrationAudit(unittest.TestCase):
         self.assertEqual([r["name"] for r in bum_data["reps"]], ["Cardio Rep 1"])
         self.assertEqual([b["name"] for b in bum_data["bums"]], ["Cardio BUM"])
 
-        # Marketing manager -> 403 Forbidden
-        mm = User(
-            id=uuid.uuid4(),
-            email="mm_audit@navigen.com",
-            full_name="MM Audit",
-            password_hash=hash_password("Password123!"),
-            role="marketing_manager",
-            is_active=True,
-            is_email_verified=True,
-            approval_status="approved",
-        )
-        self.db.add(mm)
-        self.db.commit()
-        mm_cookies = self._login("mm_audit@navigen.com")
-        self.assertEqual(self.client.get("/api/v1/targets/scope-options", cookies=mm_cookies).status_code, 403)
-
     def test_total_targets_kpi_matches_authorized_scope_and_excludes_unrelated_or_archived(self):
         # Add an archived target for Rep 1 and a territory target outside Rep 1 / Cardio BUM scope
         t_archived = Target(

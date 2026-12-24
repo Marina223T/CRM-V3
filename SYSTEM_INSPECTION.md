@@ -130,7 +130,7 @@ flowchart TD
 
 ### 2.2 Detailed Step-by-Step Trace
 
-1. **Upload Endpoint:** `upload_invoice_document` (`backend/app/api/v1/ocr_documents.py:84-105`) checks role via `_check_ocr_access` (`:50-56`, blocks `marketing_manager`), reads bytes, and calls `DocumentIntakeService.save_uploaded_document`.
+1. **Upload Endpoint:** `upload_invoice_document` (`backend/app/api/v1/ocr_documents.py:84-105`) checks role via `_check_ocr_access`, reads bytes, and calls `DocumentIntakeService.save_uploaded_document`.
 2. **Validation & Duplicate Check:** `DocumentIntakeService.validate_file` (`backend/app/services/document_intake_service.py:70-120`) enforces non-empty, `MAX_FILE_SIZE_BYTES = 20 MB`, allowed extensions (`.pdf, .jpg, .jpeg, .png, .csv, .xlsx`), MIME normalization, magic-byte signatures, and filename sanitization. `save_uploaded_document` (`:140-185`) computes SHA-256 `file_hash` and raises HTTP `409 DUPLICATE_DOCUMENT` if already uploaded.
 3. **Storage & Job Creation:** Saves file to `backend/uploads/invoices/YYYYMMDD/<uuid>_<safe_name>` (`:188-197`), creates `InvoiceDocument` (`status="queued"` when `auto_process=True`), logs `"uploaded"`, commits, and queues `process_ocr_job_background` (`:230-231`). `process_ocr_job` (`:279-319`) guards against concurrent `"running"` jobs, sets `doc.status = "processing"`, and creates `OCRProcessingJob`.
 4. **Engine Routing Flag:** `document_intake_service.py:327` checks `settings.OCR_ENGINE == "invoice_ocr"` (currently `False`; `OCR_ENGINE='paddle'`). Otherwise calls `OCREngine.extract_document` (`:452`).

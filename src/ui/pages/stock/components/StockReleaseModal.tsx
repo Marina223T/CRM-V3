@@ -10,12 +10,14 @@ import {
   type WarehouseItem,
 } from '@/lib/inventory/inventory-service'
 import { productService, type ProductItem, type ProductPackagingItem } from '@/lib/products/product-service'
-import { emitDataChanged, showErrorToast } from '@/lib/feedback/mutation-feedback'
+import { createSubmissionKey, emitDataChanged, showErrorToast } from '@/lib/feedback/mutation-feedback'
 import {
   formatPackagingConversion,
   pluralizeUnit,
   validateStockReleaseDraft,
 } from './stock-release-helpers'
+
+export const UNBATCHED_BATCH_VALUE = '__UNBATCHED__'
 
 export type StockReleaseMode = 'warehouse_to_bum' | 'bum_to_rep'
 
@@ -62,6 +64,7 @@ export function StockReleaseModal({
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const [idempotencyKey, setIdempotencyKey] = useState<string>(() => createSubmissionKey())
 
   useEffect(() => {
     if (!isOpen) return
@@ -69,6 +72,7 @@ export function StockReleaseModal({
     void (async () => {
       await Promise.resolve()
       if (cancelled) return
+      setIdempotencyKey(createSubmissionKey())
       setLoading(true)
       setErrorMsg(null)
       try {
@@ -88,11 +92,17 @@ export function StockReleaseModal({
         )
         setTargets(filteredUsers)
         setTargetUserId(filteredUsers[0]?.id || '')
-        setProducts(prodRes.items || [])
-        setProductId((prodRes.items || [])[0]?.id || '')
+        const bumItems = bumBalRes.items || []
+        const prodItems = prodRes.items || []
+        setProducts(prodItems)
+        setProductId(
+          mode === 'bum_to_rep' && bumItems.length > 0
+            ? bumItems[0].product_id
+            : prodItems[0]?.id || '',
+        )
         setWarehouses(whRes.items || [])
         setWarehouseId((whRes.items || [])[0]?.id || '')
-        setBumBatches(bumBalRes.items || [])
+        setBumBatches(bumItems)
         setBatchId('')
         setPackagingId('')
       } catch (err) {
@@ -117,7 +127,15 @@ export function StockReleaseModal({
       try {
         const detail = await productService.fetchProduct(productId)
         if (cancelled) return
-        const pkgs = detail.packagings || []
+        let pkgs = detail.packagings || []
+        if (pkgs.length === 0) {
+          try {
+            pkgs = await productService.fetchPackagings(productId)
+          } catch {
+            pkgs = []
+          }
+        }
+        if (cancelled) return
         setPackagings(pkgs)
         const def = pkgs.find((p) => p.is_default) || pkgs[0]
         setPackagingId(def?.id || '')
@@ -139,6 +157,7 @@ export function StockReleaseModal({
     void (async () => {
       await Promise.resolve()
       if (cancelled) return
+      setWhBatches([])
       try {
         const res = await inventoryClient.listBalances({
           warehouseId,
@@ -147,12 +166,20 @@ export function StockReleaseModal({
         })
         if (cancelled) return
         const healthy = (res.items || []).filter(
-          (b) => Boolean(b.batch_id) && b.stock_status !== 'expired' && Number(b.available_quantity) > 0,
+          (b) => Number(b.available_quantity) > 0 && (!b.batch_id || b.stock_status !== 'expired'),
         )
         setWhBatches(healthy)
-        setBatchId((prev) => (prev && healthy.some((b) => b.batch_id === prev) ? prev : healthy[0]?.batch_id || ''))
-      } catch {
-        if (!cancelled) setWhBatches([])
+        setBatchId((prev) => {
+          const valid = prev && healthy.some((b) => (b.batch_id || UNBATCHED_BATCH_VALUE) === prev)
+          if (valid) return prev
+          const first = healthy[0]
+          return first ? (first.batch_id || UNBATCHED_BATCH_VALUE) : ''
+        })
+      } catch (err) {
+        if (!cancelled) {
+          setWhBatches([])
+          setErrorMsg(err instanceof Error ? err.message : 'Failed to load warehouse batches.')
+        }
       }
     })()
     return () => {
@@ -163,8 +190,9 @@ export function StockReleaseModal({
   const batchOptions = useMemo(() => {
     if (mode === 'warehouse_to_bum') {
       return whBatches.map((b) => ({
-        batch_id: b.batch_id || '',
-        batch_number: b.batch_number || 'Batch',
+        batch_id: b.batch_id || UNBATCHED_BATCH_VALUE,
+        isUnbatched: !b.batch_id,
+        batch_number: b.batch_number || 'Unbatched Stock',
         expiry_date: b.expiry_date || 'N/A',
         available_quantity: Number(b.available_quantity || 0),
         base_unit: b.base_unit || 'unit',
@@ -173,8 +201,9 @@ export function StockReleaseModal({
     return bumBatches
       .filter((b) => b.product_id === productId && Number(b.available_quantity) > 0)
       .map((b) => ({
-        batch_id: b.batch_id,
-        batch_number: b.batch_number || 'Batch',
+        batch_id: b.batch_id || UNBATCHED_BATCH_VALUE,
+        isUnbatched: !b.batch_id,
+        batch_number: b.batch_number || 'Unbatched Stock',
         expiry_date: b.expiry_date || 'N/A',
         available_quantity: Number(b.available_quantity || 0),
         base_unit: b.base_unit || 'unit',
@@ -224,33 +253,35 @@ export function StockReleaseModal({
 
     setSaving(true)
     setErrorMsg(null)
+    const submitBatchId = effectiveBatchId === UNBATCHED_BATCH_VALUE ? null : effectiveBatchId
     try {
       if (mode === 'warehouse_to_bum') {
         await inventoryClient.releaseToBum({
           bumId: targetUserId,
           sourceWarehouseId: warehouseId,
           productId,
-          batchId: effectiveBatchId,
+          batchId: submitBatchId,
           packagingId: packagingId || null,
           quantity: check.enteredQuantity,
           month: month.trim(),
           reason: reason.trim(),
           notes: notes.trim() || undefined,
-          idempotencyKey: `bum-rel-${targetUserId}-${warehouseId}-${productId}-${effectiveBatchId}-${Date.now()}`,
+          idempotencyKey,
         })
       } else {
         await inventoryClient.releaseBumToRep({
           repId: targetUserId,
           productId,
-          batchId: effectiveBatchId,
+          batchId: submitBatchId,
           packagingId: packagingId || null,
           quantity: check.enteredQuantity,
           month: month.trim(),
           reason: reason.trim(),
           notes: notes.trim() || undefined,
-          idempotencyKey: `bum-rep-rel-${targetUserId}-${productId}-${effectiveBatchId}-${Date.now()}`,
+          idempotencyKey,
         })
       }
+      setIdempotencyKey(createSubmissionKey())
       emitDataChanged('stock', 'warehouses', 'products', 'dashboard')
       const targetName = targets.find((u) => u.id === targetUserId)?.name || 'recipient'
       onSuccess(`Released ${check.enteredQuantity} ${pluralizeUnit(enteredUnit, check.enteredQuantity)} (${check.baseQuantity} ${pluralizeUnit(baseUnit, check.baseQuantity)}) to ${targetName}`)
@@ -365,11 +396,17 @@ export function StockReleaseModal({
             }}
           >
             {batchOptions.length === 0 ? (
-              <option value="">No healthy available batch</option>
+              <option value="">
+                {mode === 'warehouse_to_bum'
+                  ? `No healthy non-expired stock in ${warehouses.find((w) => w.id === warehouseId)?.name || 'selected warehouse'}`
+                  : 'No healthy non-expired stock in your BUM balance'}
+              </option>
             ) : (
               batchOptions.map((b) => (
                 <option key={b.batch_id} value={b.batch_id}>
-                  {b.batch_number} · Exp {b.expiry_date} · Avail {(b.available_quantity / conversionFactor)} {pluralizeUnit(enteredUnit, b.available_quantity / conversionFactor)}
+                  {b.isUnbatched
+                    ? `Unbatched Stock · Avail ${b.available_quantity / conversionFactor} ${pluralizeUnit(enteredUnit, b.available_quantity / conversionFactor)}`
+                    : `${b.batch_number} · Exp ${b.expiry_date} · Avail ${b.available_quantity / conversionFactor} ${pluralizeUnit(enteredUnit, b.available_quantity / conversionFactor)}`}
                 </option>
               ))
             )}
@@ -419,6 +456,9 @@ export function StockReleaseModal({
           </div>
           <span data-testid="release-conversion-preview" style={{ fontSize: '11px', color: 'var(--muted-text)' }}>
             {conversionPreview}
+            {Number.isFinite(enteredQtyNum) && enteredQtyNum > 0
+              ? ` · Deducts ${enteredQtyNum * conversionFactor} ${pluralizeUnit(baseUnit, enteredQtyNum * conversionFactor)} (1:${conversionFactor})`
+              : ` · Ratio 1:${conversionFactor}`}
           </span>
         </label>
 

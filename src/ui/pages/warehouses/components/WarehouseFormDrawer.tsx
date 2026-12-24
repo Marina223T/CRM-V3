@@ -48,6 +48,7 @@ export function WarehouseFormDrawer({
   const [temperatureType, setTemperatureType] = useState<'Ambient (15-25°C)' | 'Cold Chain (2-8°C)' | 'Dual Zone'>('Ambient (15-25°C)')
   const [capacityUnits, setCapacityUnits] = useState('10000')
   const [status, setStatus] = useState<'Active' | 'Near Capacity' | 'Maintenance' | 'Inactive'>('Active')
+  const [warehouseType, setWarehouseType] = useState<'internal' | 'external_distributor_hub'>('internal')
   const [address, setAddress] = useState('')
   const [addressAr, setAddressAr] = useState('')
   const [phone, setPhone] = useState('')
@@ -69,6 +70,7 @@ export function WarehouseFormDrawer({
         setTemperatureType(warehouse.temperatureType)
         setCapacityUnits(String(warehouse.capacityUnits))
         setStatus(warehouse.status)
+        setWarehouseType(warehouse.warehouseType === 'external_distributor_hub' ? 'external_distributor_hub' : 'internal')
         setAddress(warehouse.address)
         setAddressAr(warehouse.address_ar)
         setPhone(warehouse.phone)
@@ -83,6 +85,7 @@ export function WarehouseFormDrawer({
         setTemperatureType('Ambient (15-25°C)')
         setCapacityUnits('10000')
         setStatus('Active')
+        setWarehouseType('internal')
         setAddress('')
         setAddressAr('')
         setPhone('')
@@ -156,6 +159,7 @@ export function WarehouseFormDrawer({
       assignedRepName: repName,
       assignedRepName_ar: selectedRep ? selectedRep.name : undefined,
       status,
+      warehouseType,
       capacityUnits: parseInt(capacityUnits, 10) || 10000,
       temperatureType,
       address: address.trim() || 'Logistics Zone, Egypt',
@@ -235,6 +239,19 @@ export function WarehouseFormDrawer({
             </select>
           </label>
         </div>
+
+        {/* Warehouse Type */}
+        <label style={labelStyle}>
+          {lang === 'ar' ? 'نوع المستودع' : 'Warehouse Type'}
+          <select
+            value={warehouseType}
+            onChange={(e) => setWarehouseType(e.target.value as 'internal' | 'external_distributor_hub')}
+            style={inputStyle}
+          >
+            <option value="internal">{lang === 'ar' ? 'داخلي' : 'Internal Warehouse'}</option>
+            <option value="external_distributor_hub">{lang === 'ar' ? 'مركز توزيع خارجي' : 'External Distributor Hub'}</option>
+          </select>
+        </label>
 
         {/* Name EN & Name AR */}
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>

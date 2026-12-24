@@ -231,7 +231,6 @@ def test_credit_note_rbac_and_validation_safety():
         rep = _get_or_create_user(db, "rep")
         bum = _get_or_create_user(db, "business_unit_manager")
         flm = _get_or_create_user(db, "first_line_manager")
-        mm = _get_or_create_user(db, "marketing_manager")
 
         inv_issued, line_issued, _, _ = _seed_issued_invoice(db, bum, status="issued")
         inv_draft, line_draft, _, _ = _seed_issued_invoice(db, admin, status="draft")
@@ -265,7 +264,7 @@ def test_credit_note_rbac_and_validation_safety():
         assert bum_res.json()["status"] == "pending"
         bum_cn_id = bum_res.json()["id"]
 
-        for non_admin in (bum, flm, mm, rep):
+        for non_admin in (bum, flm, rep):
             auth_u = _auth(non_admin)
             app.dependency_overrides[get_current_user] = lambda u=auth_u: u
             non_admin_app = client.post(f"/api/v1/invoices/credit-notes/{bum_cn_id}/approve")

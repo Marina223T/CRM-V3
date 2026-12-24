@@ -16,7 +16,7 @@ import { Skeleton } from '@/ui/design-system/components/Skeleton'
 import { EmptyState } from '@/ui/design-system/components/EmptyState'
 import { ErrorState } from '@/ui/design-system/components/ErrorState'
 import { ReportHubGrid } from './components/ReportHubGrid'
-import { ReportFilters, type ReportFiltersState } from './components/ReportFilters'
+import { ReportFilters, getCurrentReportMonthLabel, type ReportFiltersState } from './components/ReportFilters'
 import { SalesPerformanceReport } from './components/SalesPerformanceReport'
 import { SellInVsSellOutReport } from './components/SellInVsSellOutReport'
 import { VisitCoverageReport } from './components/VisitCoverageReport'
@@ -67,12 +67,12 @@ export default function ReportsPage({
     }
   }, [initialReportId, role])
 
-  const [filters, setFilters] = useState<ReportFiltersState>({
-    month: 'October 2026',
+  const [filters, setFilters] = useState<ReportFiltersState>(() => ({
+    month: getCurrentReportMonthLabel(),
     regions: [],
     reps: role === 'rep' ? [currentUserName] : [],
     products: [],
-  })
+  }))
 
   // States for loading skeleton, empty state, and error handling
   const [isLoading, setIsLoading] = useState<boolean>(false)

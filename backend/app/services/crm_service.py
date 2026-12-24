@@ -58,25 +58,20 @@ def get_authorized_rep_ids(db: Session, user: User) -> Optional[set[uuid.UUID]]:
     - Business Unit Manager: Direct reps + FLM subordinate reps + self
     - First Line Manager: Direct subordinate reps + self
     - Medical Representative: Self only
-    - Marketing Manager: Empty set for commercial mutations
     """
     from app.services.org_scope import get_scoped_rep_ids
 
     scoped_reps = get_scoped_rep_ids(db, user, include_inactive=True)
     if scoped_reps is None:
         return None
-    if user.role in ("first_line_manager", "business_unit_manager"):
+    if user.role == "business_unit_manager":
         return scoped_reps | {user.id}
     return scoped_reps
 
 
 def check_commercial_write_access(user: User):
-    """Marketing managers and inactive users cannot perform commercial customer mutations."""
-    if user.role == "marketing_manager":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Marketing Managers are restricted from modifying commercial customer data.",
-        )
+    """Inactive users cannot perform commercial customer mutations."""
+    return None
 
 
 def enforce_record_ownership(db: Session, user: User, assigned_rep_id: Optional[uuid.UUID], operation: str = "modify"):
@@ -179,7 +174,7 @@ def _validate_primary_manager(db: Session, manager_id: Optional[uuid.UUID]) -> O
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Selected manager was not found.")
     if not mgr.is_active:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Primary territory manager must be active.")
-    if mgr.role not in ("business_unit_manager", "first_line_manager"):
+    if mgr.role != "business_unit_manager":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Primary territory manager must have role Business Unit Manager (BUM) or First Line Manager (FLM).",
@@ -270,7 +265,7 @@ def get_authorized_territory_ids(db: Session, user: User) -> Optional[set[uuid.U
         )
         return _collect_descendants(direct_ids)
 
-    if user.role in ("business_unit_manager", "first_line_manager"):
+    if user.role == "business_unit_manager":
         authorized: set[uuid.UUID] = set()
         for t in all_terrs:
             eff_mgr_id, _ = resolve_effective_territory_manager(db, t.id, by_id)
@@ -938,7 +933,7 @@ def update_hco(db: Session, hco_id: uuid.UUID, payload: HCOUpdate, user: User) -
         hco.phone = payload.phone.strip() if payload.phone else None
     if payload.email is not None:
         hco.email = payload.email.strip().lower() if payload.email else None
-    if payload.assigned_rep_id is not None and user.role in ["admin", "first_line_manager", "business_unit_manager"]:
+    if payload.assigned_rep_id is not None and user.role in ["admin", "business_unit_manager"]:
         hco.assigned_rep_id = payload.assigned_rep_id
     if payload.notes is not None:
         hco.notes = payload.notes.strip() if payload.notes else None

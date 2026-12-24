@@ -26,6 +26,7 @@ from app.models.sell_in import (
     SellInOrder,
     SellInOrderLine,
 )
+from app.models.hco import HCO
 from app.models.sell_out import Distributor
 from app.models.user import User
 from app.services.org_scope import has_effective_permission
@@ -55,21 +56,16 @@ def generate_draft_invoice_ref() -> str:
 
 def _next_invoice_number(db: Session, year: Optional[int] = None) -> str:
     """
-    Atomically allocate the next sequential official invoice number (INV-YYYY-NNNNNN)
-    using the database invoice_number_sequences counter row for the target year.
+    Atomically allocate the next global sequential official invoice number
+    ('01', '02', ..., '10', ..., '100', ...) using PostgreSQL sequence
+    `official_invoice_number_seq`. Shared globally across all roles, users,
+    business units, warehouses, and customers.
     """
-    yr = year or datetime.now(timezone.utc).year
-    stmt = text(
-        """
-        INSERT INTO invoice_number_sequences (year, last_value)
-        VALUES (:yr, 1)
-        ON CONFLICT (year) DO UPDATE
-        SET last_value = invoice_number_sequences.last_value + 1
-        RETURNING last_value
-        """
-    )
-    seq_val = db.execute(stmt, {"yr": yr}).scalar_one()
-    return f"INV-{yr}-{seq_val:06d}"
+    while True:
+        seq_val = db.execute(text("SELECT nextval('official_invoice_number_seq')")).scalar_one()
+        candidate = f"{int(seq_val):02d}"
+        if not db.query(Invoice.id).filter(Invoice.invoice_number == candidate).first():
+            return candidate
 
 
 def _next_credit_note_number(db: Session) -> str:
@@ -95,15 +91,12 @@ def _accessible_rep_ids(db: Session, current_user: User) -> Optional[List[uuid.U
     if current_user.role == "rep":
         return [current_user.id]
 
-    if current_user.role == "marketing_manager":
-        return []
-
     from app.services.org_scope import get_scoped_rep_ids
 
     scoped = get_scoped_rep_ids(db, current_user, include_inactive=True)
     if scoped is None:
         return None
-    if current_user.role in ("business_unit_manager", "first_line_manager"):
+    if current_user.role == "business_unit_manager":
         return list(scoped | {current_user.id})
 
     reps_q = db.query(User.id).filter(User.role == "rep", User.is_active.is_(True))
@@ -161,6 +154,7 @@ class InvoiceService:
         return {
             "id": inv.id,
             "invoice_number": inv.invoice_number,
+            "supplier_invoice_number": inv.supplier_invoice_number,
             "order_number": inv.order_number,
             "supplier_id": inv.supplier_id or "NAVIGEN_PHARM",
             "supplier_name": inv.supplier_name or "Navigen Pharm",
@@ -235,13 +229,35 @@ class InvoiceService:
                 "created_at": line.created_at,
             })
 
+        resolved_hco_id = cn.hco_id or (cn.invoice.hco_id if cn.invoice else None)
+        resolved_hco_name = (
+            cn.hco.name
+            if cn.hco
+            else (cn.invoice.hco.name if cn.invoice and cn.invoice.hco else None)
+        )
+        resolved_dist_name = cn.distributor.name if cn.distributor else None
+        resolved_customer_type = (
+            "distributor"
+            if (cn.distributor_id or (cn.invoice and cn.invoice.distributor_id))
+            else ("hco" if resolved_hco_id else None)
+        )
+        resolved_customer_name = (
+            resolved_dist_name
+            or resolved_hco_name
+            or (cn.invoice.customer_name if cn.invoice else None)
+        )
+
         return {
             "id": cn.id,
             "credit_note_number": cn.credit_note_number,
             "invoice_id": cn.invoice_id,
             "invoice_number": cn.invoice.invoice_number if cn.invoice else None,
             "distributor_id": cn.distributor_id,
-            "distributor_name": cn.distributor.name if cn.distributor else None,
+            "distributor_name": resolved_dist_name,
+            "hco_id": resolved_hco_id,
+            "hco_name": resolved_hco_name,
+            "customer_name": resolved_customer_name,
+            "customer_type": resolved_customer_type,
             "issue_date": cn.issue_date,
             "currency": cn.currency,
             "status": cn.status,
@@ -393,19 +409,24 @@ class InvoiceService:
             )
             explicit_wh_id = wh.id
 
-        draft_ref = generate_draft_invoice_ref()
         invoice = Invoice(
-            invoice_number=draft_ref,
+            invoice_number=generate_draft_invoice_ref(),
             order_number=getattr(payload, "order_number", None),
             supplier_id="NAVIGEN_PHARM",
             supplier_name="Navigen Pharm",
             supply_date=issue_date,
             employee_id=order.rep_id,
             employee_name=order.rep.full_name if order.rep else None,
-            customer_name=order.distributor.name if order.distributor else None,
+            customer_name=(
+                order.distributor.name
+                if order.distributor
+                else (order.hco.name if getattr(order, "hco", None) else None)
+            ),
             distributor_id=order.distributor_id,
+            hco_id=getattr(order, "hco_id", None),
+            distributor_warehouse_id=order.distributor_warehouse_id,
             order_id=order.id,
-            source_warehouse_id=explicit_wh_id,
+            source_warehouse_id=explicit_wh_id or getattr(order, "source_warehouse_id", None),
             issue_date=issue_date,
             due_date=due_date,
             currency="EGP",
@@ -617,7 +638,27 @@ class InvoiceService:
         inv.supplier_id = "NAVIGEN_PHARM"
         inv.supplier_name = "Navigen Pharm"
 
+        if getattr(payload, "invoice_number", None) is not None:
+            new_no = payload.invoice_number.strip()
+            if not new_no:
+                raise HTTPException(status_code=400, detail="Invoice number cannot be empty.")
+            if not new_no.startswith("DRAFT-"):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Draft invoices must retain a DRAFT- reference until official issuance.",
+                )
+            if new_no != inv.invoice_number:
+                dup_no = (
+                    db.query(Invoice)
+                    .filter(Invoice.invoice_number == new_no, Invoice.id != inv.id)
+                    .first()
+                )
+                if dup_no:
+                    raise HTTPException(status_code=409, detail=f"Invoice number '{new_no}' already exists.")
+                inv.invoice_number = new_no
+
         for field_name in (
+            "supplier_invoice_number",
             "issue_date",
             "supply_date",
             "order_number",
@@ -876,9 +917,8 @@ class InvoiceService:
                 )
 
         now = datetime.now(timezone.utc)
-        if not inv.invoice_number or inv.invoice_number.startswith("DRAFT-") or inv.invoice_number.startswith("INV-OCR-"):
-            issue_yr = inv.issue_date.year if inv.issue_date else now.year
-            inv.invoice_number = _next_invoice_number(db, year=issue_yr)
+        # Always allocate the official sequential invoice number from official_invoice_number_seq upon issuance
+        inv.invoice_number = _next_invoice_number(db)
         inv.status = "issued"
         inv.issued_by_id = current_user.id
         inv.issued_at = now
@@ -924,7 +964,7 @@ class InvoiceService:
         Preserves immutable AuditLog history.
         """
         if (
-            current_user.role not in ("admin", "business_unit_manager", "first_line_manager")
+            current_user.role not in ("admin", "business_unit_manager")
             and not has_effective_permission(db, current_user, "can_delete_data")
         ):
             raise HTTPException(
@@ -1279,8 +1319,6 @@ class InvoiceService:
         """
         if current_user.role == "rep":
             raise HTTPException(status_code=403, detail="Medical Representatives cannot issue credit notes.")
-        if current_user.role == "marketing_manager":
-            raise HTTPException(status_code=403, detail="Marketing Managers cannot issue credit notes.")
 
         if payload.idempotency_key:
             dup = db.query(CreditNote).filter(CreditNote.idempotency_key == payload.idempotency_key).first()
@@ -1412,11 +1450,59 @@ class InvoiceService:
         # Authoritatively validate creditable amount against remaining receivable
         FinancialReconciliationService.validate_creditable_amount(db, inv, cn_total)
 
+        if inv.distributor_id is not None and inv.hco_id is not None:
+            raise HTTPException(
+                status_code=400,
+                detail="Originating invoice has conflicting distributor and HCO associations.",
+            )
+
+        resolved_distributor_id = inv.distributor_id
+        resolved_hco_id = inv.hco_id
+        if resolved_distributor_id is None and resolved_hco_id is None and inv.distributor_warehouse_id is not None:
+            from app.models.sell_out import DistributorWarehouse
+            dw = db.query(DistributorWarehouse).filter(DistributorWarehouse.id == inv.distributor_warehouse_id).first()
+            if dw:
+                resolved_distributor_id = dw.distributor_id
+        if resolved_distributor_id is None and resolved_hco_id is None:
+            from app.models.returns import ReturnRequest
+            ret_row = (
+                db.query(ReturnRequest)
+                .filter(
+                    ReturnRequest.invoice_id == inv.id,
+                    or_(ReturnRequest.distributor_id.isnot(None), ReturnRequest.hco_id.isnot(None)),
+                )
+                .first()
+            )
+            if ret_row:
+                resolved_distributor_id = ret_row.distributor_id
+                resolved_hco_id = ret_row.hco_id
+
+        if resolved_distributor_id is not None:
+            dist_exists = db.query(Distributor.id).filter(Distributor.id == resolved_distributor_id).first()
+            if not dist_exists:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Cannot issue credit note: associated distributor account not found.",
+                )
+        elif resolved_hco_id is not None:
+            hco_exists = db.query(HCO.id).filter(HCO.id == resolved_hco_id).first()
+            if not hco_exists:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Cannot issue credit note: associated HCO / Pharmacy account not found.",
+                )
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot issue credit note: originating invoice has no associated distributor or HCO customer.",
+            )
+
         cn = CreditNote(
             id=cn_id,
             credit_note_number=_next_credit_note_number(db),
             invoice_id=inv.id,
-            distributor_id=inv.distributor_id,
+            distributor_id=resolved_distributor_id,
+            hco_id=resolved_hco_id,
             issue_date=issue_date,
             currency="EGP",
             status="pending",
@@ -1683,6 +1769,7 @@ class InvoiceService:
         current_user: User,
         invoice_id: Optional[uuid.UUID] = None,
         distributor_id: Optional[uuid.UUID] = None,
+        hco_id: Optional[uuid.UUID] = None,
         status: Optional[str] = None,
         start_date: Optional[date] = None,
         end_date: Optional[date] = None,
@@ -1690,13 +1777,11 @@ class InvoiceService:
         page: int = 1,
         page_size: int = 50,
     ) -> Tuple[List[Dict[str, Any]], int]:
-        if current_user.role == "marketing_manager":
-            raise HTTPException(status_code=403, detail="Marketing Managers cannot access credit notes.")
-
         query = db.query(CreditNote).options(
             selectinload(CreditNote.lines).selectinload(CreditNoteLine.product),
-            selectinload(CreditNote.invoice),
+            selectinload(CreditNote.invoice).selectinload(Invoice.hco),
             selectinload(CreditNote.distributor),
+            selectinload(CreditNote.hco),
             selectinload(CreditNote.creator),
             selectinload(CreditNote.approver),
         )
@@ -1722,6 +1807,8 @@ class InvoiceService:
             query = query.filter(CreditNote.invoice_id == invoice_id)
         if distributor_id:
             query = query.filter(CreditNote.distributor_id == distributor_id)
+        if hco_id:
+            query = query.filter(CreditNote.hco_id == hco_id)
         if status:
             query = query.filter(CreditNote.status == status)
         if start_date:
@@ -1738,6 +1825,7 @@ class InvoiceService:
                     CreditNote.invoice.has(func.lower(Invoice.invoice_number).like(s)),
                     CreditNote.invoice.has(func.lower(func.coalesce(Invoice.customer_name, "")).like(s)),
                     CreditNote.distributor.has(func.lower(Distributor.name).like(s)),
+                    CreditNote.hco.has(func.lower(HCO.name).like(s)),
                 )
             )
 
@@ -1757,7 +1845,9 @@ class InvoiceService:
             .options(
                 selectinload(CreditNote.lines).selectinload(CreditNoteLine.product),
                 selectinload(CreditNote.invoice).selectinload(Invoice.order),
+                selectinload(CreditNote.invoice).selectinload(Invoice.hco),
                 selectinload(CreditNote.distributor),
+                selectinload(CreditNote.hco),
                 selectinload(CreditNote.creator),
                 selectinload(CreditNote.approver),
             )
@@ -1766,9 +1856,6 @@ class InvoiceService:
         )
         if not cn:
             raise HTTPException(status_code=404, detail="Credit note not found.")
-
-        if current_user.role == "marketing_manager":
-            raise HTTPException(status_code=403, detail="Marketing Managers cannot access credit notes.")
 
         accessible_reps = _accessible_rep_ids(db, current_user)
         if accessible_reps is not None:
@@ -1793,9 +1880,6 @@ class InvoiceService:
 
     @staticmethod
     def get_credit_notes_summary(db: Session, current_user: User) -> Dict[str, Any]:
-        if current_user.role == "marketing_manager":
-            raise HTTPException(status_code=403, detail="Marketing Managers cannot access credit notes.")
-
         query = db.query(CreditNote)
         accessible_reps = _accessible_rep_ids(db, current_user)
         if accessible_reps is not None:

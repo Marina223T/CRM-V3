@@ -51,7 +51,7 @@ export function CreateBudgetDrawer({
       try {
         const opts = await targetsApi.getScopeOptions()
         setTerritories(opts.territories || [])
-        const employees = [...(opts.flms || []), ...(opts.reps || [])].map((u) => ({
+        const employees = (opts.reps || []).map((u) => ({
           id: u.id,
           full_name: u.name,
         }))

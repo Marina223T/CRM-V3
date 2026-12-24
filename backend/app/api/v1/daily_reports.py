@@ -15,7 +15,10 @@ from app.schemas.daily_report import (
     BusinessPlanConfigUpdate,
     BusinessPlanHolidayCreate,
     BusinessPlanHolidayItem,
+    DailyReportActivityItem,
+    DailyReportActivitySummary,
     DailyReportAdminCorrectRequest,
+    DailyReportDetailsResponse,
     DailyReportHistoryItem,
     DailyReportHistoryResponse,
     DailyReportListResponse,
@@ -31,11 +34,24 @@ from app.services import daily_report_service
 router = APIRouter(prefix="/daily-reports", tags=["Daily Reports & Business Plan"])
 
 
-def _serialize_report(r: DailyReport) -> DailyReportResponse:
+def _serialize_report(
+    r: DailyReport,
+    db: Optional[Session] = None,
+    current_user: Optional[User] = None,
+) -> DailyReportResponse:
+    owner = r.rep
+    mgr = owner.manager if owner else None
+    can_approve = False
+    if db is not None and current_user is not None and r.status == "submitted":
+        can_approve = daily_report_service.can_user_review_report(db, current_user, r.rep_id)
     return DailyReportResponse(
         id=str(r.id),
         rep_id=str(r.rep_id),
-        rep_name=r.rep.full_name if r.rep else None,
+        rep_name=owner.full_name if owner else None,
+        rep_role=owner.role if owner else None,
+        manager_id=str(owner.manager_id) if owner and owner.manager_id else None,
+        manager_name=mgr.full_name if mgr else None,
+        can_approve=can_approve,
         report_date=r.report_date,
         status=r.status,
         version=r.version or 1,
@@ -171,7 +187,46 @@ def list_reports(
     items = daily_report_service.list_daily_reports(
         db, current_user, rep_id=rep_id, status_filter=status_filter, start_date=start_date, end_date=end_date
     )
-    return DailyReportListResponse(items=[_serialize_report(r) for r in items], total=len(items))
+    return DailyReportListResponse(items=[_serialize_report(r, db=db, current_user=current_user) for r in items], total=len(items))
+
+
+@router.get("/{report_id}/details", response_model=DailyReportDetailsResponse)
+def get_report_details(
+    report_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    data = daily_report_service.get_daily_report_details(db, report_id, current_user)
+    history_items = [
+        DailyReportHistoryItem(
+            id=str(e.id),
+            report_id=str(e.report_id),
+            version=e.version,
+            event_type=e.event_type,
+            status_at_event=e.status_at_event,
+            actor_id=str(e.actor_id) if e.actor_id else None,
+            actor_name=e.actor.full_name if e.actor else None,
+            summary_notes=e.summary_notes,
+            planned_visits_count=e.planned_visits_count,
+            unplanned_visits_count=e.unplanned_visits_count,
+            total_visits_count=e.total_visits_count,
+            rejection_reason=e.rejection_reason,
+            correction_reason=e.correction_reason,
+            previous_status=e.previous_status,
+            previous_reviewed_by_id=str(e.previous_reviewed_by_id) if e.previous_reviewed_by_id else None,
+            previous_reviewed_by_name=e.previous_reviewer.full_name if e.previous_reviewer else None,
+            previous_reviewed_at=e.previous_reviewed_at,
+            details=e.details,
+            created_at=e.created_at,
+        )
+        for e in data["history"]
+    ]
+    return DailyReportDetailsResponse(
+        report=_serialize_report(data["report"], db=db, current_user=current_user),
+        activities=[DailyReportActivityItem(**a) for a in data["activities"]],
+        summary=DailyReportActivitySummary(**data["summary"]),
+        history=history_items,
+    )
 
 
 @router.post("", response_model=DailyReportResponse, status_code=status.HTTP_201_CREATED)
@@ -182,7 +237,7 @@ def submit_report(
 ):
     report = daily_report_service.submit_daily_report(db, payload, current_user)
     db.commit()
-    return _serialize_report(report)
+    return _serialize_report(report, db=db, current_user=current_user)
 
 
 @router.put("/{report_id}", response_model=DailyReportResponse)
@@ -194,7 +249,7 @@ def update_and_resubmit_report(
 ):
     report = daily_report_service.update_and_resubmit_daily_report(db, report_id, payload, current_user)
     db.commit()
-    return _serialize_report(report)
+    return _serialize_report(report, db=db, current_user=current_user)
 
 
 @router.get("/{report_id}/history", response_model=DailyReportHistoryResponse)
@@ -239,7 +294,7 @@ def approve_report(
 ):
     report = daily_report_service.approve_daily_report(db, report_id, current_user)
     db.commit()
-    return _serialize_report(report)
+    return _serialize_report(report, db=db, current_user=current_user)
 
 
 @router.post("/{report_id}/reject", response_model=DailyReportResponse)
@@ -251,7 +306,7 @@ def reject_report(
 ):
     report = daily_report_service.reject_daily_report(db, report_id, payload, current_user)
     db.commit()
-    return _serialize_report(report)
+    return _serialize_report(report, db=db, current_user=current_user)
 
 
 @router.post("/{report_id}/admin-correct", response_model=DailyReportResponse)
@@ -263,4 +318,4 @@ def admin_correct_report(
 ):
     report = daily_report_service.admin_correct_daily_report(db, report_id, payload, admin_user)
     db.commit()
-    return _serialize_report(report)
+    return _serialize_report(report, db=db, current_user=admin_user)

@@ -95,7 +95,7 @@ function EditVisitPlanDrawerInner({
     let active = true
     const hcpReq = fetch(`${API_BASE}/crm/hcps?limit=200`, { credentials: 'include' })
     const repReq = !isRepLocked
-      ? fetch(`${API_BASE}/admin/users?page=1&page_size=200`, { credentials: 'include' })
+      ? fetch(`${API_BASE}/admin/users?page=1&page_size=100`, { credentials: 'include' })
       : Promise.resolve(null)
     const detailReq = plan?.id ? apiGetVisitPlan(plan.id).catch(() => null) : Promise.resolve(null)
 
@@ -125,10 +125,10 @@ function EditVisitPlanDrawerInner({
         if (rRes && rRes.ok) {
           const rd = await rRes.json()
           const uList: ApiRepOption[] = Array.isArray(rd.items) ? rd.items : Array.isArray(rd) ? rd : []
-          const repOnly = uList.filter((u) => u.role === 'rep')
-          setReps(repOnly)
-          if (isCreate && !currentUserId && repOnly.length > 0) {
-            setRepId(repOnly[0].id)
+          const allUsers = uList
+          setReps(allUsers)
+          if (isCreate && !currentUserId && allUsers.length > 0) {
+            setRepId(allUsers[0].id)
           }
         }
       })
@@ -330,11 +330,13 @@ function EditVisitPlanDrawerInner({
 
           {!isRepLocked && isCreate && (
             <label style={labelStyle}>
-              {lang === 'ar' ? 'المندوب' : 'Medical Rep'}
+              {lang === 'ar' ? 'المستخدم المسؤول' : 'Assigned User'}
               <select style={inputStyle} value={repId} onChange={(e) => setRepId(e.target.value)}>
                 <option value="">{lang === 'ar' ? '-- المستخدم الحالي --' : '-- Current User --'}</option>
                 {reps.map((r) => (
-                  <option key={r.id} value={r.id}>{r.full_name}</option>
+                  <option key={r.id} value={r.id}>
+                    {r.role ? `${r.full_name} (${r.role.replace(/_/g, ' ')})` : r.full_name}
+                  </option>
                 ))}
               </select>
             </label>
@@ -344,11 +346,11 @@ function EditVisitPlanDrawerInner({
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
           <label style={labelStyle}>
             {lang === 'ar' ? 'تاريخ البداية' : 'Period Start'} *
-            <input type="date" style={inputStyle} value={startDate} onChange={(e) => setStartDate(e.target.value)} />
+            <input type="date" min={isCreate ? today : undefined} style={inputStyle} value={startDate} onChange={(e) => setStartDate(e.target.value)} />
           </label>
           <label style={labelStyle}>
             {lang === 'ar' ? 'تاريخ النهاية' : 'Period End'} *
-            <input type="date" style={inputStyle} value={endDate} onChange={(e) => setEndDate(e.target.value)} />
+            <input type="date" min={isCreate ? (startDate || today) : undefined} style={inputStyle} value={endDate} onChange={(e) => setEndDate(e.target.value)} />
           </label>
         </div>
 
@@ -405,6 +407,7 @@ function EditVisitPlanDrawerInner({
                   </select>
                   <input
                     type="date"
+                    min={isCreate ? today : undefined}
                     style={inputStyle}
                     value={stop.plannedDate}
                     onChange={(e) =>

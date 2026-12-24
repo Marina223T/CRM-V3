@@ -27,13 +27,15 @@ export function InvoiceListItem({
       .replace(/EGP\s*([\d,]+)/g, '$1 ج.م')
   }
 
-  // Effective status: if paymentStatus is Paid or Partially Paid, reflect that
+  // Terminal statuses (Voided/Rejected/Cancelled) always take precedence over paymentStatus
   const effectiveStatus =
-    paymentStatus === 'Paid'
-      ? 'Paid'
-      : paymentStatus === 'Partially Paid'
-        ? 'Partially Paid'
-        : item.status
+    item.status === 'Voided' || item.status === 'Rejected' || item.status === 'Cancelled'
+      ? item.status
+      : paymentStatus === 'Paid'
+        ? 'Paid'
+        : paymentStatus === 'Partially Paid'
+          ? 'Partially Paid'
+          : item.status
 
   return (
     <button className="collection-item" onClick={onClick}>

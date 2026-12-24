@@ -16,11 +16,20 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     if (csrf) headers.set('X-CSRF-Token', csrf)
   }
 
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...options,
-    headers,
-    credentials: 'include',
-  })
+  let res: Response
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      ...options,
+      headers,
+      credentials: 'include',
+    })
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : ''
+    if (rawMsg && rawMsg !== 'Failed to fetch') {
+      throw new Error(rawMsg)
+    }
+    throw new Error('Network error: unable to reach the server. Please check your connection and try again.')
+  }
 
   if (!res.ok) {
     let detail = `Request failed (${res.status})`
@@ -232,7 +241,6 @@ export const returnApi = {
       lines: Array<{
         receipt_line_id: string
         saleable_quantity: number
-        quarantine_quantity: number
         damaged_quantity: number
         inspection_notes?: string
       }>

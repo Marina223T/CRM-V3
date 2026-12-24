@@ -89,5 +89,6 @@ describe('StockActionModal Warehouse Transfer Validation & Submission', () => {
       clearCalls.length >= 9,
       `Expected setErrorMsg(null) on actionType change and all field changes, found ${clearCalls.length}`,
     )
+    assert.match(modalSrc, /reason\.trim\(\)\.length < 2/)
   })
 })

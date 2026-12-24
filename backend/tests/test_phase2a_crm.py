@@ -417,7 +417,6 @@ class TestPhase2ACRM(unittest.TestCase):
         flm = _make_user(self.db, "flm_c@navigen.com", role="first_line_manager", full_name="FLM Cardio", manager_id=bum.id, business_unit="Cardio")
         rep1 = _make_user(self.db, "rep1_c@navigen.com", role="rep", full_name="Rep 1", manager_id=flm.id, business_unit="Cardio")
         rep2 = _make_user(self.db, "rep2_c@navigen.com", role="rep", full_name="Rep 2", business_unit="Respiratory")
-        mkt = _make_user(self.db, "mkt_mgr@navigen.com", role="marketing_manager", full_name="MKT Mgr")
 
         # Login as Admin and create HCP for Rep 1 and HCP for Rep 2
         self._login("boss_scope@navigen.com")
@@ -441,12 +440,6 @@ class TestPhase2ACRM(unittest.TestCase):
         flm_names = [c["name"] for c in flm_clients]
         self.assertIn("Doctor for Rep 1", flm_names)
         self.assertNotIn("Doctor for Rep 2", flm_names)
-
-        # C. Marketing Manager logs in: cannot create or mutate commercial customer
-        self._login("mkt_mgr@navigen.com", "Pass123!")
-        mkt_create = self.client.post("/api/v1/crm/hcps", json={"full_name": "Marketing Doctor"})
-        self.assertEqual(mkt_create.status_code, 403)
-        self.assertIn("Marketing Managers are restricted", mkt_create.json()["detail"])
 
     # ─────────────────────────────────────────────────────────────
     # 7. Unified Clients Filter & Search

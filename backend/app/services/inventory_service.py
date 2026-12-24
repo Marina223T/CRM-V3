@@ -1394,7 +1394,7 @@ class RepAllocationService:
         """
         if actor.role == "admin":
             return None
-        if actor.role in ("business_unit_manager", "first_line_manager"):
+        if actor.role == "business_unit_manager":
             from app.services.org_scope import get_scoped_rep_ids
 
             return get_scoped_rep_ids(db, actor, include_inactive=False) or set()
@@ -1404,7 +1404,7 @@ class RepAllocationService:
 
     @staticmethod
     def _assert_can_allocate(db: Session, actor: User, rep: User, warehouse_id: uuid.UUID) -> None:
-        if actor.role not in ("admin", "business_unit_manager", "first_line_manager"):
+        if actor.role not in ("admin", "business_unit_manager"):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Only Admin, Business Unit Managers, or First-Line Managers can allocate stock to reps.",
@@ -1426,7 +1426,7 @@ class RepAllocationService:
         if actor.role == "admin":
             return
 
-        if actor.role in ("business_unit_manager", "first_line_manager"):
+        if actor.role == "business_unit_manager":
             from app.services.org_scope import is_rep_in_scope
 
             if not is_rep_in_scope(db, actor, rep.id, include_inactive=False):
@@ -1684,16 +1684,21 @@ class RepAllocationService:
         db: Session,
         rep_id: uuid.UUID,
         product_id: uuid.UUID,
-        batch_id: uuid.UUID,
+        batch_id: Optional[uuid.UUID],
         base_unit: str = "unit",
         create_if_missing: bool = True,
     ) -> Optional[RepStockBalance]:
+        batch_filter = (
+            RepStockBalance.batch_id == batch_id
+            if batch_id is not None
+            else RepStockBalance.batch_id.is_(None)
+        )
         bal = (
             db.query(RepStockBalance)
             .filter(
                 RepStockBalance.rep_id == rep_id,
                 RepStockBalance.product_id == product_id,
-                RepStockBalance.batch_id == batch_id,
+                batch_filter,
             )
             .with_for_update()
             .first()
@@ -1773,15 +1778,17 @@ class RepAllocationService:
         product_ids = list(req_by_product.keys())
         balances = (
             db.query(RepStockBalance)
-            .join(Batch, RepStockBalance.batch_id == Batch.id)
+            .outerjoin(Batch, RepStockBalance.batch_id == Batch.id)
             .filter(
                 RepStockBalance.rep_id == rep.id,
                 RepStockBalance.product_id.in_(product_ids),
                 RepStockBalance.quantity > Decimal("0"),
-                Batch.status == "healthy",
-                Batch.expiry_date > today,
+                or_(
+                    RepStockBalance.batch_id.is_(None),
+                    and_(Batch.status == "healthy", Batch.expiry_date > today),
+                ),
             )
-            .order_by(Batch.expiry_date.asc(), RepStockBalance.id.asc())
+            .order_by(Batch.expiry_date.asc().nulls_last(), RepStockBalance.id.asc())
             .with_for_update(of=RepStockBalance)
             .all()
         )
@@ -1910,15 +1917,20 @@ class StockReleaseService:
         db: Session,
         bum_id: uuid.UUID,
         product_id: uuid.UUID,
-        batch_id: uuid.UUID,
+        batch_id: Optional[uuid.UUID],
         base_unit: str,
     ) -> BumStockBalance:
+        batch_filter = (
+            BumStockBalance.batch_id == batch_id
+            if batch_id is not None
+            else BumStockBalance.batch_id.is_(None)
+        )
         bal = (
             db.query(BumStockBalance)
             .filter(
                 BumStockBalance.bum_id == bum_id,
                 BumStockBalance.product_id == product_id,
-                BumStockBalance.batch_id == batch_id,
+                batch_filter,
             )
             .with_for_update()
             .first()
@@ -1943,7 +1955,9 @@ class StockReleaseService:
         return bal
 
     @staticmethod
-    def _validate_healthy_batch(db: Session, product_id: uuid.UUID, batch_id: uuid.UUID) -> Batch:
+    def _validate_healthy_batch(db: Session, product_id: uuid.UUID, batch_id: Optional[uuid.UUID]) -> Optional[Batch]:
+        if batch_id is None:
+            return None
         batch = db.query(Batch).filter(Batch.id == batch_id, Batch.product_id == product_id).first()
         if not batch:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Selected batch is invalid for this product.")
@@ -2031,6 +2045,7 @@ class StockReleaseService:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Product is invalid or inactive.")
 
         batch = StockReleaseService._validate_healthy_batch(db, product.id, data.batch_id)
+        batch_id = batch.id if batch else None
         entered_qty = Decimal(str(data.quantity))
         base_qty, base_unit, entered_unit, factor = StockReleaseService._convert_once(
             db, product.id, data.packaging_id, entered_qty
@@ -2038,21 +2053,37 @@ class StockReleaseService:
 
         # Fixed lock order: StockBalance (batch then aggregate) -> BumStockBalance
         src_bal = InventoryService.lock_and_get_balance(
-            db, wh.id, product.id, batch_id=batch.id, create_if_missing=False
+            db, wh.id, product.id, batch_id=batch_id, create_if_missing=False
         )
         if not src_bal:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Insufficient available stock in source warehouse (0 {entered_unit} available, requested {StockReleaseService._format_entered_qty(entered_qty)} {entered_unit}).",
             )
-        tot_balance = InventoryService.lock_and_get_balance(
-            db, wh.id, product.id, batch_id=None, create_if_missing=False
+        tot_balance = (
+            InventoryService.lock_and_get_balance(
+                db, wh.id, product.id, batch_id=None, create_if_missing=False
+            )
+            if batch_id is not None
+            else None
         )
         bum_bal = StockReleaseService._lock_or_create_bum_balance(
-            db, bum.id, product.id, batch.id, base_unit
+            db, bum.id, product.id, batch_id, base_unit
         )
 
         avail = src_bal.quantity - src_bal.reserved_quantity
+        if batch_id is None:
+            batched_sum = (
+                db.query(func.coalesce(func.sum(StockBalance.quantity), 0))
+                .filter(
+                    StockBalance.warehouse_id == wh.id,
+                    StockBalance.product_id == product.id,
+                    StockBalance.batch_id.is_not(None),
+                )
+                .scalar()
+                or Decimal("0")
+            )
+            avail = max(Decimal("0.0000"), avail - Decimal(str(batched_sum)))
         if avail < base_qty:
             avail_entered = avail / factor
             raise HTTPException(
@@ -2079,7 +2110,7 @@ class StockReleaseService:
         mv = StockMovement(
             movement_type="bum_release",
             product_id=product.id,
-            batch_id=batch.id,
+            batch_id=batch_id,
             packaging_id=data.packaging_id,
             source_warehouse_id=wh.id,
             destination_warehouse_id=None,
@@ -2105,7 +2136,7 @@ class StockReleaseService:
             to_party_type="bum",
             to_user_id=bum.id,
             product_id=product.id,
-            batch_id=batch.id,
+            batch_id=batch_id,
             packaging_id=data.packaging_id,
             entered_quantity=entered_qty,
             entered_unit=entered_unit,
@@ -2133,7 +2164,7 @@ class StockReleaseService:
                 "from_warehouse_id": str(wh.id),
                 "to_bum_id": str(bum.id),
                 "product_id": str(product.id),
-                "batch_id": str(batch.id),
+                "batch_id": str(batch_id) if batch_id else None,
                 "entered_quantity": str(entered_qty),
                 "entered_unit": entered_unit,
                 "quantity": str(base_qty),
@@ -2194,18 +2225,24 @@ class StockReleaseService:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Product is invalid or inactive.")
 
         batch = StockReleaseService._validate_healthy_batch(db, product.id, data.batch_id)
+        batch_id = batch.id if batch else None
         entered_qty = Decimal(str(data.quantity))
         base_qty, base_unit, entered_unit, factor = StockReleaseService._convert_once(
             db, product.id, data.packaging_id, entered_qty
         )
 
         # Fixed lock order: BumStockBalance (caller) -> RepStockBalance (target rep)
+        bum_batch_filter = (
+            BumStockBalance.batch_id == batch_id
+            if batch_id is not None
+            else BumStockBalance.batch_id.is_(None)
+        )
         bum_bal = (
             db.query(BumStockBalance)
             .filter(
                 BumStockBalance.bum_id == actor.id,
                 BumStockBalance.product_id == product.id,
-                BumStockBalance.batch_id == batch.id,
+                bum_batch_filter,
             )
             .with_for_update()
             .first()
@@ -2215,8 +2252,8 @@ class StockReleaseService:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Insufficient available BUM stock balance (0 {entered_unit} available, requested {StockReleaseService._format_entered_qty(entered_qty)} {entered_unit}).",
             )
-        rep_bal = RepAllocationService._lock_or_create_rep_balance(
-            db, rep.id, product.id, batch.id, base_unit
+        rep_bal = RepAllocationService.lock_and_get_rep_balance(
+            db, rep.id, product.id, batch_id, base_unit
         )
 
         avail = bum_bal.quantity - bum_bal.reserved_quantity
@@ -2250,7 +2287,7 @@ class StockReleaseService:
             to_party_type="rep",
             to_user_id=rep.id,
             product_id=product.id,
-            batch_id=batch.id,
+            batch_id=batch_id,
             packaging_id=data.packaging_id,
             entered_quantity=entered_qty,
             entered_unit=entered_unit,
@@ -2278,7 +2315,7 @@ class StockReleaseService:
                 "from_bum_id": str(actor.id),
                 "to_rep_id": str(rep.id),
                 "product_id": str(product.id),
-                "batch_id": str(batch.id),
+                "batch_id": str(batch_id) if batch_id else None,
                 "entered_quantity": str(entered_qty),
                 "entered_unit": entered_unit,
                 "quantity": str(base_qty),

@@ -318,7 +318,7 @@ export function TargetCard({
             </div>
           </>
         )}
-        {(target.scope_type === 'bum' || target.scope_type === 'flm_team') && (
+        {target.scope_type === 'bum' && (
           <>
             <div>
               <span style={{ color: 'var(--muted-text)', display: 'block', fontSize: '11px', marginBottom: '2px' }}>

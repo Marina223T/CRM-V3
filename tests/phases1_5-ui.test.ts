@@ -15,20 +15,16 @@ import { extractApiError } from '../src/lib/admin/admin-service'
 import fs from 'node:fs'
 import path from 'node:path'
 
-test('Phase 1-2: FLM and BUM have identical default permissions and allowed pages', () => {
+test('Phase 1-2: BUM has default permissions and allowed pages', () => {
   assert.ok(ALL_STANDARD_PAGES.includes('Daily Report'))
   assert.ok(ALL_ADMIN_PAGES.includes('Organization Management'))
 
-  const flmPages = ROLE_ALLOWED_PAGES.first_line_manager
   const bumPages = ROLE_ALLOWED_PAGES.business_unit_manager
-  assert.deepEqual(flmPages, bumPages)
-  assert.ok(flmPages.includes('Daily Report'))
-  assert.ok(flmPages.includes('Budgets'))
+  assert.ok(bumPages.includes('Daily Report'))
+  assert.ok(bumPages.includes('Budgets'))
 
-  const flmDefault = getDefaultPermissions('first_line_manager')
   const bumDefault = getDefaultPermissions('business_unit_manager')
-  assert.deepEqual(flmDefault, bumDefault)
-  assert.equal(flmDefault.canTransferDoctor, true)
+  assert.equal(bumDefault.canTransferDoctor, true)
 })
 
 test('Phase 2: sanitizeRolePermissions and mapBackendUserToFrontend preserve canTransferDoctor', () => {
@@ -36,7 +32,7 @@ test('Phase 2: sanitizeRolePermissions and mapBackendUserToFrontend preserve can
     id: 'u-1',
     full_name: 'Manager Test',
     email: 'mgr@test.local',
-    role: 'first_line_manager',
+    role: 'business_unit_manager',
     is_active: true,
     is_email_verified: true,
     approval_status: 'approved',

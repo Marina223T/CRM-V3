@@ -259,6 +259,21 @@ export const visitService = {
     return apiRequest<VisitStats>('/visits/stats')
   },
 
+  async fetchPendingJointInvites(): Promise<{ items: VisitRecord[]; total: number }> {
+    return apiRequest('/visits/pending-joint-invites')
+  },
+
+  async fetchEligibleParticipants(): Promise<Array<{ id: string; full_name: string; role: string }>> {
+    return apiRequest('/visits/eligible-participants')
+  },
+
+  async respondJointVisit(visitId: string, decision: 'Accepted' | 'Rejected', note?: string): Promise<VisitRecord> {
+    return apiRequest(`/visits/${visitId}/joint-respond`, {
+      method: 'POST',
+      body: JSON.stringify({ decision, note }),
+    })
+  },
+
   // Visits
   async fetchVisits(params?: {
     hcp_id?: string

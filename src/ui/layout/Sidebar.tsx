@@ -104,14 +104,12 @@ export function Sidebar({
     { label: 'Invoices & Sell-in', activeKey: 'Invoices & Sell-in', icon: FileText, badge: pendingInvoiceCount > 0 ? String(pendingInvoiceCount) : undefined },
     { label: 'Warehouses', activeKey: 'Warehouses', icon: Warehouse },
     { label: 'Sell-out', activeKey: 'Sell-out', icon: Activity },
-    { label: 'Performance Analytics', activeKey: 'Performance Analytics', icon: TrendingUp },
     { label: 'Cash In', activeKey: 'Cash In', icon: BadgeDollarSign },
   ]
 
   // Admin-only items
   const adminNav: NavItem[] = [
     { label: 'Reports', activeKey: 'Reports', icon: BarChart2 },
-    { label: 'Export logs', activeKey: 'Export logs', icon: Download },
     { label: 'Admin', activeKey: 'Admin', icon: Shield },
     { label: 'Organization Management', activeKey: 'Organization Management', icon: GitBranch },
     {
@@ -132,7 +130,6 @@ export function Sidebar({
     { label: 'Products & Batches', activeKey: 'Products & Batches', icon: Package },
     { label: 'Territories', activeKey: 'Territories', icon: MapPin },
     { label: 'My scorecard', activeKey: 'Reports', icon: BarChart2 },
-    { label: 'Export logs', activeKey: 'Export logs', icon: Download },
     { label: 'My profile', activeKey: 'Profile', icon: User },
   ]
 
