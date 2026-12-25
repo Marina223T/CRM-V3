@@ -33,6 +33,7 @@ import VisitPlanPage from '@/ui/pages/visit-plan'
 import DailyReportPage from '@/ui/pages/daily-report'
 import BudgetsPage from '@/ui/pages/budgets'
 import AdminPage from '@/ui/pages/admin'
+import { Logo } from '@/ui/layout/Logo'
 import LoginPage from '@/ui/pages/login'
 import { LogoutConfirmDialog } from '@/ui/pages/login/components/LogoutConfirmDialog'
 import { UploadInvoiceModal } from '@/ui/pages/invoices/components/UploadInvoiceModal'
@@ -320,7 +321,24 @@ function AppContent() {
   }
 
   if (isLoading) {
-    return null
+    return (
+      <main className={`min-h-screen flex items-center justify-center p-6 ${dark ? 'dark-mode' : ''}`}>
+        <div className="max-w-md w-full text-center space-y-4">
+          <div className="flex justify-center">
+            <Logo size={48} showText textColor="var(--heading-text)" />
+          </div>
+          <h1 className="text-xl font-semibold">
+            Navigen — Pharmaceutical Distribution Management System
+          </h1>
+          <p className="text-sm opacity-80">
+            Commercial operations, field teams, inventory control, sell-in tracking, and invoicing for pharmaceutical distribution.
+          </p>
+          <p className="text-xs opacity-60" role="status" aria-live="polite">
+            {lang === 'ar' ? 'جاري التحقق من الجلسة...' : 'Verifying session...'}
+          </p>
+        </div>
+      </main>
+    )
   }
 
   if (!user || active === 'Login') {

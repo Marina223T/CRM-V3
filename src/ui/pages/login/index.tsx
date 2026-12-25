@@ -78,6 +78,11 @@ export default function LoginPage({ onLogin = () => {}, dark: controlledDark, on
               {/* Brand Header */}
               <div className="visual-brand-header">
                 <Logo size={48} showText textColor="#FFFFFF" />
+                <h1 className="text-lg font-semibold text-white/95 mt-2">
+                  {lang === 'ar'
+                    ? 'نافيجين CRM — إدارة توزيع الأدوية'
+                    : 'Navigen Pharmaceutical CRM'}
+                </h1>
                 <p className="visual-brand-tagline">
                   {lang === 'ar'
                     ? 'المنظومة المتكاملة للخدمات اللوجستية وتوزيع الأدوية'
