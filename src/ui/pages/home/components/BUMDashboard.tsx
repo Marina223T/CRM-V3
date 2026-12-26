@@ -33,6 +33,8 @@ import type {
   InventoryReport,
 } from '@/lib/reports/reports-service'
 import { targetsApi, type RepLeaderboardEntry, type Target as TargetRecord } from '@/lib/targets/targets-service'
+import type { AdminDashboardProductPerformance } from '@/lib/admin/admin-service'
+import { ProductCommercialPerformanceMatrix } from './AdminDashboard'
 import { fetchBudgetsOverview, type ApiBudgetOverview } from '@/lib/budgets/budgets-service'
 import { Wallet } from 'lucide-react'
 import type { User } from '@/lib/auth/types'
@@ -114,6 +116,7 @@ export function BUMDashboard({ user, setActive, onNavigateWithFilter }: BUMDashb
   const [inventoryReport, setInventoryReport] = useState<InventoryReport | null>(null)
   const [repLeaderboard, setRepLeaderboard] = useState<RepLeaderboardEntry[]>([])
   const [bumTargets, setBumTargets] = useState<TargetRecord[]>([])
+  const [bumProductMatrix, setBumProductMatrix] = useState<AdminDashboardProductPerformance[]>([])
   const [budgetOverview, setBudgetOverview] = useState<ApiBudgetOverview | null>(null)
 
   const [teamFilter, setTeamFilter] = useState<'all' | 'flm' | 'rep'>('all')
@@ -134,7 +137,7 @@ export function BUMDashboard({ user, setActive, onNavigateWithFilter }: BUMDashb
     const params = getDateWindow(range)
 
     try {
-      const [sales, visits, targets, financial, inventory, leaderboard, bumTgtRes, budgetRes] = await Promise.all([
+      const [sales, visits, targets, financial, inventory, leaderboard, bumTgtRes, budgetRes, matrixRes] = await Promise.all([
         reportsApi.getSalesDistribution(params),
         reportsApi.getVisitsMedical(params),
         reportsApi.getTargetsPerformance(params),
@@ -143,6 +146,7 @@ export function BUMDashboard({ user, setActive, onNavigateWithFilter }: BUMDashb
         targetsApi.getRepLeaderboard(params.start_date, params.end_date).catch(() => ({ items: [], period_start: null, period_end: null })),
         targetsApi.listTargets({ scope_type: 'bum', status: 'active', page_size: 20 }).catch(() => ({ items: [], total: 0, page: 1, page_size: 20 })),
         fetchBudgetsOverview().catch(() => null),
+        targetsApi.getBumProductMatrix(params.start_date, params.end_date).catch(() => []),
       ])
       setSalesReport(sales)
       setVisitsReport(visits)
@@ -152,6 +156,7 @@ export function BUMDashboard({ user, setActive, onNavigateWithFilter }: BUMDashb
       setRepLeaderboard(leaderboard?.items ?? [])
       setBumTargets(bumTgtRes?.items ?? [])
       setBudgetOverview(budgetRes)
+      setBumProductMatrix(matrixRes ?? [])
     } catch (err: unknown) {
       const status = (err as { status?: number; statusCode?: number })?.status ??
         (err as { statusCode?: number })?.statusCode
@@ -1252,6 +1257,15 @@ export function BUMDashboard({ user, setActive, onNavigateWithFilter }: BUMDashb
           </div>
         </div>
       </div>
+
+      {/* ── Section D2: Regional Product Commercial Performance Matrix ── */}
+      {bumProductMatrix.length > 0 && (
+        <ProductCommercialPerformanceMatrix
+          products={bumProductMatrix}
+          lang={lang}
+          onNavigateReports={canViewReports ? () => setActive('Reports') : undefined}
+        />
+      )}
 
       {/* ── Section E: Action Center ─────────────────────────────────── */}
       <ActionCenter items={actionItems} lang={lang} />

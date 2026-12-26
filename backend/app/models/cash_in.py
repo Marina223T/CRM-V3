@@ -122,7 +122,6 @@ class CashReceipt(Base):
         CheckConstraint("amount > 0", name="chk_receipt_amount_pos"),
         CheckConstraint("unallocated_amount >= 0", name="chk_receipt_unalloc_nonneg"),
         CheckConstraint("unallocated_amount <= amount", name="chk_receipt_unalloc_lte_amount"),
-        CheckConstraint("status != 'confirmed' OR unallocated_amount = 0", name="chk_receipt_confirmed_zero_unalloc"),
         CheckConstraint(
             "(distributor_id IS NOT NULL AND hco_id IS NULL) OR (distributor_id IS NULL AND hco_id IS NOT NULL)",
             name="chk_cash_receipts_exactly_one_counterparty",

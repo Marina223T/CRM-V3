@@ -436,15 +436,6 @@ export function NewVisitWizard({
     } else if (currentStep === 3) {
       setCurrentStep(4)
     } else if (currentStep === 4) {
-      if (!presentationImage) {
-        const msg =
-          lang === 'ar'
-            ? 'صورة العرض التقديمي للطبيب إجبارية لتأكيد الزيارة. يرجى إرفاق صورة العرض الطبي.'
-            : 'Doctor presentation image is required before confirming this visit. Please attach the presentation photo.'
-        setErrorMsg(msg)
-        setPresentationImageError(msg)
-        return
-      }
       if (isDoubleVisit && !jointRepId) {
         setErrorMsg(lang === 'ar' ? 'يرجى اختيار المشارك للزيارة المشتركة' : 'Please select a participant for the Double Visit')
         return
@@ -506,23 +497,26 @@ export function NewVisitWizard({
       const firstProduct = selectedProducts[0] || ''
       const firstReactionKey = reactions[firstProduct] || 'interested'
 
-      // Persist presentation image in IndexedDB (never store full-size Base64 in LocalStorage)
-      const imageId = `visit-img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
-      try {
-        await saveVisitImage(
-          imageId,
-          presentationImageFile || presentationImage!,
-          presentationImageName || 'doctor-presentation.jpg'
-        )
-      } catch (imgErr) {
-        const msg =
-          lang === 'ar'
-            ? `فشل حفظ صورة العرض التقديمي: ${(imgErr as Error).message}. لم يتم حفظ الزيارة، يرجى المحاولة مرة أخرى.`
-            : `Failed to persist presentation image: ${(imgErr as Error).message}. Visit was NOT saved; please retry.`
-        setErrorMsg(msg)
-        setPresentationImageError(msg)
-        setIsSaving(false)
-        return
+      // Persist presentation image in IndexedDB only when provided (optional field)
+      let imageId: string | null = null
+      if (presentationImage) {
+        imageId = `visit-img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+        try {
+          await saveVisitImage(
+            imageId,
+            presentationImageFile || presentationImage,
+            presentationImageName || 'doctor-presentation.jpg'
+          )
+        } catch (imgErr) {
+          const msg =
+            lang === 'ar'
+              ? `فشل حفظ صورة العرض التقديمي: ${(imgErr as Error).message}. لم يتم حفظ الزيارة، يرجى المحاولة مرة أخرى.`
+              : `Failed to persist presentation image: ${(imgErr as Error).message}. Visit was NOT saved; please retry.`
+          setErrorMsg(msg)
+          setPresentationImageError(msg)
+          setIsSaving(false)
+          return
+        }
       }
 
       const isUuid = (str?: string | null) => Boolean(str && /^[0-9a-fA-F-]{36}$/.test(str))
@@ -1191,7 +1185,7 @@ export function NewVisitWizard({
               )}
             </div>
 
-            {/* Mandatory Doctor Presentation Image */}
+            {/* Optional Doctor Presentation Image */}
             <div
               style={{
                 padding: '14px',
@@ -1212,7 +1206,7 @@ export function NewVisitWizard({
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 600, fontSize: '13px' }}>
                   <Camera size={16} color="var(--ocean, #0284c7)" />
-                  <span>{lang === 'ar' ? 'صورة العرض التقديمي للطبيب — إجباري' : 'Doctor Presentation Image — Required'}</span>
+                  <span>{lang === 'ar' ? 'صورة العرض التقديمي للطبيب' : 'Doctor Presentation Image'}</span>
                 </div>
                 <span
                   style={{
@@ -1220,20 +1214,20 @@ export function NewVisitWizard({
                     fontWeight: 700,
                     padding: '2px 8px',
                     borderRadius: '99px',
-                    background: presentationImage ? 'rgba(22, 163, 74, 0.15)' : 'rgba(239, 68, 68, 0.12)',
-                    color: presentationImage ? '#16a34a' : '#ef4444',
+                    background: presentationImage ? 'rgba(22, 163, 74, 0.15)' : 'rgba(100, 116, 139, 0.12)',
+                    color: presentationImage ? '#16a34a' : 'var(--muted-text, #64748b)',
                   }}
                 >
                   {presentationImage
                     ? (lang === 'ar' ? 'تم الإرفاق بنجاح ✓' : 'Attached & Verified ✓')
-                    : (lang === 'ar' ? 'مطلوب *' : 'Mandatory *')}
+                    : (lang === 'ar' ? 'اختياري' : 'Optional')}
                 </span>
               </div>
 
               <p style={{ margin: 0, fontSize: '12px', color: 'var(--muted-text)' }}>
                 {lang === 'ar'
-                  ? 'يرجى التقاط أو رفع صورة للشاشة أو الكتيب الطبي أثناء العرض التقديمي للطبيب لتأكيد الزيارة.'
-                  : 'Capture or select an image of the medical detailing presentation delivered to the doctor during this encounter.'}
+                  ? 'يمكنك التقاط أو رفع صورة للشاشة أو الكتيب الطبي أثناء العرض التقديمي للطبيب (اختياري).'
+                  : 'Optionally capture or select an image of the medical detailing presentation delivered to the doctor during this encounter.'}
               </p>
 
               <input

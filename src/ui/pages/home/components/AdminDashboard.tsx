@@ -230,7 +230,7 @@ function DoctorVisitFrequencyWidget({
 // Product Commercial Performance Matrix (Replaces Business Unit Matrix)
 // ─────────────────────────────────────────────────────────────────────────────
 
-function ProductCommercialPerformanceMatrix({
+export function ProductCommercialPerformanceMatrix({
   products,
   lang,
   onNavigateReports,

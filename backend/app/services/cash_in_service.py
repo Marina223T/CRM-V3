@@ -195,82 +195,107 @@ class CashInService:
         else:
             raise HTTPException(status_code=400, detail="Either distributor_id or hco_id is required.")
 
-        if not payload.allocations:
-            raise HTTPException(status_code=400, detail="At least one invoice allocation is required.")
-
-        # Validate no duplicate invoice allocations in payload
-        seen_invoice_ids = set()
-        for al in payload.allocations:
-            if al.invoice_id in seen_invoice_ids:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Duplicate allocation for invoice {al.invoice_id} in this request.",
-                )
-            seen_invoice_ids.add(al.invoice_id)
-
-        total_allocated = sum(al.allocated_amount for al in payload.allocations)
-
-        # Total allocated must exactly equal the receipt amount
-        if total_allocated != payload.amount:
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    f"Total allocations ({total_allocated} EGP) must exactly equal "
-                    f"the receipt amount ({payload.amount} EGP). "
-                    "Adjust your allocations to fully balance the receipt."
-                ),
-            )
-
         now = datetime.now(timezone.utc)
         receipt_id = uuid.uuid4()
-
-        # Validate and lock invoices FOR UPDATE; compute payable amounts
         invoice_updates = []  # (invoice, allocated_amount)
-        for al in payload.allocations:
-            inv = (
-                db.query(Invoice)
-                .filter(Invoice.id == al.invoice_id)
-                .with_for_update()
-                .first()
+        unallocated_amount = Decimal("0.00")
+
+        if payload.allocations:
+            # Explicit manual allocation mode (preserves exact existing behavior)
+            seen_invoice_ids = set()
+            for al in payload.allocations:
+                if al.invoice_id in seen_invoice_ids:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Duplicate allocation for invoice {al.invoice_id} in this request.",
+                    )
+                seen_invoice_ids.add(al.invoice_id)
+
+            total_allocated = sum(al.allocated_amount for al in payload.allocations)
+            if total_allocated != payload.amount:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"Total allocations ({total_allocated} EGP) must exactly equal "
+                        f"the receipt amount ({payload.amount} EGP). "
+                        "Adjust your allocations to fully balance the receipt."
+                    ),
+                )
+
+            for al in payload.allocations:
+                inv = (
+                    db.query(Invoice)
+                    .filter(Invoice.id == al.invoice_id)
+                    .with_for_update()
+                    .first()
+                )
+                if not inv:
+                    raise HTTPException(
+                        status_code=404,
+                        detail=f"Invoice {al.invoice_id} not found.",
+                    )
+
+                if payload.distributor_id is not None and inv.distributor_id != payload.distributor_id:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            f"Invoice {inv.invoice_number} belongs to a different distributor. "
+                            "Cross-distributor payment allocation is not permitted."
+                        ),
+                    )
+                if payload.hco_id is not None and inv.hco_id != payload.hco_id:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            f"Invoice {inv.invoice_number} belongs to a different HCO / Pharmacy. "
+                            "Cross-counterparty payment allocation is not permitted."
+                        ),
+                    )
+
+                if inv.status not in ("issued", "partially_credited", "partially_paid"):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            f"Invoice {inv.invoice_number} is in status '{inv.status}' and "
+                            "cannot receive payment allocations. Only 'issued', "
+                            "'partially_credited', or 'partially_paid' invoices are eligible."
+                        ),
+                    )
+
+                FinancialReconciliationService.validate_payable_amount(db, inv, al.allocated_amount)
+                invoice_updates.append((inv, al.allocated_amount))
+        else:
+            # Account-level collection: automatic FIFO allocation to oldest open invoices,
+            # with any excess retained as unallocated credit balance (رصيد دائن).
+            if not getattr(payload, "auto_allocate_fifo", True):
+                raise HTTPException(status_code=400, detail="At least one invoice allocation is required.")
+
+            open_q = db.query(Invoice).filter(
+                Invoice.status.in_(("issued", "partially_credited", "partially_paid")),
+                Invoice.remaining_receivable > Decimal("0.00"),
             )
-            if not inv:
-                raise HTTPException(
-                    status_code=404,
-                    detail=f"Invoice {al.invoice_id} not found.",
-                )
+            if payload.distributor_id is not None:
+                open_q = open_q.filter(Invoice.distributor_id == payload.distributor_id)
+            else:
+                open_q = open_q.filter(Invoice.hco_id == payload.hco_id)
 
-            # Cross-counterparty protection
-            if payload.distributor_id is not None and inv.distributor_id != payload.distributor_id:
-                raise HTTPException(
-                    status_code=400,
-                    detail=(
-                        f"Invoice {inv.invoice_number} belongs to a different distributor. "
-                        "Cross-distributor payment allocation is not permitted."
-                    ),
-                )
-            if payload.hco_id is not None and inv.hco_id != payload.hco_id:
-                raise HTTPException(
-                    status_code=400,
-                    detail=(
-                        f"Invoice {inv.invoice_number} belongs to a different HCO / Pharmacy. "
-                        "Cross-counterparty payment allocation is not permitted."
-                    ),
-                )
-
-            # Must be in a payable status
-            if inv.status not in ("issued", "partially_credited", "partially_paid"):
-                raise HTTPException(
-                    status_code=400,
-                    detail=(
-                        f"Invoice {inv.invoice_number} is in status '{inv.status}' and "
-                        "cannot receive payment allocations. Only 'issued', "
-                        "'partially_credited', or 'partially_paid' invoices are eligible."
-                    ),
-                )
-
-            # Authoritatively validate payable amount against current receivable without silent clamping
-            FinancialReconciliationService.validate_payable_amount(db, inv, al.allocated_amount)
-            invoice_updates.append((inv, al.allocated_amount))
+            open_invoices = (
+                open_q.order_by(Invoice.issue_date.asc(), Invoice.created_at.asc())
+                .with_for_update()
+                .all()
+            )
+            remaining_cash = payload.amount
+            for inv in open_invoices:
+                if remaining_cash <= Decimal("0.00"):
+                    break
+                state = FinancialReconciliationService.compute_invoice_financial_state(db, inv)
+                if state.remaining_receivable <= Decimal("0.00"):
+                    continue
+                alloc_amt = min(remaining_cash, state.remaining_receivable)
+                if alloc_amt > Decimal("0.00"):
+                    invoice_updates.append((inv, alloc_amt))
+                    remaining_cash -= alloc_amt
+            unallocated_amount = remaining_cash
 
         # Create receipt record
         receipt = CashReceipt(
@@ -281,7 +306,7 @@ class CashInService:
             receipt_date=payload.receipt_date,
             currency="EGP",
             amount=payload.amount,
-            unallocated_amount=Decimal("0.00"),  # fully balanced
+            unallocated_amount=unallocated_amount,
             status="confirmed",
             notes=payload.notes,
             created_by_id=current_user.id,
@@ -323,9 +348,10 @@ class CashInService:
                 "distributor_id": str(payload.distributor_id) if payload.distributor_id else None,
                 "hco_id": str(payload.hco_id) if payload.hco_id else None,
                 "allocations": [
-                    {"invoice_id": str(a.invoice_id), "amount": str(a.allocated_amount)}
-                    for a in payload.allocations
+                    {"invoice_id": str(inv.id), "amount": str(alloc_amt)}
+                    for inv, alloc_amt in invoice_updates
                 ],
+                "unallocated_credit": str(unallocated_amount),
             },
         )
 
@@ -549,7 +575,8 @@ class CashInService:
             # live remaining = remaining_receivable (already reduced by prior payments in service)
             if inv.remaining_receivable > Decimal("0.00"):
                 outstanding += inv.remaining_receivable
-                if inv.due_date and inv.due_date < today:
+                eff_due = FinancialReconciliationService.effective_due_date(inv)
+                if eff_due and eff_due < today:
                     overdue += inv.remaining_receivable
 
         # Total net invoiced in period (all issued+, minus approved credits)
@@ -589,10 +616,19 @@ class CashInService:
         if net_invoiced > Decimal("0.00"):
             collection_rate = (cohort_collected / net_invoiced * Decimal("100")).quantize(Decimal("0.01"))
 
+        credit_q = db.query(
+            func.coalesce(func.sum(CashReceipt.unallocated_amount), Decimal("0.00"))
+        ).filter(CashReceipt.status == "confirmed")
+        if accessible is not None:
+            credit_q = credit_q.filter(CashReceipt.distributor_id.in_(accessible))
+        credit_balance = credit_q.scalar() or Decimal("0.00")
+
         return {
             "total_collected": total_collected,
             "receipt_count": receipt_count,
             "outstanding_receivables": outstanding,
+            "credit_balance": credit_balance,
+            "net_receivables": outstanding - credit_balance,
             "overdue_receivables": overdue,
             "collection_rate": collection_rate,
             "period_start": date_from,
@@ -675,8 +711,16 @@ class CashInService:
             overdue = sum(
                 inv.remaining_receivable
                 for inv in invoices
-                if inv.due_date and inv.due_date < today
+                if (eff_due := FinancialReconciliationService.effective_due_date(inv)) and eff_due < today
             )
+            credit_balance = (
+                db.query(func.coalesce(func.sum(CashReceipt.unallocated_amount), Decimal("0.00")))
+                .filter(
+                    CashReceipt.distributor_id == dist.id,
+                    CashReceipt.status == "confirmed",
+                )
+                .scalar()
+            ) or Decimal("0.00")
             receipt_count = (
                 db.query(func.count(CashReceipt.id))
                 .filter(
@@ -694,9 +738,12 @@ class CashInService:
                 "eligible_invoices_count": len(invoices),
                 "total_invoiced": balances["total_invoiced"],
                 "total_credited": balances["total_credited"],
-                "total_paid": balances["total_paid"],
+                "total_paid": balances["total_paid"] + credit_balance,
                 "outstanding": balances["outstanding"],
+                "credit_balance": credit_balance,
+                "net_balance": balances["outstanding"] - credit_balance,
                 "overdue": overdue,
+                "grace_period_days": dist.grace_period_days,
                 "receipt_count": receipt_count,
             })
 
@@ -740,8 +787,16 @@ class CashInService:
                 overdue = sum(
                     inv.remaining_receivable
                     for inv in invoices
-                    if inv.due_date and inv.due_date < today
+                    if (eff_due := FinancialReconciliationService.effective_due_date(inv)) and eff_due < today
                 )
+                credit_balance = (
+                    db.query(func.coalesce(func.sum(CashReceipt.unallocated_amount), Decimal("0.00")))
+                    .filter(
+                        CashReceipt.hco_id == hco.id,
+                        CashReceipt.status == "confirmed",
+                    )
+                    .scalar()
+                ) or Decimal("0.00")
                 receipt_count = (
                     db.query(func.count(CashReceipt.id))
                     .filter(
@@ -758,9 +813,12 @@ class CashInService:
                     "eligible_invoices_count": len(invoices),
                     "total_invoiced": balances["total_invoiced"],
                     "total_credited": balances["total_credited"],
-                    "total_paid": balances["total_paid"],
+                    "total_paid": balances["total_paid"] + credit_balance,
                     "outstanding": balances["outstanding"],
+                    "credit_balance": credit_balance,
+                    "net_balance": balances["outstanding"] - credit_balance,
                     "overdue": overdue,
+                    "grace_period_days": None,
                     "receipt_count": receipt_count,
                 })
 

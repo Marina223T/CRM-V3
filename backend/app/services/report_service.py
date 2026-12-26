@@ -1032,7 +1032,8 @@ def get_financial_report(
         total_collected += paid
         total_remaining += rem
 
-        days_over = max(0, (today - inv.due_date).days) if rem > 0 and inv.due_date and today > inv.due_date else 0
+        eff_due = FinancialReconciliationService.effective_due_date(inv)
+        days_over = max(0, (today - eff_due).days) if rem > 0 and eff_due and today > eff_due else 0
 
         # Aging allocation for unsettled amounts
         if rem > 0:

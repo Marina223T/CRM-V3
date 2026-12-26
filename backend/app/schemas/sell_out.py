@@ -19,6 +19,7 @@ class DistributorBase(BaseModel):
     governorate: Optional[str] = None
     governorate_ar: Optional[str] = None
     territory_id: Optional[uuid.UUID] = None
+    grace_period_days: int = Field(default=30, ge=0)
     is_active: bool = True
 
 
@@ -37,6 +38,7 @@ class DistributorUpdate(BaseModel):
     governorate: Optional[str] = None
     governorate_ar: Optional[str] = None
     territory_id: Optional[uuid.UUID] = None
+    grace_period_days: Optional[int] = Field(default=None, ge=0)
     is_active: Optional[bool] = None
 
 
@@ -62,6 +64,7 @@ class DistributorWarehouseBase(BaseModel):
     governorate: Optional[str] = None
     governorate_ar: Optional[str] = None
     territory_id: Optional[uuid.UUID] = None
+    grace_period_days: int = Field(default=30, ge=0)
     is_active: bool = True
 
 
@@ -77,6 +80,7 @@ class DistributorWarehouseUpdate(BaseModel):
     governorate: Optional[str] = None
     governorate_ar: Optional[str] = None
     territory_id: Optional[uuid.UUID] = None
+    grace_period_days: Optional[int] = Field(default=None, ge=0)
     is_active: Optional[bool] = None
 
 

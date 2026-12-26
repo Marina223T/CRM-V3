@@ -74,103 +74,17 @@ export default function LoginPage({ onLogin = () => {}, dark: controlledDark, on
         <div className="login-split-card">
           {/* Left Branded / Illustration Section */}
           <section className="login-visual-panel" aria-label="Brand Overview">
-            <div className="visual-panel-content">
-              {/* Brand Header */}
-              <div className="visual-brand-header">
-                <Logo size={48} showText textColor="#FFFFFF" />
-                <h1 className="text-lg font-semibold text-white/95 mt-2">
-                  {lang === 'ar'
-                    ? 'نافيجين CRM — إدارة توزيع الأدوية'
-                    : 'Navigen Pharmaceutical CRM'}
-                </h1>
-                <p className="visual-brand-tagline">
-                  {lang === 'ar'
-                    ? 'المنظومة المتكاملة للخدمات اللوجستية وتوزيع الأدوية'
-                    : 'Intelligent Pharmaceutical Supply Chain & Commercial Distribution'}
-                </p>
-              </div>
-
-              {/* Pharmaceutical Supply Chain SVG Illustration */}
-              <div className="visual-illustration-wrap">
-                <svg
-                  viewBox="0 0 540 360"
-                  fill="none"
-                  xmlns="http://www.w3.org/2000/svg"
-                  className="visual-svg-graphic"
-                  aria-hidden="true"
-                >
-                  <defs>
-                    <linearGradient id="hubGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                      <stop offset="0%" stopColor="#2563EB" stopOpacity="0.85" />
-                      <stop offset="100%" stopColor="#0D9488" stopOpacity="0.7" />
-                    </linearGradient>
-                    <linearGradient id="vanGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                      <stop offset="0%" stopColor="#38BDF8" />
-                      <stop offset="100%" stopColor="#2563EB" />
-                    </linearGradient>
-                    <radialGradient id="pulseGlow" cx="50%" cy="50%" r="50%">
-                      <stop offset="0%" stopColor="#38BDF8" stopOpacity="0.4" />
-                      <stop offset="100%" stopColor="#38BDF8" stopOpacity="0" />
-                    </radialGradient>
-                    <filter id="softShadow" x="-10%" y="-10%" width="120%" height="120%">
-                      <feDropShadow dx="0" dy="8" stdDeviation="12" floodColor="#0F172A" floodOpacity="0.35" />
-                    </filter>
-                  </defs>
-
-                  {/* Ambient grid & transit network tracks */}
-                  <g opacity="0.35" stroke="#93C5FD" strokeWidth="1.2" strokeDasharray="4 6">
-                    <line x1="60" y1="280" x2="480" y2="280" />
-                    <line x1="120" y1="120" x2="420" y2="120" />
-                    <path d="M 120 120 C 180 200, 240 220, 320 280" />
-                    <path d="M 420 120 C 380 180, 280 220, 180 280" />
-                  </g>
-
-                  {/* Central Distribution Facility / Warehouse Silhouette */}
-                  <g filter="url(#softShadow)">
-                    <rect x="70" y="160" width="160" height="120" rx="10" fill="#1E293B" stroke="#334155" strokeWidth="1.5" />
-                    <polygon points="70,160 150,110 230,160" fill="#0F172A" stroke="#334155" strokeWidth="1.5" />
-                    {/* Warehouse bays */}
-                    <rect x="90" y="210" width="34" height="70" rx="4" fill="#334155" />
-                    <rect x="135" y="210" width="34" height="70" rx="4" fill="#334155" />
-                    <rect x="180" y="210" width="34" height="70" rx="4" fill="#334155" />
-                    {/* Medical Cross Sign on Hub */}
-                    <circle cx="150" cy="145" r="14" fill="#10B981" />
-                    <path d="M 147 137 H 153 V 153 H 147 Z M 142 142 H 158 V 148 H 142 Z" fill="#FFFFFF" />
-                  </g>
-
-                  {/* High-Tech Cold-Chain Transport Vehicle */}
-                  <g filter="url(#softShadow)">
-                    {/* Van Body */}
-                    <rect x="290" y="195" width="165" height="80" rx="10" fill="url(#vanGrad)" />
-                    {/* Cabin front */}
-                    <path d="M 455 225 L 485 240 C 490 242 492 248 492 254 L 492 275 L 455 275 Z" fill="#1D4ED8" />
-                    {/* Windshield */}
-                    <path d="M 455 227 L 480 242 L 455 242 Z" fill="#BAE6FD" opacity="0.8" />
-                    {/* Side cargo badge */}
-                    <rect x="310" y="212" width="75" height="26" rx="6" fill="#FFFFFF" opacity="0.95" />
-                    <text x="347" y="229" fill="#1E3A8A" fontSize="10" fontWeight="bold" textAnchor="middle" fontFamily="sans-serif">
-                      NAVIGEN
-                    </text>
-                    {/* Wheels */}
-                    <circle cx="330" cy="278" r="17" fill="#0F172A" stroke="#64748B" strokeWidth="3" />
-                    <circle cx="330" cy="278" r="7" fill="#CBD5E1" />
-                    <circle cx="445" cy="278" r="17" fill="#0F172A" stroke="#64748B" strokeWidth="3" />
-                    <circle cx="445" cy="278" r="7" fill="#CBD5E1" />
-                  </g>
-
-                  {/* Connected GPS / IoT Telemetry Node Pulse */}
-                  <circle cx="370" cy="140" r="32" fill="url(#pulseGlow)" />
-                  <circle cx="370" cy="140" r="10" fill="#0EA5E9" stroke="#E0F2FE" strokeWidth="2.5" />
-                  <path d="M 370 150 L 370 195" stroke="#38BDF8" strokeWidth="2" strokeDasharray="3 3" />
-                </svg>
-              </div>
-            </div>
+            <img
+              src="/login-navigator.jpg"
+              alt={lang === 'ar' ? 'نافيجين Navigator' : 'Navigen Navigator'}
+              className="visual-hero-image"
+            />
 
             {/* Organic Flow Wave Divider */}
             <div className={`organic-wave-divider ${isRtl ? 'rtl' : 'ltr'}`} aria-hidden="true">
               <svg viewBox="0 0 100 1000" preserveAspectRatio="none" className="wave-svg">
                 <path
-                  d="M0,0 C65,220 10,460 75,700 C110,830 35,930 65,1000 L100,1000 L100,0 Z"
+                  d="M0,0 C55,280 20,620 68,1000 L100,1000 L100,0 Z"
                   fill="var(--login-form-surface)"
                 />
               </svg>
@@ -186,14 +100,6 @@ export default function LoginPage({ onLogin = () => {}, dark: controlledDark, on
 
               {/* Render custom auth content or embedded multi-screen LoginForm */}
               {children ?? <LoginForm onLogin={onLogin} embedded={true} />}
-
-              {/* Security & compliance footer */}
-              <footer className="form-security-footer">
-                <p>
-                  🔒 {lang === 'ar' ? 'تشفير آمن 256-بت' : '256-bit TLS Encrypted'} •{' '}
-                  {lang === 'ar' ? 'نظام الصلاحيات المحمي' : 'Role-Based Access Control'} • Navigen Suite
-                </p>
-              </footer>
             </div>
           </section>
         </div>
@@ -303,13 +209,13 @@ export default function LoginPage({ onLogin = () => {}, dark: controlledDark, on
         .login-split-card {
           width: 100%;
           display: grid;
-          grid-template-columns: 1.05fr 1fr;
+          grid-template-columns: 48fr 52fr;
           border-radius: 28px;
           overflow: hidden;
           background: var(--login-form-surface);
           box-shadow: 0 24px 60px -12px rgba(15, 23, 42, 0.16), 0 8px 24px -8px rgba(15, 23, 42, 0.08);
           border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.07));
-          min-height: 640px;
+          min-height: 760px;
           position: relative;
         }
 
@@ -321,51 +227,22 @@ export default function LoginPage({ onLogin = () => {}, dark: controlledDark, on
         /* Left Visual Section */
         .login-visual-panel {
           position: relative;
-          background: linear-gradient(145deg, #0a192f 0%, #112948 50%, #17375e 100%);
+          background: #0a2042;
           color: #ffffff;
-          padding: 44px 48px;
-          display: flex;
-          flex-direction: column;
-          justify-content: space-between;
+          padding: 0;
+          min-height: 760px;
+          height: 100%;
           overflow: hidden;
         }
 
-        .visual-panel-content {
-          position: relative;
-          z-index: 2;
-          display: flex;
-          flex-direction: column;
-          height: 100%;
-          justify-content: space-between;
-        }
-
-        .visual-brand-header {
-          margin-bottom: 24px;
-        }
-
-        .visual-brand-tagline {
-          color: #cbd5e1;
-          font-size: 14px;
-          line-height: 1.5;
-          margin: 12px 0 0;
-          max-width: 380px;
-          font-weight: 400;
-        }
-
-        .visual-illustration-wrap {
-          flex: 1;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          min-height: 240px;
-          margin: 16px 0;
-        }
-
-        .visual-svg-graphic {
+        .visual-hero-image {
+          position: absolute;
+          inset: 0;
           width: 100%;
-          max-width: 460px;
-          height: auto;
-          filter: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.3));
+          height: 100%;
+          object-fit: cover;
+          object-position: left center;
+          display: block;
         }
 
         /* Organic Wave Divider */
@@ -374,7 +251,7 @@ export default function LoginPage({ onLogin = () => {}, dark: controlledDark, on
           top: 0;
           bottom: 0;
           inset-inline-end: -1px;
-          width: 52px;
+          width: 56px;
           height: 100%;
           z-index: 3;
           pointer-events: none;
@@ -397,43 +274,60 @@ export default function LoginPage({ onLogin = () => {}, dark: controlledDark, on
           display: flex;
           flex-direction: column;
           justify-content: center;
-          padding: 44px 48px;
+          padding: 52px 56px;
           z-index: 2;
         }
 
         .form-panel-inner {
           width: 100%;
-          max-width: 440px;
+          max-width: 460px;
           margin: 0 auto;
         }
 
         .form-header-badge {
-          margin-bottom: 12px;
+          margin-bottom: 18px;
         }
 
         .form-header-badge span {
           display: inline-block;
-          font-size: 10px;
+          font-size: 11px;
           font-weight: 700;
           letter-spacing: 0.08em;
           color: var(--accent-primary, #2563eb);
           background: rgba(37, 99, 235, 0.09);
-          padding: 3px 9px;
-          border-radius: 6px;
+          padding: 5px 12px;
+          border-radius: 7px;
         }
 
-        .form-security-footer {
-          margin-top: 24px;
-          padding-top: 16px;
-          border-top: 1px solid var(--border-soft, rgba(0, 0, 0, 0.07));
-          text-align: center;
+        /* Visual scale & spacing of embedded LoginForm */
+        .form-panel-inner :global(.auth-tabs),
+        .form-panel-inner :global([role='tablist']) {
+          margin-bottom: 24px;
         }
 
-        .form-security-footer p {
-          font-size: 11px;
-          color: var(--muted-text, #64748b);
-          margin: 0;
-          line-height: 1.4;
+        .form-panel-inner :global(h1),
+        .form-panel-inner :global(h2) {
+          font-size: 26px;
+          line-height: 1.25;
+          margin-bottom: 18px;
+        }
+
+        .form-panel-inner :global(.form-grid) {
+          gap: 18px;
+        }
+
+        .form-panel-inner :global(input[type='email']),
+        .form-panel-inner :global(input[type='password']),
+        .form-panel-inner :global(input[type='text']) {
+          height: 48px;
+          font-size: 15px;
+          border-radius: 12px;
+        }
+
+        .form-panel-inner :global(.full-button) {
+          min-height: 48px;
+          font-size: 15px;
+          border-radius: 999px;
         }
 
         /* Responsive Breakpoints */
@@ -448,15 +342,18 @@ export default function LoginPage({ onLogin = () => {}, dark: controlledDark, on
           }
 
           .login-visual-panel {
-            padding: 28px 24px;
+            min-height: 0;
+            height: auto;
           }
 
-          .visual-illustration-wrap {
-            display: none;
-          }
-
-          .visual-brand-tagline {
-            max-width: 100%;
+          .visual-hero-image {
+            position: relative;
+            inset: auto;
+            width: 100%;
+            height: auto;
+            max-height: 440px;
+            object-fit: contain;
+            object-position: center;
           }
 
           .login-form-panel {

@@ -11,6 +11,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     Numeric,
     String,
     Text,
@@ -50,6 +51,7 @@ class Distributor(Base):
         ForeignKey("territories.id", ondelete="SET NULL"),
         nullable=True,
     )
+    grace_period_days = Column(Integer, nullable=False, default=30, server_default="30")
     is_active = Column(Boolean, nullable=False, default=True, server_default="true")
 
     created_at = Column(
@@ -71,6 +73,7 @@ class Distributor(Base):
     transactions = relationship("SellOutTransaction", back_populates="distributor")
 
     __table_args__ = (
+        CheckConstraint("grace_period_days >= 0", name="chk_distributors_grace_period_nonneg"),
         Index("uq_distributors_code", "code", unique=True),
         Index("ix_distributors_is_active", "is_active"),
         Index("ix_distributors_governorate", "governorate"),
@@ -107,6 +110,7 @@ class DistributorWarehouse(Base):
         ForeignKey("territories.id", ondelete="SET NULL"),
         nullable=True,
     )
+    grace_period_days = Column(Integer, nullable=False, default=30, server_default="30")
     is_active = Column(Boolean, nullable=False, default=True, server_default="true")
 
     created_at = Column(

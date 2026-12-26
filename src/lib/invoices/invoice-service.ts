@@ -62,6 +62,7 @@ export interface InvoiceRecord {
   order_code?: string | null
   issue_date: string
   due_date?: string | null
+  effective_due_date?: string | null
   currency: string
   status: string
   subtotal: string

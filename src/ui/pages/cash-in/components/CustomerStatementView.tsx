@@ -45,17 +45,25 @@ export function CustomerStatementView({
     [invoices, selectedDistributorId]
   )
 
+  const creditBalance = Number(currentDistributor?.credit_balance || 0)
+
   const statementTotals = useMemo(() => {
     if (customerInvoices.length > 0 || !currentDistributor) {
-      return summarizeCustomerStatementInvoices(customerInvoices)
+      const invTotals = summarizeCustomerStatementInvoices(customerInvoices)
+      return {
+        totalInvoiced: invTotals.totalInvoiced,
+        totalCredited: invTotals.totalCredited,
+        totalCollected: Number((invTotals.totalCollected + creditBalance).toFixed(2)),
+        totalRemaining: Number((invTotals.totalRemaining - creditBalance).toFixed(2)),
+      }
     }
     return {
       totalInvoiced: Number(currentDistributor.total_invoiced),
       totalCredited: Number(currentDistributor.total_credited),
       totalCollected: Number(currentDistributor.total_paid),
-      totalRemaining: Number(currentDistributor.outstanding),
+      totalRemaining: Number(currentDistributor.net_balance ?? currentDistributor.outstanding),
     }
-  }, [customerInvoices, currentDistributor])
+  }, [customerInvoices, currentDistributor, creditBalance])
 
   const distributorReceipts = useMemo(() => {
     if (!selectedDistributorId) return []
@@ -188,7 +196,7 @@ export function CustomerStatementView({
 
           <div>
             <span style={{ fontSize: '11px', color: 'var(--muted-text)', display: 'block' }}>
-              {lang === 'ar' ? 'الرصيد المستحق الحالي' : 'Outstanding Balance'}
+              {lang === 'ar' ? 'صافي الرصيد المستحق' : 'Net Balance'}
             </span>
             <strong
               style={{
@@ -201,6 +209,28 @@ export function CustomerStatementView({
               {formatCurrency(statementTotals.totalRemaining, 'EGP', lang)}
             </strong>
           </div>
+
+          {Number(currentDistributor?.credit_balance || 0) > 0 && (
+            <div>
+              <span style={{ fontSize: '11px', color: 'var(--muted-text)', display: 'block' }}>
+                {lang === 'ar' ? 'رصيد دائن (زيادة تحصيل)' : 'Credit Balance'}
+              </span>
+              <strong style={{ fontSize: '18px', color: 'var(--green-text, #10b981)', display: 'block', marginTop: '2px' }}>
+                {formatCurrency(Number(currentDistributor?.credit_balance || 0), 'EGP', lang)}
+              </strong>
+            </div>
+          )}
+
+          {currentDistributor?.grace_period_days != null && (
+            <div>
+              <span style={{ fontSize: '11px', color: 'var(--muted-text)', display: 'block' }}>
+                {lang === 'ar' ? 'مدة السماح' : 'Grace Period'}
+              </span>
+              <strong style={{ fontSize: '18px', color: 'var(--heading-text)', display: 'block', marginTop: '2px' }}>
+                {currentDistributor.grace_period_days} {lang === 'ar' ? 'يوم' : 'days'}
+              </strong>
+            </div>
+          )}
         </div>
       )}
 

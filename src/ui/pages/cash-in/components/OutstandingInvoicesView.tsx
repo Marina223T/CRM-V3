@@ -147,7 +147,8 @@ export function OutstandingInvoicesView({
             const progress = getInvoicePaymentProgress(inv)
             const paymentStatus = getInvoicePaymentStatus(inv)
             const customerName = getInvoiceCustomerName(inv)
-            const isOverdue = Boolean(inv.due_date && inv.due_date < todayStr && remaining > 0)
+            const effDueDate = inv.effective_due_date || inv.due_date || null
+            const isOverdue = Boolean(effDueDate && effDueDate < todayStr && remaining > 0)
 
             return (
               <div
@@ -240,9 +241,9 @@ export function OutstandingInvoicesView({
                   <span>
                     {lang === 'ar' ? 'تاريخ الإصدار:' : 'Issued:'} {formatDate(inv.issue_date)}
                   </span>
-                  {inv.due_date && (
+                  {effDueDate && (
                     <span style={{ color: isOverdue ? 'var(--rose-text, #e11d48)' : 'var(--muted-text)', fontWeight: isOverdue ? 600 : 400 }}>
-                      {lang === 'ar' ? 'الاستحقاق:' : 'Due:'} {formatDate(inv.due_date)}
+                      {lang === 'ar' ? 'الاستحقاق:' : 'Due:'} {formatDate(effDueDate)}
                     </span>
                   )}
                 </div>

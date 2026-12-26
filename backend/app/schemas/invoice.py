@@ -132,6 +132,7 @@ class InvoiceResponse(BaseModel):
     order_code: Optional[str] = None
     issue_date: date
     due_date: Optional[date] = None
+    effective_due_date: Optional[date] = None
     currency: str
     status: str
     subtotal: Decimal

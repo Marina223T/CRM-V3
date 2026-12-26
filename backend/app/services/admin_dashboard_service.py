@@ -466,17 +466,19 @@ def get_product_commercial_matrix(
             so_data[pid]["net_qty"] -= q
             so_data[pid]["net_val"] -= v
 
-    # 5. Product-level Targets (Target.product_id == Product.id)
+    # 5. Product-level Targets (strictly company-wide: scope_type == 'company' and Target.product_id == Product.id)
     target_q = (
         select(Target)
         .where(
             and_(
+                Target.scope_type == "company",
                 Target.product_id.in_(prod_ids),
                 Target.status == "active",
                 Target.period_start <= end_date,
                 Target.period_end >= start_date,
             )
         )
+        .order_by(Target.period_start.desc(), Target.created_at.desc())
     )
     product_targets: Dict[uuid.UUID, Target] = {}
     for tgt in db.execute(target_q).scalars().all():
@@ -556,6 +558,194 @@ def get_product_commercial_matrix(
     return results
 
 
+def get_bum_product_commercial_matrix(
+    db: Session,
+    start_date: date,
+    end_date: date,
+    bum_user: User,
+) -> List[AdminDashboardProductPerformance]:
+    """
+    Regional Manager (BUM) scoped Product Commercial Performance Matrix.
+    - Sell-In / Net Revenue / Sell-Out are restricted to the BUM's scoped team.
+    - Targets are strictly restricted to the BUM's own scope (`scope_type='bum'` with
+      `scope_id == str(bum_user.id)` or `scope_type='territory'` for territories managed by `bum_user`).
+    - Never returns company-wide targets or other regions' targets.
+    """
+    from sqlalchemy import or_
+    from app.models.territory import Territory, UserTerritoryAssignment
+    from app.services.org_scope import get_scoped_rep_ids
+
+    scoped_reps = get_scoped_rep_ids(db, bum_user, include_inactive=True) or set()
+    team_ids = list(scoped_reps | {bum_user.id})
+
+    # Territories assigned to this BUM
+    direct_terr = db.execute(
+        select(Territory.id).where(Territory.primary_manager_id == bum_user.id)
+    ).scalars().all()
+    assigned_terr = db.execute(
+        select(UserTerritoryAssignment.territory_id).where(
+            UserTerritoryAssignment.user_id == bum_user.id,
+            UserTerritoryAssignment.is_active.is_(True),
+        )
+    ).scalars().all()
+    bum_territory_strs = [str(tid) for tid in (set(direct_terr) | set(assigned_terr))]
+
+    prod_q = (
+        select(
+            Product.id,
+            Product.code,
+            Product.name,
+            Product.name_ar,
+            Product.dosage_form,
+            Product.strength,
+            func.coalesce(ProductCategory.name, "General").label("bu_name"),
+            ProductCategory.name_ar.label("bu_name_ar"),
+        )
+        .outerjoin(ProductCategory, ProductCategory.id == Product.category_id)
+        .where(Product.is_active.is_(True))
+        .order_by(ProductCategory.name.asc().nulls_last(), Product.name.asc())
+    )
+    products = db.execute(prod_q).all()
+    if not products:
+        return []
+
+    prod_ids = [p.id for p in products]
+
+    # Scoped Sell-In & Net Revenue
+    inv_line_q = (
+        select(
+            InvoiceLine.product_id,
+            func.coalesce(
+                func.sum(func.coalesce(InvoiceLine.invoiced_quantity, Decimal("0.00")) - func.coalesce(InvoiceLine.credited_quantity, Decimal("0.00"))),
+                Decimal("0.00"),
+            ).label("net_qty"),
+            func.coalesce(
+                func.sum(func.coalesce(InvoiceLine.line_total, Decimal("0.00")) - func.coalesce(InvoiceLine.credited_amount, Decimal("0.00"))),
+                Decimal("0.00"),
+            ).label("net_val"),
+        )
+        .select_from(InvoiceLine)
+        .join(Invoice, Invoice.id == InvoiceLine.invoice_id)
+        .where(
+            and_(
+                Invoice.status.in_(ELIGIBLE_INVOICE_STATUSES),
+                Invoice.issue_date >= start_date,
+                Invoice.issue_date <= end_date,
+                or_(Invoice.employee_id.in_(team_ids), Invoice.created_by_id.in_(team_ids)),
+            )
+        )
+        .group_by(InvoiceLine.product_id)
+    )
+    si_rows: Dict[Optional[uuid.UUID], Tuple[Decimal, Decimal]] = {}
+    inv_rows: Dict[Optional[uuid.UUID], Decimal] = {}
+    for r in db.execute(inv_line_q).all():
+        qty_val = Decimal(str(r.net_qty or "0.00"))
+        net_val = Decimal(str(r.net_val or "0.00"))
+        si_rows[r.product_id] = (qty_val, net_val)
+        inv_rows[r.product_id] = net_val
+
+    # Scoped Sell-Out
+    so_q = (
+        select(
+            SellOutLine.product_id,
+            SellOutTransaction.transaction_type,
+            func.coalesce(func.sum(SellOutLine.quantity), Decimal("0.00")).label("qty"),
+            func.coalesce(func.sum(SellOutLine.total_value_egp), Decimal("0.00")).label("val"),
+        )
+        .select_from(SellOutLine)
+        .join(SellOutTransaction, SellOutTransaction.id == SellOutLine.transaction_id)
+        .where(
+            and_(
+                SellOutTransaction.transaction_type.in_(["sale", "return"]),
+                SellOutTransaction.sale_date >= start_date,
+                SellOutTransaction.sale_date <= end_date,
+                SellOutLine.product_id.in_(prod_ids),
+                SellOutTransaction.rep_id.in_(team_ids),
+            )
+        )
+        .group_by(SellOutLine.product_id, SellOutTransaction.transaction_type)
+    )
+    so_data: Dict[uuid.UUID, Dict[str, Decimal]] = {}
+    for pid, ttype, qty, val in db.execute(so_q).all():
+        if pid not in so_data:
+            so_data[pid] = {"net_qty": Decimal("0.00"), "net_val": Decimal("0.00")}
+        q = Decimal(str(qty))
+        v = Decimal(str(val))
+        if ttype == "sale":
+            so_data[pid]["net_qty"] += q
+            so_data[pid]["net_val"] += v
+        elif ttype == "return":
+            so_data[pid]["net_qty"] -= q
+            so_data[pid]["net_val"] -= v
+
+    # Scoped Product-level Targets (BUM's own scope or BUM's assigned territories ONLY)
+    scope_conditions = [
+        and_(Target.scope_type == "bum", Target.scope_id == str(bum_user.id)),
+    ]
+    if bum_territory_strs:
+        scope_conditions.append(
+            and_(Target.scope_type == "territory", Target.scope_id.in_(bum_territory_strs))
+        )
+
+    target_q = (
+        select(Target)
+        .where(
+            and_(
+                or_(*scope_conditions),
+                Target.product_id.in_(prod_ids),
+                Target.status == "active",
+                Target.period_start <= end_date,
+                Target.period_end >= start_date,
+            )
+        )
+        .order_by(Target.period_start.desc(), Target.created_at.desc())
+    )
+    product_targets: Dict[uuid.UUID, Target] = {}
+    for tgt in db.execute(target_q).scalars().all():
+        if tgt.product_id and tgt.product_id not in product_targets:
+            product_targets[tgt.product_id] = tgt
+
+    results: List[AdminDashboardProductPerformance] = []
+    for p in products:
+        pid = p.id
+        si_qty, si_val = si_rows.get(pid, (Decimal("0.00"), Decimal("0.00")))
+        so = so_data.get(pid, {"net_qty": Decimal("0.00"), "net_val": Decimal("0.00")})
+        net_rev = inv_rows.get(pid, Decimal("0.00"))
+
+        tgt = product_targets.get(pid)
+        target_val = None
+        target_type = None
+        achieve_pct = None
+        if tgt:
+            target_val = float(tgt.target_value)
+            target_type = tgt.target_type
+            _, pct, _, _, _ = compute_achievement(db, tgt)
+            achieve_pct = float(pct)
+
+        results.append(
+            AdminDashboardProductPerformance(
+                product_id=str(pid),
+                product_code=p.code,
+                product_name=p.name,
+                product_name_ar=p.name_ar,
+                business_unit=p.bu_name,
+                business_unit_ar=p.bu_name_ar,
+                dosage_form=p.dosage_form,
+                strength=p.strength,
+                sell_in_quantity=float(si_qty),
+                sell_in_value_egp=float(si_val),
+                sell_out_quantity=float(so["net_qty"]),
+                sell_out_value_egp=float(so["net_val"]),
+                net_invoice_revenue_egp=float(net_rev),
+                target_value=target_val,
+                target_type=target_type,
+                achievement_pct=achieve_pct,
+            )
+        )
+
+    return results
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # 5. Supporting Metrics & Action Center
 # ─────────────────────────────────────────────────────────────────────────────
@@ -589,15 +779,23 @@ def get_cash_collection_kpi(
     )
     prev_coll = Decimal(str(db.execute(prev_coll_q).scalar() or "0.00"))
 
-    # Overdue receivables on active invoices
-    overdue_q = select(func.coalesce(func.sum(Invoice.remaining_receivable), Decimal("0.00"))).where(
+    # Overdue receivables on active invoices (using authoritative effective_due_date)
+    from app.services.financial_reconciliation_service import FinancialReconciliationService
+
+    open_invs_q = select(Invoice).where(
         and_(
             Invoice.status.in_(["issued", "partially_credited", "partially_paid"]),
             Invoice.remaining_receivable > Decimal("0.00"),
-            Invoice.due_date < today,
         )
     )
-    overdue = Decimal(str(db.execute(overdue_q).scalar() or "0.00"))
+    overdue = sum(
+        (
+            inv.remaining_receivable
+            for inv in db.execute(open_invs_q).scalars().all()
+            if (eff_due := FinancialReconciliationService.effective_due_date(inv)) and eff_due < today
+        ),
+        Decimal("0.00"),
+    )
 
     growth = None
     if prev_coll > Decimal("0.00"):

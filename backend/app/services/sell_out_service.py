@@ -172,6 +172,7 @@ class DistributorService:
                 "governorate": d.governorate,
                 "governorate_ar": d.governorate_ar,
                 "territory_id": d.territory_id,
+                "grace_period_days": d.grace_period_days,
                 "is_active": d.is_active,
                 "warehouses_count": wh_count,
                 "created_at": d.created_at,
@@ -201,6 +202,7 @@ class DistributorService:
             "governorate": d.governorate,
             "governorate_ar": d.governorate_ar,
             "territory_id": d.territory_id,
+            "grace_period_days": d.grace_period_days,
             "is_active": d.is_active,
             "warehouses_count": wh_count,
             "created_at": d.created_at,
@@ -231,6 +233,7 @@ class DistributorService:
             governorate=payload.governorate,
             governorate_ar=payload.governorate_ar,
             territory_id=payload.territory_id,
+            grace_period_days=payload.grace_period_days,
             is_active=payload.is_active,
             created_at=datetime.now(timezone.utc),
             updated_at=datetime.now(timezone.utc),
@@ -283,6 +286,8 @@ class DistributorService:
             d.governorate_ar = payload.governorate_ar
         if payload.territory_id is not None:
             d.territory_id = payload.territory_id
+        if payload.grace_period_days is not None:
+            d.grace_period_days = payload.grace_period_days
         if payload.is_active is not None:
             d.is_active = payload.is_active
 

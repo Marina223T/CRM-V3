@@ -25,7 +25,14 @@ class CashReceiptCreate(BaseModel):
     hco_id: Optional[uuid.UUID] = None
     receipt_date: date
     amount: Decimal = Field(..., gt=Decimal("0"), description="Total cash amount collected")
-    allocations: List[AllocationLineCreate] = Field(..., min_length=1, description="Must allocate to at least one invoice")
+    allocations: Optional[List[AllocationLineCreate]] = Field(
+        default=None,
+        description="Optional manual allocations; omit for automatic FIFO allocation on account",
+    )
+    auto_allocate_fifo: bool = Field(
+        default=True,
+        description="Automatically allocate to oldest open invoices (FIFO) when allocations are omitted",
+    )
     notes: Optional[str] = None
     idempotency_key: Optional[str] = None
 
@@ -112,6 +119,8 @@ class CashInKPIResponse(BaseModel):
     total_collected: Decimal
     receipt_count: int
     outstanding_receivables: Decimal
+    credit_balance: Decimal = Decimal("0.00")
+    net_receivables: Decimal = Decimal("0.00")
     overdue_receivables: Decimal
     collection_rate: Decimal  # Percentage: 0.00 – 100.00
     period_start: Optional[date] = None
@@ -143,7 +152,10 @@ class DistributorARSummary(BaseModel):
     total_credited: Decimal
     total_paid: Decimal
     outstanding: Decimal
+    credit_balance: Decimal = Decimal("0.00")
+    net_balance: Decimal = Decimal("0.00")
     overdue: Decimal
+    grace_period_days: Optional[int] = None
     receipt_count: int
 
 

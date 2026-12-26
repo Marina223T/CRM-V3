@@ -12,6 +12,7 @@ Endpoints:
   GET    /targets/{target_id}/achievement  Detailed achievement breakdown
 """
 import uuid
+from datetime import date
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, Query, status
@@ -99,6 +100,29 @@ def list_targets(
         page=page,
         page_size=page_size,
     )
+
+
+@router.get("/bum/product-matrix")
+def get_bum_product_matrix(
+    start_date: Optional[date] = Query(None),
+    end_date: Optional[date] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Scoped Product Commercial Performance Matrix for Regional Managers (BUM) only."""
+    from fastapi import HTTPException
+    from app.services.admin_dashboard_service import get_bum_product_commercial_matrix
+
+    if current_user.role != "business_unit_manager":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only Regional / Business Unit Managers can access this scoped matrix.",
+        )
+
+    today = date.today()
+    p_start = start_date or today.replace(day=1)
+    p_end = end_date or today
+    return get_bum_product_commercial_matrix(db=db, start_date=p_start, end_date=p_end, bum_user=current_user)
 
 
 @router.post("/{target_id}/allocate", response_model=TargetResponse, status_code=status.HTTP_201_CREATED)

@@ -46,7 +46,8 @@ export interface CashReceiptCreateRequest {
   hco_id?: string
   receipt_date: string       // ISO date "YYYY-MM-DD"
   amount: string             // Decimal string
-  allocations: AllocationLineRequest[]
+  allocations?: AllocationLineRequest[]
+  auto_allocate_fifo?: boolean
   notes?: string
   idempotency_key?: string
 }
@@ -97,6 +98,8 @@ export interface CashInKPIs {
   total_collected: string
   receipt_count: number
   outstanding_receivables: string
+  credit_balance?: string
+  net_receivables?: string
   overdue_receivables: string
   collection_rate: string
   period_start?: string
@@ -124,7 +127,10 @@ export interface DistributorARSummary {
   total_credited: string
   total_paid: string
   outstanding: string
+  credit_balance?: string
+  net_balance?: string
   overdue: string
+  grace_period_days?: number | null
   receipt_count: number
 }
 

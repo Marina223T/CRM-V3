@@ -420,6 +420,15 @@ export const targetsApi = {
     return apiFetch('/targets/summary')
   },
 
+  /** Get scoped Product Commercial Performance Matrix for Regional Managers (BUM). */
+  getBumProductMatrix(startDate?: string, endDate?: string): Promise<import('@/lib/admin/admin-service').AdminDashboardProductPerformance[]> {
+    const qs = new URLSearchParams()
+    if (startDate) qs.set('start_date', startDate)
+    if (endDate) qs.set('end_date', endDate)
+    const suffix = qs.toString() ? `?${qs.toString()}` : ''
+    return apiFetch(`/targets/bum/product-matrix${suffix}`)
+  },
+
   /** Get rep performance leaderboard (admin/FLM/BUM only). */
   getRepLeaderboard(periodStart?: string, periodEnd?: string): Promise<RepLeaderboard> {
     const query = buildQuery({ period_start: periodStart, period_end: periodEnd })

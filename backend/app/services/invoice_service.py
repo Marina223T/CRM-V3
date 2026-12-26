@@ -183,6 +183,7 @@ class InvoiceService:
             "order_code": inv.order.order_code if inv.order else None,
             "issue_date": inv.issue_date,
             "due_date": inv.due_date,
+            "effective_due_date": FinancialReconciliationService.effective_due_date(inv),
             "currency": inv.currency,
             "status": inv.status,
             "subtotal": inv.subtotal,
@@ -400,7 +401,10 @@ class InvoiceService:
 
         now = datetime.now(timezone.utc)
         issue_date = payload.issue_date or now.date()
-        due_date = payload.due_date or (issue_date + timedelta(days=30))
+        grace_days = 30
+        if getattr(order, "distributor", None) is not None and getattr(order.distributor, "grace_period_days", None) is not None:
+            grace_days = int(order.distributor.grace_period_days)
+        due_date = payload.due_date or (issue_date + timedelta(days=grace_days))
 
         explicit_wh_id: Optional[uuid.UUID] = None
         if getattr(payload, "source_warehouse_id", None) is not None:
@@ -1987,9 +1991,10 @@ class InvoiceService:
             tot_receivable += rem
             tot_outstanding_count += 1
 
-            # Check aging from due_date (fallback to issue_date if due_date is NULL)
-            days_old = max(0, (today - inv.due_date).days) if inv.due_date else max(0, (today - inv.issue_date).days)
-            is_overdue = inv.due_date and inv.due_date < today
+            # Check aging from effective due_date (honors distributor grace_period_days)
+            eff_due = FinancialReconciliationService.effective_due_date(inv)
+            days_old = max(0, (today - eff_due).days) if eff_due else max(0, (today - inv.issue_date).days)
+            is_overdue = bool(eff_due and eff_due < today)
             if is_overdue:
                 tot_overdue_count += 1
 
@@ -2112,7 +2117,11 @@ class InvoiceService:
         net_rec = sum((i.remaining_receivable for i in active_issued), Decimal("0.00"))
 
         overdue_rec = sum(
-            (i.remaining_receivable for i in active_issued if i.due_date and i.due_date < today),
+            (
+                i.remaining_receivable
+                for i in active_issued
+                if (eff_due := FinancialReconciliationService.effective_due_date(i)) and eff_due < today
+            ),
             Decimal("0.00"),
         )
 

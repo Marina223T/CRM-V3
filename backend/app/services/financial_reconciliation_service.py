@@ -17,7 +17,7 @@ Invariants strictly enforced:
 import logging
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -278,6 +278,21 @@ class FinancialReconciliationService:
     # ── 5. Authoritative Distributor Balance Summary ──────────────────────────
 
     @staticmethod
+    def effective_due_date(inv: Invoice) -> Optional[date]:
+        """Returns explicit due_date if set; otherwise computes issue_date + distributor.grace_period_days (default 30)."""
+        if getattr(inv, "due_date", None) is not None:
+            return inv.due_date
+        dist = getattr(inv, "distributor", None)
+        if inv.issue_date is not None:
+            grace_days = (
+                int(dist.grace_period_days)
+                if (dist is not None and getattr(dist, "grace_period_days", None) is not None)
+                else 30
+            )
+            return inv.issue_date + timedelta(days=grace_days)
+        return None
+
+    @staticmethod
     def _compute_counterparty_balances(
         db: Session,
         invoices: list,
@@ -297,7 +312,8 @@ class FinancialReconciliationService:
             total_paid += state.confirmed_paid_amount
             total_outstanding += state.remaining_receivable
 
-            if state.remaining_receivable > Decimal("0.00") and inv.due_date and inv.due_date < today:
+            eff_due = FinancialReconciliationService.effective_due_date(inv)
+            if state.remaining_receivable > Decimal("0.00") and eff_due and eff_due < today:
                 total_overdue += state.remaining_receivable
 
         computed_net = total_invoiced - total_credited - total_paid
@@ -423,18 +439,19 @@ class FinancialReconciliationService:
             ) or Decimal("0.00")
 
             if r.status == "confirmed":
-                if r.unallocated_amount != Decimal("0.00"):
+                if r.unallocated_amount < Decimal("0.00"):
                     receipt_violations.append({
-                        "type": "CONFIRMED_RECEIPT_UNALLOCATED_CASH",
+                        "type": "CONFIRMED_RECEIPT_NEGATIVE_UNALLOCATED",
                         "receipt_number": r.receipt_number,
                         "stored_unallocated": str(r.unallocated_amount),
                     })
-                if alloc_sum != r.amount:
+                if alloc_sum + r.unallocated_amount != r.amount:
                     receipt_violations.append({
                         "type": "ALLOCATION_SUM_MISMATCH",
                         "receipt_number": r.receipt_number,
                         "amount": str(r.amount),
                         "allocations_sum": str(alloc_sum),
+                        "unallocated_amount": str(r.unallocated_amount),
                     })
 
         is_clean = len(violations) == 0 and len(receipt_violations) == 0

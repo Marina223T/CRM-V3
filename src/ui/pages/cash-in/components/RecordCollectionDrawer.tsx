@@ -54,6 +54,7 @@ export function RecordCollectionDrawer({
 
   // Allocations: map of invoice_id -> amount string
   const [allocations, setAllocations] = useState<Record<string, string>>({})
+  const [accountFifoMode, setAccountFifoMode] = useState<boolean>(!preselectedInvoiceId)
 
   const [submitting, setSubmitting] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
@@ -68,9 +69,10 @@ export function RecordCollectionDrawer({
       setAmountReceived('')
       setNotes('')
       setAllocations({})
+      setAccountFifoMode(!preselectedInvoiceId)
       setErrorMessage(null)
     }
-  }, [isOpen, preselectedDistributorId])
+  }, [isOpen, preselectedDistributorId, preselectedInvoiceId])
 
   // Load distributors & HCOs on mount
   useEffect(() => {
@@ -150,7 +152,15 @@ export function RecordCollectionDrawer({
 
   const targetAmount = parseFloat(amountReceived) || 0
   const unallocatedDifference = Math.round((targetAmount - totalAllocated) * 100) / 100
-  const isBalanced = targetAmount > 0 && Math.abs(unallocatedDifference) < 0.01
+  const totalOutstandingForCustomer = useMemo(
+    () => displayedInvoices.reduce((sum, inv) => sum + Number(inv.remaining_receivable || 0), 0),
+    [displayedInvoices]
+  )
+  const fifoExcessCredit = Math.max(0, Math.round((targetAmount - totalOutstandingForCustomer) * 100) / 100)
+  const isFifoAccountMode = !isInvoiceSpecificMode && accountFifoMode
+  const isBalanced = isFifoAccountMode
+    ? targetAmount > 0
+    : targetAmount > 0 && Math.abs(unallocatedDifference) < 0.01
   const exceedsSelectedInvoice = Boolean(
     selectedInvoice && targetAmount > Number(selectedInvoice.remaining_receivable) + 0.001
   )
@@ -183,7 +193,14 @@ export function RecordCollectionDrawer({
     if (!distributorId) { setErrorMessage(lang === 'ar' ? 'الرجاء اختيار الموزع' : 'Please select a distributor'); return }
     if (!receiptDate) { setErrorMessage(lang === 'ar' ? 'الرجاء تحديد التاريخ' : 'Please select a receipt date'); return }
     if (targetAmount <= 0) { setErrorMessage(lang === 'ar' ? 'المبلغ يجب أن يكون أكبر من صفر' : 'Amount must be greater than zero'); return }
-    if (!isBalanced) { setErrorMessage(lang === 'ar' ? `يجب أن يساوي إجمالي التوزيع مبلغ الإيصال (الفرق: ${unallocatedDifference.toFixed(2)} ج.م)` : `Total allocations must equal receipt amount (difference: ${unallocatedDifference.toFixed(2)} EGP)`); return }
+    if (!isFifoAccountMode && !isBalanced) {
+      setErrorMessage(
+        lang === 'ar'
+          ? `يجب أن يساوي إجمالي التوزيع مبلغ الإيصال (الفرق: ${unallocatedDifference.toFixed(2)} ج.م)`
+          : `Total allocations must equal receipt amount (difference: ${unallocatedDifference.toFixed(2)} EGP)`
+      )
+      return
+    }
 
     const allocationList = Object.entries(allocations)
       .filter(([, v]) => parseFloat(v) > 0)
@@ -192,15 +209,20 @@ export function RecordCollectionDrawer({
         allocated_amount: parseFloat(allocated_amount).toFixed(2),
       }))
 
-    if (allocationList.length === 0) { setErrorMessage(lang === 'ar' ? 'يجب توزيع المبلغ على فاتورة واحدة على الأقل' : 'Must allocate to at least one invoice'); return }
-
-    const hasOverAllocation = allocationList.some(al => {
-      const inv = displayedInvoices.find(i => i.id === al.invoice_id)
-      return inv ? parseFloat(al.allocated_amount) > Number(inv.remaining_receivable) : false
-    })
-    if (hasOverAllocation) {
-      setErrorMessage(lang === 'ar' ? 'أحد المبالغ الموزعة يتجاوز الرصيد المتبقي للفاتورة' : 'Allocated amount cannot exceed remaining invoice balance')
+    if (!isFifoAccountMode && allocationList.length === 0) {
+      setErrorMessage(lang === 'ar' ? 'يجب توزيع المبلغ على فاتورة واحدة على الأقل' : 'Must allocate to at least one invoice')
       return
+    }
+
+    if (!isFifoAccountMode) {
+      const hasOverAllocation = allocationList.some(al => {
+        const inv = displayedInvoices.find(i => i.id === al.invoice_id)
+        return inv ? parseFloat(al.allocated_amount) > Number(inv.remaining_receivable) : false
+      })
+      if (hasOverAllocation) {
+        setErrorMessage(lang === 'ar' ? 'أحد المبالغ الموزعة يتجاوز الرصيد المتبقي للفاتورة' : 'Allocated amount cannot exceed remaining invoice balance')
+        return
+      }
     }
 
     setSubmitting(true)
@@ -210,7 +232,9 @@ export function RecordCollectionDrawer({
         ...(isHco ? { hco_id: distributorId } : { distributor_id: distributorId }),
         receipt_date: receiptDate,
         amount: targetAmount.toFixed(2),
-        allocations: allocationList,
+        ...(isFifoAccountMode
+          ? { auto_allocate_fifo: true }
+          : { allocations: allocationList, auto_allocate_fifo: false }),
         notes: notes.trim() || undefined,
         idempotency_key: idempotencyKey,
       })
@@ -312,7 +336,7 @@ export function RecordCollectionDrawer({
           {/* Invoice Allocations */}
           {distributorId && (
             <div style={{ marginBottom: '16px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px', gap: '8px', flexWrap: 'wrap' }}>
                 <label style={{ fontSize: '12.5px', fontWeight: 600, color: 'var(--heading-text)' }}>
                   <FileText size={13} style={{ display: 'inline', marginInlineEnd: '5px' }} />
                   {isInvoiceSpecificMode && selectedInvoice
@@ -320,10 +344,30 @@ export function RecordCollectionDrawer({
                       ? `تحصيل للفاتورة #${selectedInvoice.invoice_number}`
                       : `Collecting for Invoice #${selectedInvoice.invoice_number}`
                     : lang === 'ar'
-                    ? 'توزيع على الفواتير المستحقة'
-                    : 'Allocate to Outstanding Invoices'}
+                    ? 'التوزيع على حساب العميل'
+                    : 'Account Allocation'}
                 </label>
-                {shouldShowAutoAllocate(preselectedInvoiceId, targetAmount, displayedInvoices.length) && (
+                {!isInvoiceSpecificMode && (
+                  <button
+                    type="button"
+                    onClick={() => setAccountFifoMode(v => !v)}
+                    style={{
+                      padding: '4px 10px',
+                      borderRadius: '8px',
+                      border: '1px solid var(--border-input, #cbd5e1)',
+                      background: 'transparent',
+                      color: 'var(--sky, #0284c7)',
+                      fontSize: '11.5px',
+                      cursor: 'pointer',
+                      fontWeight: 600,
+                    }}
+                  >
+                    {accountFifoMode
+                      ? (lang === 'ar' ? 'التبديل للتوزيع اليدوي' : 'Switch to Manual')
+                      : (lang === 'ar' ? 'التبديل للتوزيع التلقائي (FIFO)' : 'Switch to Auto FIFO')}
+                  </button>
+                )}
+                {!isFifoAccountMode && shouldShowAutoAllocate(preselectedInvoiceId, targetAmount, displayedInvoices.length) && (
                   <button type="button" onClick={handleAutoAllocate} style={{ padding: '4px 10px', borderRadius: '8px', border: '1px solid var(--sky,#0284c7)', background: 'transparent', color: 'var(--sky,#0284c7)', fontSize: '11.5px', cursor: 'pointer', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '4px' }}>
                     <Calculator size={12} />
                     {lang === 'ar' ? 'توزيع تلقائي' : 'Auto-allocate'}
@@ -331,15 +375,32 @@ export function RecordCollectionDrawer({
                 )}
               </div>
 
+              {isFifoAccountMode && (
+                <div style={{ padding: '12px', borderRadius: '10px', background: 'rgba(2, 132, 199, 0.06)', border: '1px solid rgba(2, 132, 199, 0.25)', marginBottom: '10px', fontSize: '12.5px', color: 'var(--heading-text)' }}>
+                  <div>
+                    {lang === 'ar'
+                      ? 'سيتم توزيع المبلغ تلقائياً على أقدم الفواتير المفتوحة (FIFO).'
+                      : 'Amount will be automatically allocated to oldest open invoices (FIFO).'}
+                  </div>
+                  {fifoExcessCredit > 0 && (
+                    <div style={{ marginTop: '6px', fontWeight: 700, color: 'var(--green-text, #059669)' }}>
+                      {lang === 'ar'
+                        ? `الزيادة (${formatCurrency(fifoExcessCredit, 'EGP', lang)}) ستُحفظ كرصيد دائن للعميل.`
+                        : `Excess (${formatCurrency(fifoExcessCredit, 'EGP', lang)}) will be saved as customer credit balance.`}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {invoicesLoading && <p style={{ fontSize: '13px', color: 'var(--muted-text)' }}>{lang === 'ar' ? 'جاري تحميل الفواتير...' : 'Loading invoices...'}</p>}
 
-              {!invoicesLoading && displayedInvoices.length === 0 && (
+              {!invoicesLoading && displayedInvoices.length === 0 && !isFifoAccountMode && (
                 <p style={{ fontSize: '13px', color: 'var(--muted-text)', padding: '12px', border: '1px dashed var(--border-card,#e2e8f0)', borderRadius: '10px' }}>
                   {lang === 'ar' ? 'لا توجد فواتير مستحقة لهذا العميل' : 'No outstanding invoices for this customer'}
                 </p>
               )}
 
-              {displayedInvoices.map(inv => {
+              {!isFifoAccountMode && displayedInvoices.map(inv => {
                 const orig = Number(inv.total_amount)
                 const cred = Number(inv.credited_amount || 0)
                 const max = Number(inv.remaining_receivable)
